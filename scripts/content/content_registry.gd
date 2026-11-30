@@ -1,0 +1,524 @@
+class_name ContentRegistry
+extends RefCounted
+
+## Validated, immutable-by-convention content lookup for both headless servers
+## and clients. This class intentionally has no Node, HUD, input, or scene-tree
+## dependencies so the same validation path runs in tests, the dedicated server,
+## the deploy worker, and a connected client.
+##
+## Entry point:
+##     var result := ContentRegistry.load_and_validate("res://content/manifest.json")
+##     if result.is_valid():
+##         var greatsword := result.registry.get_weapon("greatsword")
+##
+## A Result only exposes a registry after every manifest, resource, identifier,
+## reference, and range check succeeds. Callers therefore never activate a
+## partially loaded content pack.
+
+const ManifestReader = preload("res://scripts/content/content_manifest.gd")
+
+const CURRENT_PROTOCOL_VERSION := 1
+const REQUIRED_SKILL_SLOTS := 5
+
+const WEAPON_NON_NEGATIVE_FIELDS: Array[String] = [
+	"light1_damage",
+	"light2_damage",
+	"finisher_damage",
+	"light_windup",
+	"light_active",
+	"light_recovery",
+	"finisher_windup",
+	"finisher_active",
+	"finisher_recovery",
+	"light_strafe_multiplier",
+	"light_stun",
+	"finisher_stun",
+	"finisher_knockback",
+	"light_knockback",
+]
+const WEAPON_POSITIVE_FIELDS: Array[String] = ["light_range", "finisher_range"]
+
+const SKILL_NON_NEGATIVE_FIELDS: Array[String] = [
+	"cooldown",
+	"damage",
+	"stun_time",
+	"knockback_speed",
+	"weakness_duration",
+	"windup_time",
+	"active_time",
+	"recovery_time",
+	"charge_time",
+	"aim_assist_radius",
+	"line_offset",
+	"dash_distance",
+	"dash_release_stun",
+	"hop_height",
+	"hop_up_time",
+	"hop_down_time",
+	"shot_interval",
+	"launch_distance",
+	"launch_duration",
+	"storm_duration",
+	"storm_height_band",
+	"storm_tick_damage",
+]
+const SKILL_POSITIVE_FIELDS: Array[String] = [
+	"range",
+	"radius",
+	"line_length",
+	"line_width",
+	"dash_hit_radius",
+	"dash_duration",
+	"dive_speed",
+	"storm_radius",
+	"storm_tick_interval",
+	"storm_cast_range",
+]
+
+
+class Result:
+	extends RefCounted
+
+	## Empty when the pack passed every check; otherwise human-readable,
+	## deterministic validation messages.
+	var errors: Array[String] = []
+	## Null unless the pack passed every check. Never partially populated.
+	var registry: ContentRegistry = null
+
+	func is_valid() -> bool:
+		return errors.is_empty() and registry != null
+
+	func error_text() -> String:
+		return "\n".join(PackedStringArray(errors))
+
+
+var manifest: ContentManifest = null
+
+var content_schema_version := 0
+var content_version := ""
+var source_commit := ""
+var min_protocol_version := 0
+var max_protocol_version := 0
+var min_content_schema_version := 0
+var max_content_schema_version := 0
+
+var _entries_by_id: Dictionary = {}
+var _resources_by_id: Dictionary = {}
+var _ids_by_type: Dictionary = {}
+
+
+## Loads and fully validates a content pack. local_protocol_version is the
+## speaking service's protocol version (server or client); packs whose
+## compatibility range does not include it are rejected.
+static func load_and_validate(
+	manifest_path: String,
+	local_protocol_version: int = CURRENT_PROTOCOL_VERSION,
+	cache_mode: ResourceLoader.CacheMode = ResourceLoader.CACHE_MODE_REUSE
+) -> Result:
+	var result := Result.new()
+	var parsed_manifest: ContentManifest = ManifestReader.read_and_validate(manifest_path, result.errors)
+	if parsed_manifest == null:
+		return result
+
+	var registry := ContentRegistry.new()
+	registry._load(parsed_manifest, result.errors, local_protocol_version, cache_mode)
+	if result.errors.is_empty():
+		result.registry = registry
+	return result
+
+
+func _load(
+	parsed_manifest: ContentManifest,
+	errors: Array[String],
+	local_protocol_version: int,
+	cache_mode: ResourceLoader.CacheMode
+) -> void:
+	manifest = parsed_manifest
+	content_schema_version = manifest.schema_version
+	content_version = manifest.content_version
+	source_commit = manifest.source_commit
+	min_protocol_version = manifest.min_protocol_version
+	max_protocol_version = manifest.max_protocol_version
+	min_content_schema_version = manifest.min_content_schema_version
+	max_content_schema_version = manifest.max_content_schema_version
+
+	if (
+		local_protocol_version < min_protocol_version
+		or local_protocol_version > max_protocol_version
+	):
+		errors.append(
+			(
+				"content '%s' requires protocol %d..%d, but this build speaks protocol %d"
+				% [
+					content_version,
+					min_protocol_version,
+					max_protocol_version,
+					local_protocol_version,
+				]
+			)
+		)
+		return
+
+	_load_resources(errors, cache_mode)
+	if not errors.is_empty():
+		return
+
+	_validate_resources(errors)
+
+
+func _load_resources(errors: Array[String], cache_mode: ResourceLoader.CacheMode) -> void:
+	for index in manifest.entries.size():
+		var entry: Dictionary = manifest.entries[index]
+		var id: String = entry["id"]
+		var expected_type: String = entry["type"]
+		var path: String = entry["path"]
+		var label := "%s '%s'" % [expected_type, id]
+
+		var resource: Resource = ResourceLoader.load(path, "", cache_mode)
+		if resource == null:
+			errors.append("%s: could not load resource %s" % [label, path])
+			continue
+		if not _resource_has_type(resource, expected_type):
+			errors.append(
+				"%s: resource at %s is not a %s" % [label, path, _expected_class(expected_type)]
+			)
+			continue
+
+		var resource_id := _resource_stable_id(resource)
+		if resource_id != id:
+			errors.append(
+				"%s: resource declares id '%s' at %s, expected '%s'"
+				% [label, resource_id, path, id]
+			)
+			continue
+
+		_entries_by_id[id] = entry
+		_resources_by_id[id] = resource
+		if not _ids_by_type.has(expected_type):
+			_ids_by_type[expected_type] = []
+		_ids_by_type[expected_type].append(id)
+
+
+func _validate_resources(errors: Array[String]) -> void:
+	for entry in manifest.entries:
+		match entry["type"]:
+			"weapon":
+				_validate_weapon(entry, errors)
+			"skill":
+				_validate_skill(entry, errors)
+			"weapon_skill_set":
+				_validate_skill_set(entry, errors)
+
+
+func _validate_weapon(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var weapon: WeaponDef = get_weapon(id)
+	var label := "weapon '%s'" % id
+	if weapon == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	_validate_enum(
+		int(weapon.visual_style),
+		0,
+		int(WeaponDef.VisualStyle.BOW),
+		"visual_style",
+		label,
+		errors
+	)
+	_validate_enum(
+		int(weapon.attack_mode),
+		0,
+		int(WeaponDef.AttackMode.PROJECTILE),
+		"attack_mode",
+		label,
+		errors
+	)
+	_validate_enum(
+		int(weapon.air_mode),
+		0,
+		int(WeaponDef.AirMode.CONTINUE_COMBO),
+		"air_mode",
+		label,
+		errors
+	)
+
+	for field in WEAPON_NON_NEGATIVE_FIELDS:
+		_validate_non_negative(float(weapon.get(field)), field, label, errors)
+	for field in WEAPON_POSITIVE_FIELDS:
+		_validate_positive(float(weapon.get(field)), field, label, errors)
+
+	if weapon.attack_mode == WeaponDef.AttackMode.PROJECTILE:
+		_validate_positive(weapon.projectile_speed, "projectile_speed", label, errors)
+
+	if weapon.air_mode == WeaponDef.AirMode.AIR_SLASH:
+		_validate_non_negative(weapon.air_slash_damage, "air_slash_damage", label, errors)
+		_validate_non_negative(weapon.air_slash_stun, "air_slash_stun", label, errors)
+		_validate_non_negative(
+			weapon.air_slash_knockback, "air_slash_knockback", label, errors
+		)
+		_validate_positive(weapon.air_slash_range, "air_slash_range", label, errors)
+		_validate_arc(weapon.air_slash_arc_degrees, "air_slash_arc_degrees", label, errors)
+		_validate_non_negative(weapon.air_slash_windup, "air_slash_windup", label, errors)
+		_validate_non_negative(weapon.air_slash_active, "air_slash_active", label, errors)
+		_validate_non_negative(weapon.air_slash_recovery, "air_slash_recovery", label, errors)
+
+	var skill_set_id: String = entry.get("skill_set", "")
+	if skill_set_id.is_empty():
+		errors.append("%s: manifest entry has no skill_set reference" % label)
+		return
+	var skill_set: WeaponSkillSet = get_weapon_skill_set(skill_set_id)
+	if skill_set == null:
+		errors.append("%s: unresolved skill set '%s'" % [label, skill_set_id])
+		return
+	if weapon.skills == null:
+		errors.append("%s: has no WeaponSkillSet assigned" % label)
+		return
+	if weapon.skills.resource_path != skill_set.resource_path:
+		errors.append(
+			"%s: assigned skill set is %s but manifest skill_set '%s' is %s"
+			% [label, weapon.skills.resource_path, skill_set_id, skill_set.resource_path]
+		)
+	if String(weapon.skills.id) != skill_set_id:
+		errors.append(
+			"%s: assigned skill set declares id '%s', expected '%s'"
+			% [label, String(weapon.skills.id), skill_set_id]
+		)
+
+	var actual_ids := _skill_ids(skill_set, "%s skill_set '%s'" % [label, skill_set_id], errors)
+	var declared_ids: Array[String] = entry["references"]
+	if not _same_ids(declared_ids, actual_ids):
+		errors.append(
+			"%s: manifest references %s do not match skill set order %s"
+			% [label, _join_ids(declared_ids), _join_ids(actual_ids)]
+		)
+
+
+func _validate_skill_set(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var skill_set: WeaponSkillSet = get_weapon_skill_set(id)
+	var label := "weapon_skill_set '%s'" % id
+	if skill_set == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	if skill_set.skills.size() != REQUIRED_SKILL_SLOTS:
+		errors.append(
+			"%s: must contain exactly %d skills (got %d)"
+			% [label, REQUIRED_SKILL_SLOTS, skill_set.skills.size()]
+		)
+
+	var actual_ids := _skill_ids(skill_set, label, errors)
+	var declared_ids: Array[String] = entry["references"]
+	if not _same_ids(declared_ids, actual_ids):
+		errors.append(
+			"%s: manifest references %s do not match slot order %s"
+			% [label, _join_ids(declared_ids), _join_ids(actual_ids)]
+		)
+
+
+func _validate_skill(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var skill: SkillDef = get_skill(id)
+	var label := "skill '%s'" % id
+	if skill == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	_validate_enum(
+		int(skill.behavior), 0, int(SkillDef.Behavior.STORM), "behavior", label, errors
+	)
+	for field in SKILL_NON_NEGATIVE_FIELDS:
+		_validate_non_negative(float(skill.get(field)), field, label, errors)
+	for field in SKILL_POSITIVE_FIELDS:
+		_validate_positive(float(skill.get(field)), field, label, errors)
+	_validate_arc(skill.arc_degrees, "arc_degrees", label, errors)
+
+	if skill.projectile_count < 0:
+		errors.append(
+			"%s: projectile_count must be >= 0 (got %d)" % [label, skill.projectile_count]
+		)
+	if skill.hit_kind.strip_edges().is_empty():
+		errors.append("%s: hit_kind must not be empty" % label)
+
+
+func _skill_ids(
+	skill_set: WeaponSkillSet, label: String, errors: Array[String]
+) -> Array[String]:
+	var ids: Array[String] = []
+	for slot in skill_set.skills.size():
+		var skill = skill_set.skills[slot]
+		if skill == null:
+			errors.append("%s: slot %d is empty" % [label, slot + 1])
+			continue
+		if not skill is SkillDef:
+			errors.append("%s: slot %d is not a SkillDef" % [label, slot + 1])
+			continue
+
+		var skill_id := String(skill.id)
+		if skill_id.is_empty():
+			errors.append("%s: slot %d has an empty stable ID" % [label, slot + 1])
+			continue
+		ids.append(skill_id)
+
+		if not _resources_by_id.has(skill_id):
+			errors.append("%s: slot %d references unregistered skill '%s'" % [label, slot + 1, skill_id])
+			continue
+		var registered: SkillDef = get_skill(skill_id)
+		if registered == null:
+			errors.append(
+				"%s: slot %d stable ID '%s' is not registered as a skill"
+				% [label, slot + 1, skill_id]
+			)
+		elif registered.resource_path != skill.resource_path:
+			errors.append(
+				"%s: slot %d skill '%s' loads %s but the manifest maps it to %s"
+				% [
+					label,
+					slot + 1,
+					skill_id,
+					skill.resource_path,
+					registered.resource_path,
+				]
+			)
+	return ids
+
+
+func _validate_enum(
+	value: int, minimum: int, maximum: int, field: String, label: String, errors: Array[String]
+) -> void:
+	if value < minimum or value > maximum:
+		errors.append(
+			"%s: %s %d is outside valid range %d..%d"
+			% [label, field, value, minimum, maximum]
+		)
+
+
+func _validate_non_negative(
+	value: float, field: String, label: String, errors: Array[String]
+) -> void:
+	if not is_finite(value):
+		errors.append("%s: %s must be finite" % [label, field])
+	elif value < 0.0:
+		errors.append("%s: %s must be >= 0 (got %s)" % [label, field, value])
+
+
+func _validate_positive(
+	value: float, field: String, label: String, errors: Array[String]
+) -> void:
+	if not is_finite(value):
+		errors.append("%s: %s must be finite" % [label, field])
+	elif value <= 0.0:
+		errors.append("%s: %s must be > 0 (got %s)" % [label, field, value])
+
+
+func _validate_arc(
+	value: float, field: String, label: String, errors: Array[String]
+) -> void:
+	if not is_finite(value):
+		errors.append("%s: %s must be finite" % [label, field])
+	elif value <= 0.0 or value > 360.0:
+		errors.append("%s: %s must be in (0, 360] (got %s)" % [label, field, value])
+
+
+func _resource_has_type(resource: Resource, type: String) -> bool:
+	match type:
+		"weapon":
+			return resource is WeaponDef
+		"skill":
+			return resource is SkillDef
+		"weapon_skill_set":
+			return resource is WeaponSkillSet
+	return false
+
+
+func _expected_class(type: String) -> String:
+	match type:
+		"weapon":
+			return "WeaponDef"
+		"skill":
+			return "SkillDef"
+		"weapon_skill_set":
+			return "WeaponSkillSet"
+	return type
+
+
+func _resource_stable_id(resource: Resource) -> String:
+	if resource is WeaponDef:
+		return String((resource as WeaponDef).id)
+	if resource is SkillDef:
+		return String((resource as SkillDef).id)
+	if resource is WeaponSkillSet:
+		return String((resource as WeaponSkillSet).id)
+	return ""
+
+
+func _same_ids(left: Array[String], right: Array[String]) -> bool:
+	if left.size() != right.size():
+		return false
+	for index in left.size():
+		if left[index] != right[index]:
+			return false
+	return true
+
+
+func _join_ids(ids: Array[String]) -> String:
+	var parts := PackedStringArray()
+	for id in ids:
+		parts.append(id)
+	return ", ".join(parts)
+
+
+## Returns the stable ID of every entry, optionally filtered by manifest type.
+## The result is sorted for deterministic snapshots and diagnostics.
+func get_ids(type_filter: String = "") -> Array[String]:
+	var ids: Array[String] = []
+	if type_filter.is_empty():
+		for entry in manifest.entries:
+			ids.append(entry["id"])
+	else:
+		for id in _ids_by_type.get(type_filter, []):
+			ids.append(String(id))
+	ids.sort()
+	return ids
+
+
+func has_id(id: String) -> bool:
+	return _resources_by_id.has(id)
+
+
+## Returns a defensive copy of the manifest entry for id, or an empty dictionary.
+func get_entry(id: String) -> Dictionary:
+	if not _entries_by_id.has(id):
+		return {}
+	return (_entries_by_id[id] as Dictionary).duplicate(true)
+
+
+func get_resource(id: String) -> Resource:
+	return _resources_by_id.get(id) as Resource
+
+
+func get_weapon(id: String) -> WeaponDef:
+	return _resources_by_id.get(id) as WeaponDef
+
+
+func get_skill(id: String) -> SkillDef:
+	return _resources_by_id.get(id) as SkillDef
+
+
+func get_weapon_skill_set(id: String) -> WeaponSkillSet:
+	return _resources_by_id.get(id) as WeaponSkillSet
+
+
+func describe() -> String:
+	return (
+		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills"
+		% [
+			content_version,
+			content_schema_version,
+			source_commit,
+			get_ids("weapon").size(),
+			get_ids("weapon_skill_set").size(),
+			get_ids("skill").size(),
+		]
+	)

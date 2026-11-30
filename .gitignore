@@ -31,6 +31,9 @@ mono_crash.*.json
 /player-launcher/player-launcher
 /player-launcher/player-launcher.exe
 
+# Generated content-validation fixtures (the test cleans these up)
+/tests/.content_registry_tmp/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

@@ -4,6 +4,21 @@
 > ideas for later development. Nothing in the **Future Development** section is
 > scheduled for implementation unless explicitly promoted.
 
+## Design Direction
+
+The game is envisioned as a hybrid inspired by **Guild Wars 2** and
+**Warframe**, aiming for **more build customization options than either**.
+
+- **Guild Wars 2** is the reference for the open world, dynamic events, and
+  event-driven exploration.
+- **Warframe** is the reference for deep, modular build customization and
+  varied loadouts.
+- The goal is to go **further than both** in the number and variety of viable
+  builds.
+
+This is a directional target rather than locked scope; the specific systems
+borrowed from each reference will be decided as they are designed.
+
 ---
 
 ## Playable Prototype

@@ -1,12 +1,23 @@
-# RPG
+# RPG Godot
 
-A Godot action RPG in development.
+An open-world, classless action RPG built in Godot.
+
+## Documents
+
+- [Game design document](GAME_DESIGN.md) — vision, systems, and future development notes.
+- [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and architecture.
+- [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
 ## Play the combat prototype
+
+The first playable slice is a 3D over-the-shoulder arena:
 
 ```sh
 ./run.sh
 ```
+
+`run.sh` uses `$HOME/Applications/godot/godot`; override it with
+`GODOT_BIN=/path/to/godot ./run.sh`.
 
 - `WASD` move, mouse aim
 - `LMB` three-hit combo
@@ -23,6 +34,16 @@ enemy stats, and architecture.
 ```sh
 godot --headless --path . res://tests/combat_smoke.tscn
 ```
+
+## Getting started
+
+1. Install [Godot 4](https://godotengine.org/) (the prototype targets 4.7.2, Forward+).
+2. Open `project.godot` in the editor, or launch it with `./run.sh`.
+3. Enable the repository hooks once per clone:
+
+   ```sh
+   git config core.hooksPath .githooks
+   ```
 
 ## Development workflow
 

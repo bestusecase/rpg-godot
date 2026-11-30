@@ -219,7 +219,7 @@ func _build() -> void:
 	add_child(_root)
 
 	controls_label = Label.new()
-	controls_label.text = "SPACE  jump / double jump      LMB  combo / air attack      SHIFT  dodge / sprint      1-5  skills      X  swap weapon      ESC  free cursor"
+	controls_label.text = "SPACE  jump / double jump      LMB  combo / air attack      SHIFT  dodge / sprint      1-5  skills      `  swap weapon      ESC  free cursor"
 	controls_label.position = Vector2(24, 18)
 	controls_label.add_theme_font_size_override("font_size", 15)
 	controls_label.add_theme_color_override("font_color", Color(0.78, 0.81, 0.88, 0.85))

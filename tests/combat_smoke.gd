@@ -1458,6 +1458,16 @@ func _test_weapon_data_and_swap() -> void:
 			for i in range(weapon.skills.skills.size()):
 				_check(weapon.skills.skills[i] != null, "%s slot %d is defined" % [weapon.display_name, i + 1])
 	_check(InputMap.has_action("swap_weapon"), "swap weapon action is registered")
+	var bound_to_backtick := false
+	var bound_to_x := false
+	for event in InputMap.action_get_events("swap_weapon"):
+		if event is InputEventKey:
+			if event.physical_keycode == KEY_QUOTELEFT:
+				bound_to_backtick = true
+			if event.physical_keycode == KEY_X:
+				bound_to_x = true
+	_check(bound_to_backtick, "swap weapon is bound to the backtick key")
+	_check(not bound_to_x, "swap weapon is not bound to X")
 	_check(player.get_active_weapon().id == &"greatsword", "player starts on the greatsword")
 	_check(player.sword_pivot.visible and not player._bow_pivot.visible, "sword visual starts visible")
 	var greatsword_skills: WeaponSkillSet = player.weapons[0].skills

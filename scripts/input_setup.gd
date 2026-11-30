@@ -17,7 +17,7 @@ func _enter_tree() -> void:
 	_key("skill_3", KEY_3)
 	_key("skill_4", KEY_4)
 	_key("skill_5", KEY_5)
-	_key("swap_weapon", KEY_X)
+	_key("swap_weapon", KEY_QUOTELEFT)
 	_key("reload", KEY_R)
 	_mouse("attack", MOUSE_BUTTON_LEFT)
 

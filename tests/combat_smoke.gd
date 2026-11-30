@@ -3,6 +3,8 @@ extends Node
 ## Headless smoke test for the combat prototype.
 ## Run: godot --headless --path . res://tests/combat_smoke.tscn
 
+const EnemyScript = preload("res://scripts/enemy.gd")
+
 var arena: Node
 var player: Node
 var hud: Node
@@ -24,7 +26,7 @@ func _ready() -> void:
 
 
 func _run() -> void:
-	await _spawn_arena()
+	await _spawn_flat_arena()
 	await _test_skill_resources()
 	await _test_combo()
 	await _test_camera_framing()
@@ -41,12 +43,37 @@ func _run() -> void:
 	await _test_hotbar()
 	await _test_dodge_iframes()
 	await _test_enemy_attack()
-	await _test_death_flow()
-	await _test_clear_flow()
+	await _test_jump()
+	await _test_double_jump_reset()
+	await _test_jump_cancels_attacks()
+	await _test_jump_cancels_cancelable_skill()
+	await _test_coyote_and_buffer()
+	await _test_sprint_jump()
+	await _test_dash_directions()
+	await _test_dash_slide()
+	await _test_vertical_hit_bands()
+	await _test_air_slash()
+	await _test_enemy_jump_over_swing()
+
+	await _spawn_vertical_arena()
+	await _test_vertical_arena_spawns()
+	await _test_camera_tiers()
+	await _test_navmesh()
+	await _test_stairs()
+	await _test_double_jump_tier_climb()
+	await _test_enemy_chase_across_tiers()
+	await _test_awareness_aggro()
+	await _test_awareness_los_give_up()
+	await _test_awareness_leash_return()
+	await _test_vertical_return_to_post()
+	await _test_attack_cover()
+	await _test_enemy_vertical_band()
+	await _test_vertical_death_flow()
+	await _test_vertical_clear_flow()
 
 
-func _spawn_arena() -> void:
-	arena = load("res://scenes/arena.tscn").instantiate()
+func _spawn_flat_arena() -> void:
+	arena = load("res://tests/flat_arena.tscn").instantiate()
 	add_child(arena)
 	await _wait(0.2)
 	player = arena.get_node("Player")
@@ -54,10 +81,23 @@ func _spawn_arena() -> void:
 	for enemy in get_tree().get_nodes_in_group("enemies"):
 		enemy.set_physics_process(false)
 	_check(InputMap.has_action("attack"), "attack action registered")
+	_check(InputMap.has_action("jump"), "jump action registered")
 	_check(InputMap.has_action("skill_1"), "skill 1 action registered")
 	_check(InputMap.has_action("dodge"), "dodge action registered")
 	_check(player.health == 100.0, "player starts at 100 HP")
-	_check(get_tree().get_nodes_in_group("enemies").size() == 4, "four enemies spawned")
+	_check(get_tree().get_nodes_in_group("enemies").size() == 7, "seven enemies spawned")
+
+
+func _spawn_vertical_arena() -> void:
+	arena.queue_free()
+	await _wait(0.1)
+	arena = load("res://scenes/arena.tscn").instantiate()
+	add_child(arena)
+	await _wait(0.3)
+	player = arena.get_node("Player")
+	hud = arena.get_node("HUD")
+	for enemy in get_tree().get_nodes_in_group("enemies"):
+		enemy.set_physics_process(false)
 
 
 func _test_skill_resources() -> void:
@@ -65,11 +105,15 @@ func _test_skill_resources() -> void:
 	if player.skill_set == null:
 		return
 	_check(player.skill_set.skills.size() == 5, "skill set has five ordered definitions")
+	var expected_cooldowns := [3.0, 5.0, 5.0, 5.0, 5.0]
 	for i in range(player.skill_set.skills.size()):
 		var skill = player.skill_set.skills[i]
 		_check(skill != null, "slot %d has a definition" % (i + 1))
 		if skill != null:
-			_check(is_equal_approx(skill.cooldown, 5.0), "slot %d has a 5 s cooldown" % (i + 1))
+			_check(
+				is_equal_approx(skill.cooldown, expected_cooldowns[i]),
+				"slot %d has its expected cooldown" % (i + 1)
+			)
 	for i in range(1, 6):
 		_check(InputMap.has_action("skill_%d" % i), "skill_%d action registered" % i)
 	_check(not InputMap.has_action("dash_attack"), "old dash_attack action removed")
@@ -233,8 +277,11 @@ func _test_dash_carry() -> void:
 
 	_check(grunt.health == 15.0, "dash damages the carried grunt (got %.1f)" % grunt.health)
 	_check(grunt.is_stunned(), "grunt is released stunned")
-	_check(player._skill_carried.is_empty(), "carried list clears at the endpoint")
-	_check(player.global_position.z < -6.0, "dash travels toward the aim (z=%.2f)" % player.global_position.z)
+	_check(not player.is_carrying_enemies(), "carried list clears at the endpoint")
+	_check(
+		player.global_position.z < -7.0 and player.global_position.z > -9.0,
+		"dash travels its normal 8 m toward the aim (z=%.2f)" % player.global_position.z
+	)
 	_check(grunt.global_position.distance_to(player.global_position) < 3.0, "grunt ended near the dash endpoint")
 	_check(player._skill_cooldowns[0] > 1.0, "dash cooldown is running")
 
@@ -265,7 +312,7 @@ func _test_dash_down_aim() -> void:
 
 	_check(player.global_position.z < -5.0, "dash still travels while aiming down (z=%.2f)" % player.global_position.z)
 	_check(grunt.health == 15.0, "downward-aimed dash damages the enemy in its path (got %.1f)" % grunt.health)
-	_check(player._skill_carried.is_empty(), "downward-aimed dash releases its carry at the endpoint")
+	_check(not player.is_carrying_enemies(), "downward-aimed dash releases its carry at the endpoint")
 
 	player._pitch = 0.0
 	player.camera_pitch.rotation.x = 0.0
@@ -330,46 +377,6 @@ func _test_enemy_attack() -> void:
 	_check(player.health < before, "grunt attack damages the player (%.1f -> %.1f)" % [before, player.health])
 	grunt.set_physics_process(false)
 	player.health = 100.0
-
-
-func _test_death_flow() -> void:
-	await _reset_all()
-	await _tap("skill_5")
-	await _wait(0.1)
-	player._invuln_timer = 0.0
-	player.take_damage(999.0, Vector3.ZERO)
-	await _wait(0.1)
-	_check(player._active_skill_slot == -1, "death cancels the active skill")
-	_check(player._skill_carried.is_empty(), "death releases carried enemies")
-	_check(arena.ended, "death ends the run")
-	_check(get_tree().paused, "death pauses the game")
-	_check(hud.overlay.visible, "death overlay is visible")
-	_check(hud.title_label.text == "YOU DIED", "death title is YOU DIED")
-	get_tree().paused = false
-	Engine.time_scale = 1.0
-
-
-func _test_clear_flow() -> void:
-	arena.queue_free()
-	await _wait(0.1)
-	arena = load("res://scenes/arena.tscn").instantiate()
-	add_child(arena)
-	await _wait(0.2)
-	player = arena.get_node("Player")
-	hud = arena.get_node("HUD")
-
-	var enemies := get_tree().get_nodes_in_group("enemies")
-	for enemy in enemies:
-		enemy.set_physics_process(false)
-		enemy.apply_hit(999.0, 1.0, Vector3.ZERO, "finisher")
-	await _wait(0.2)
-
-	_check(arena.ended, "clearing all enemies ends the run")
-	_check(get_tree().paused, "clear pauses the game")
-	_check(hud.overlay.visible, "clear overlay is visible")
-	_check(hud.title_label.text == "AREA CLEARED", "clear title is AREA CLEARED")
-	get_tree().paused = false
-	Engine.time_scale = 1.0
 
 
 func _test_repulse() -> void:
@@ -580,29 +587,29 @@ func _test_priority_rules() -> void:
 	await _wait(0.1)
 
 	await _tap("attack")
-	_check(player._attack_active, "combo is active")
+	_check(player.is_attacking(), "combo is active")
 	await _tap("skill_2")
-	_check(player._active_skill_slot == 1, "skill 2 interrupts combo windup")
+	_check(player.get_active_skill_slot() == 1, "skill 2 interrupts combo windup")
 
 	await _reset_all()
 	await _tap("attack")
 	await _wait(0.25)
 	await _tap("skill_2")
-	_check(player._active_skill_slot == 1, "skill 2 interrupts combo recovery")
+	_check(player.get_active_skill_slot() == 1, "skill 2 interrupts combo recovery")
 	await _wait(0.8)
 
 	await _reset_all()
 	await _tap("attack")
 	await _wait(0.15)
 	await _tap("skill_2")
-	_check(player._active_skill_slot == -1, "skill 2 cannot interrupt combo active frames")
+	_check(player.get_active_skill_slot() == -1, "skill 2 cannot interrupt combo active frames")
 	await _wait_until_attack_idle()
 
 	await _reset_all()
 	await _tap("skill_5")
 	await _wait(0.2)
 	await _tap("skill_2")
-	_check(player._active_skill_slot == 1, "skill 2 interrupts the charged sweep")
+	_check(player.get_active_skill_slot() == 1, "skill 2 interrupts the charged sweep")
 	_check(player._skill_cooldowns[4] > 4.0, "interrupted charged sweep keeps its cooldown")
 	await _wait(1.0)
 
@@ -610,7 +617,7 @@ func _test_priority_rules() -> void:
 	await _tap("skill_2")
 	await _wait(0.2)
 	await _tap("skill_3")
-	_check(player._active_skill_slot == 1, "another skill cannot interrupt repulse active frames")
+	_check(player.get_active_skill_slot() == 1, "another skill cannot interrupt repulse active frames")
 	_check(player._skill_cooldowns[2] == 0.0, "blocked skill 3 was not consumed")
 	await _wait(0.8)
 
@@ -619,7 +626,7 @@ func _test_priority_rules() -> void:
 	await _wait(0.2)
 	await _tap("dodge")
 	_check(player._invuln_timer > 0.25, "dodge starts during the charge")
-	_check(player._active_skill_slot == -1, "dodge cancels the charge")
+	_check(player.get_active_skill_slot() == -1, "dodge cancels the charge")
 	_check(player._skill_cooldowns[4] > 4.0, "dodge-cancelled charge keeps its cooldown")
 	await _wait(0.5)
 
@@ -627,15 +634,15 @@ func _test_priority_rules() -> void:
 	await _tap("skill_5")
 	await _wait(0.2)
 	await _tap("attack")
-	_check(player._active_skill_slot == 4, "LMB cannot interrupt a skill")
-	_check(not player._attack_active, "LMB did not start a combo during the skill")
+	_check(player.get_active_skill_slot() == 4, "LMB cannot interrupt a skill")
+	_check(not player.is_attacking(), "LMB did not start a combo during the skill")
 	await _wait(1.2)
 
 	await _reset_all()
 	await _tap("dodge")
 	await _tap("skill_2")
 	_check(player._dodge_timer > 0.0, "dodge is still running")
-	_check(player._active_skill_slot == -1, "skill input during a dodge is ignored")
+	_check(player.get_active_skill_slot() == -1, "skill input during a dodge is ignored")
 	await _wait(0.5)
 
 
@@ -695,12 +702,547 @@ func _test_hotbar() -> void:
 			_check(float(remaining[1]) > 4.0, "signal reports remaining cooldown")
 
 
+func _test_jump() -> void:
+	await _reset_all()
+	var ground_y: float = player.global_position.y
+	await _tap("jump")
+	var apex := await _track_apex(0.9)
+	_check(apex - ground_y > 1.2 and apex - ground_y < 1.8, "ground jump apex is about 1.5 m (%.2f)" % (apex - ground_y))
+	_check(player.get_air_jumps_left() == 1, "landing restores the air jump")
+	_check(player.is_on_floor(), "player returns to the floor after a jump")
+
+
+func _test_double_jump_reset() -> void:
+	await _reset_all()
+	var ground_y: float = player.global_position.y
+	await _tap("jump")
+	await _wait(0.25)
+	_check(player.get_air_jumps_left() == 1, "first jump leaves the air jump available")
+	await _tap("jump")
+	_check(player.get_air_jumps_left() == 0, "second jump consumes the air jump")
+	var apex := await _track_apex(1.1)
+	_check(apex - ground_y > 2.2 and apex - ground_y < 3.1, "double jump apex is about 2.7 m (%.2f)" % (apex - ground_y))
+	_check(player.get_air_jumps_left() == 0 or player.is_on_floor(), "air jump does not refresh in midair")
+	await _wait(0.4)
+	_check(player.get_air_jumps_left() == 1, "landing resets the air jump")
+
+	# A dash must not refresh the air jump.
+	await _reset_all()
+	await _tap("jump")
+	await _wait(0.2)
+	await _tap("jump")
+	player._skill_cooldowns[0] = 0.0
+	await _press("skill_1")
+	await _wait(0.1)
+	_check(player.get_air_jumps_left() == 0, "dashing does not refresh the air jump")
+	await _wait(0.4)
+
+
+func _test_jump_cancels_attacks() -> void:
+	await _reset_all()
+	await _tap("attack")
+	await _tap("jump")
+	_check(not player.is_attacking(), "jump cancels attack windup")
+	await _wait(0.12)
+	_check(player.global_position.y > 0.15, "jump out of windup leaves the ground")
+	await _wait(0.8)
+
+	await _reset_all()
+	await _tap("attack")
+	await _wait(0.24)
+	await _tap("jump")
+	_check(not player.is_attacking(), "jump cancels attack recovery")
+	await _wait(0.12)
+	_check(player.global_position.y > 0.15, "jump out of recovery leaves the ground")
+	await _wait(0.8)
+
+	await _reset_all()
+	await _tap("attack")
+	await _wait(0.14)
+	await _tap("jump")
+	await _wait(0.04)
+	_check(player.global_position.y < 0.15, "jump is blocked during active attack frames")
+	await _wait(0.45)
+	_check(player.global_position.y < 0.2, "a jump pressed in active frames is not buffered through them")
+	await _wait(0.2)
+
+
+func _test_jump_cancels_cancelable_skill() -> void:
+	await _reset_all()
+	await _tap("skill_5")
+	await _wait(0.15)
+	await _tap("jump")
+	_check(player.get_active_skill_slot() == -1, "jump cancels a cancelable skill windup")
+	await _wait(0.12)
+	_check(player.global_position.y > 0.15, "jump launches out of the skill")
+	await _wait(0.8)
+
+
+func _test_coyote_and_buffer() -> void:
+	await _reset_all()
+	await _teleport_player(Vector3(10.5, 1.05, 10.0), 0.0)
+	_check(player.is_on_floor(), "player stands on the test ledge")
+	Input.action_press("move_right")
+	var left_ledge := false
+	for _i in range(40):
+		await get_tree().physics_frame
+		if not player.is_on_floor():
+			left_ledge = true
+			break
+	Input.action_release("move_right")
+	_check(left_ledge, "walking off the ledge leaves the floor")
+	await _tap("jump")
+	_check(player.get_air_jumps_left() == 1, "coyote jump keeps the air jump available")
+	_check(player.global_position.y > 0.9, "coyote jump launches from the ledge (y=%.2f)" % player.global_position.y)
+	await _wait(0.35)
+	await _tap("jump")
+	_check(player.get_air_jumps_left() == 0, "the air jump after coyote is still available once")
+	await _wait(0.7)
+
+	# Jump buffered just before landing.
+	await _reset_all()
+	await _tap("jump")
+	await _wait(0.25)
+	await _tap("jump")
+	var ready_for_buffer := false
+	for _i in range(150):
+		await get_tree().physics_frame
+		if player.velocity.y < -1.0 and player.global_position.y < 0.55 and not player.is_on_floor():
+			ready_for_buffer = true
+			break
+	_check(ready_for_buffer, "player descends toward the floor with no air jumps")
+	await _tap("jump")
+	await _wait(0.12)
+	_check(player.global_position.y > 0.2 or player.velocity.y > 0.0, "buffered jump fires on landing")
+	await _wait(1.0)
+
+
+func _test_sprint_jump() -> void:
+	await _reset_all()
+	Input.action_press("dodge")
+	Input.action_press("move_forward")
+	await _wait(0.6)
+	await _tap("jump")
+	await _wait(0.15)
+	var horizontal := Vector2(player.velocity.x, player.velocity.z).length()
+	_check(horizontal > 6.0, "sprint momentum carries into a jump (%.1f m/s)" % horizontal)
+	Input.action_release("move_forward")
+	Input.action_release("dodge")
+	await _wait(1.0)
+
+
+func _test_dash_directions() -> void:
+	await _reset_all()
+	player.camera_pitch.rotation.x = deg_to_rad(50.0)
+	player._pitch = player.camera_pitch.rotation.x
+	player._skill_cooldowns[0] = 0.0
+	var start: Vector3 = player.global_position
+	await _press("skill_1")
+	await _wait(0.45)
+	_check(player.global_position.y - start.y > 2.5, "grounded upward dash launches (dy=%.2f)" % (player.global_position.y - start.y))
+	_check(player.global_position.z < start.z - 1.0, "upward dash keeps forward travel")
+	await _reset_all()
+
+	player.global_position = Vector3(0.0, 6.0, 0.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.1)
+	player.camera_pitch.rotation.x = deg_to_rad(-55.0)
+	player._pitch = player.camera_pitch.rotation.x
+	player._skill_cooldowns[0] = 0.0
+	start = player.global_position
+	await _press("skill_1")
+	await _wait(0.45)
+	_check(player.global_position.y < start.y - 2.5, "airborne dash dives with the camera (dy=%.2f)" % (player.global_position.y - start.y))
+	await _reset_all()
+
+	# Upward dashes damage without scooping enemies into a vertical stack.
+	var grunt: Node = _enemy("Grunt2")
+	_stage_enemy(grunt, Vector3(0.0, 2.6, -1.0))
+	player.camera_pitch.rotation.x = deg_to_rad(60.0)
+	player._pitch = player.camera_pitch.rotation.x
+	player._skill_cooldowns[0] = 0.0
+	await _press("skill_1")
+	await _wait(0.5)
+	_check(grunt.health == 15.0, "upward dash damages the enemy (hp=%.1f)" % grunt.health)
+	_check(grunt.state != EnemyScript.State.CARRIED, "upward dash does not carry the enemy")
+	_check(not player.is_carrying_enemies(), "upward dash leaves no carried enemies")
+	await _reset_all()
+
+	# Jump is unavailable during a dash.
+	player._skill_cooldowns[0] = 0.0
+	await _press("skill_1")
+	await _wait(0.05)
+	await _tap("jump")
+	await _wait(0.05)
+	_check(player.global_position.y < 0.25, "jump is unavailable during a dash")
+	await _wait(0.4)
+	await _reset_all()
+
+
+func _test_dash_slide() -> void:
+	await _reset_all()
+	await _teleport_player(Vector3(0.0, 0.05, -13.0), 0.0)
+	player._skill_cooldowns[0] = 0.0
+	await _press("skill_1")
+	await _wait(0.45)
+	_check(player.global_position.z > -15.1, "a head-on dash is stopped by the wall (z=%.2f)" % player.global_position.z)
+
+	await _reset_all()
+	await _teleport_player(Vector3(0.0, 0.05, -13.0), deg_to_rad(45.0))
+	player._skill_cooldowns[0] = 0.0
+	await _press("skill_1")
+	await _wait(0.45)
+	_check(player.global_position.x < -2.0, "a glancing dash slides along the wall (x=%.2f)" % player.global_position.x)
+	_check(player.global_position.z > -15.1, "the slide does not pass through the wall")
+	await _reset_all()
+
+
+func _test_vertical_hit_bands() -> void:
+	await _reset_all()
+	var high: Node = _enemy("Grunt2")
+	_stage_enemy(high, Vector3(0.0, 2.05, -1.4))
+	_aim_at(high)
+	await _wait(0.05)
+	await _press("attack")
+	await _wait(0.35)
+	_check(high.health == 40.0, "grounded light cannot hit an enemy a tier above")
+	_check(not player.is_on_floor() or player.global_position.y < 0.2, "grounded attack stays on the floor")
+
+	await _reset_all()
+	high = _enemy("Grunt2")
+	_stage_enemy(high, Vector3(0.0, 2.05, -1.4))
+	await _tap("jump")
+	await _wait(0.16)
+	_aim_at(high)
+	await _tap("attack")
+	await _wait(0.4)
+	_check(high.health == 28.0, "air slash reaches the enemy above (hp=%.1f)" % high.health)
+	await _wait(0.8)
+
+
+func _test_air_slash() -> void:
+	await _reset_all()
+	var grunt: Node = _enemy("Grunt2")
+	_stage_enemy(grunt, Vector3(0.0, 4.2, -1.5))
+	player.global_position = Vector3(0.0, 3.0, 0.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.05)
+	_aim_at(grunt)
+	await _tap("attack")
+	await _wait(0.35)
+	_check(grunt.health == 28.0, "air slash deals 12 damage (hp=%.1f)" % grunt.health)
+	_check(not player.is_air_slash_available(), "air slash is spent for this airtime")
+	_check(not player.is_on_floor(), "player is still airborne after the first air slash")
+
+	var before: float = grunt.health
+	await _tap("attack")
+	await _wait(0.35)
+	_check(grunt.health == before, "a second air slash is gated in the same airtime")
+	await _wait(0.8)
+	_check(player.is_on_floor(), "player lands after the air slash")
+	_check(player.is_air_slash_available(), "air slash resets on landing")
+
+	# A new jump restores the air slash.
+	_stage_enemy(grunt, Vector3(0.0, 1.4, -1.5))
+	await _tap("jump")
+	await _wait(0.18)
+	_aim_at(grunt)
+	await _tap("attack")
+	await _wait(0.4)
+	_check(grunt.health == 28.0, "air slash is available again after landing (hp=%.1f)" % grunt.health)
+	_check(grunt.is_stunned(), "air slash stuns the target")
+	await _wait(0.8)
+
+	# The same slash aims down at a target below the airborne player.
+	grunt = _enemy("Grunt3")
+	_stage_enemy(grunt, Vector3(0.0, 0.8, -1.0))
+	player.global_position = Vector3(0.0, 3.0, 0.0)
+	player.velocity = Vector3.ZERO
+	player._cancel_attack()
+	await _wait(0.05)
+	_aim_at(grunt)
+	await _tap("attack")
+	await _wait(0.4)
+	_check(grunt.health == 28.0, "air slash aims down at an enemy below (hp=%.1f)" % grunt.health)
+	await _wait(0.8)
+
+
+func _test_enemy_jump_over_swing() -> void:
+	await _reset_all()
+	var grunt: Node = _enemy("Grunt2")
+	_stage_enemy(grunt, Vector3(0.0, 0.05, -1.5), EnemyScript.State.WINDUP, true)
+	grunt.state_timer = 0.45
+	grunt.attack_cd = 0.0
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	await _wait(0.12)
+	await _tap("jump")
+	await _wait(0.4)
+	_check(player.health == 100.0, "jumping over an enemy swing makes it miss")
+	grunt.set_physics_process(false)
+	await _reset_all()
+
+
+func _test_vertical_arena_spawns() -> void:
+	_check(player.global_position.y < 0.3, "player starts at outer-ring height")
+	_check(player.global_position.z > 17.0, "player starts on the south outer ring")
+	_check(get_tree().get_nodes_in_group("enemies").size() == 7, "vertical arena holds seven enemies")
+	_check(arena.enemies_alive == 7, "arena tracks all seven enemies")
+
+	var grunt1: Node = _enemy("Grunt1")
+	var grunt2: Node = _enemy("Grunt2")
+	_check(grunt1.global_position.y < 0.3 and grunt2.global_position.y < 0.3, "two grunts hold the outer ring")
+	var middle := [_enemy("Grunt3"), _enemy("Grunt4"), _enemy("Grunt5")]
+	for grunt in middle:
+		_check(absf(grunt.global_position.y - 2.2) < 0.3, "%s holds the middle ring" % grunt.name)
+	_check(absf(_enemy("Grunt6").global_position.y - 4.5) < 0.3, "one grunt holds the inner ring")
+	_check(absf(_enemy("Brute").global_position.y - 7.0) < 0.3, "the brute holds the central tower")
+
+
+func _test_camera_tiers() -> void:
+	await _teleport_player(Vector3(0.0, 7.05, 3.0), 0.0)
+	await _wait(0.15)
+	_check(player.camera.global_position.y > 6.5, "camera stays above the tower")
+	_check(player.spring_arm.get_hit_length() > 2.0, "camera spring arm stays clear on the tower")
+	await _teleport_player(Vector3(0.0, 0.05, 22.5), 0.0)
+	await _wait(0.15)
+	_check(player.camera.global_position.y > 1.0, "camera stays above the outer ring")
+
+
+func _test_navmesh() -> void:
+	var region: NavigationRegion3D = arena.get_node("Navigation")
+	var navmesh: NavigationMesh = region.navigation_mesh
+	_check(navmesh != null and navmesh.get_polygon_count() > 0, "runtime navmesh baked from the arena")
+
+	var map: RID = arena.get_world_3d().navigation_map
+	for _i in range(30):
+		if NavigationServer3D.map_get_iteration_id(map) > 0:
+			break
+		await get_tree().physics_frame
+	var path := NavigationServer3D.map_get_path(map, Vector3(0.0, 0.1, -22.0), Vector3(0.0, 7.1, -2.0), true)
+	_check(path.size() > 3, "navmesh path crosses the tiers (points=%d)" % path.size())
+	if not path.is_empty():
+		var end: Vector3 = path[path.size() - 1]
+		_check(end.y > 6.5, "navmesh path ends on the tower (y=%.2f)" % end.y)
+		_check(Vector2(end.x, end.z + 2.0).length() < 1.5, "navmesh path reaches the tower target")
+
+	var middle_path := NavigationServer3D.map_get_path(
+		map, Vector3(0.0, 2.3, -14.0), Vector3(0.0, 2.3, 14.0), true
+	)
+	var middle_ring_ok := not middle_path.is_empty()
+	for p in middle_path:
+		if p.y < 2.0:
+			middle_ring_ok = false
+	_check(middle_ring_ok, "navmesh keeps the middle ring walkable end to end")
+
+	var inner_path := NavigationServer3D.map_get_path(
+		map, Vector3(0.0, 4.6, -9.0), Vector3(0.0, 4.6, 9.0), true
+	)
+	var inner_ring_ok := not inner_path.is_empty()
+	for p in inner_path:
+		if p.y < 4.0:
+			inner_ring_ok = false
+	_check(inner_ring_ok, "navmesh keeps the inner ring walkable end to end")
+
+
+func _test_stairs() -> void:
+	var routes: Array = []
+	for i in range(4):
+		routes.append([float(i) * 90.0, 0.0, 22.0, 1.2])
+		routes.append([float(i) * 90.0 + 45.0, 2.2, 15.5, 3.2])
+		routes.append([float(i) * 90.0, 4.5, 10.5, 5.5])
+
+	for route in routes:
+		var yaw: float = deg_to_rad(route[0])
+		var outward := Vector3(sin(yaw), 0.0, -cos(yaw))
+		var start: Vector3 = outward * float(route[2]) + Vector3(0.0, float(route[1]) + 0.05, 0.0)
+		var face := atan2(sin(yaw), -cos(yaw))
+		await _teleport_player(start, face)
+		Input.action_press("move_forward")
+		await _wait(1.3)
+		Input.action_release("move_forward")
+		await _wait(0.1)
+		_check(
+			player.global_position.y > float(route[3]),
+			"stair at %.0f degrees climbs to y=%.2f" % [route[0], player.global_position.y]
+		)
+
+
+func _test_double_jump_tier_climb() -> void:
+	await _teleport_player(Vector3(0.0, 2.25, -13.0), PI)
+	Input.action_press("move_forward")
+	await _wait(0.1)
+	await _tap("jump")
+	await _wait(0.38)
+	await _tap("jump")
+	await _wait(0.9)
+	Input.action_release("move_forward")
+	_check(player.global_position.y > 4.4, "double jump climbs from the middle ring to the inner ring")
+	_check(player.global_position.z > -11.0, "double jump lands past the inner tier edge")
+	await _wait(0.2)
+
+
+func _test_enemy_chase_across_tiers() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	_stage_enemy(grunt, Vector3(0.0, 0.05, -22.0), EnemyScript.State.CHASE, true)
+	player.global_position = Vector3(0.0, 2.25, -13.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.1)
+	grunt.set_physics_process(true)
+	await _wait(2.6)
+	_check(grunt.global_position.y > 2.0, "enemy climbs the stair chasing across tiers (y=%.2f)" % grunt.global_position.y)
+	_check(grunt.global_position.z > -17.0, "enemy reaches the middle ring (z=%.2f)" % grunt.global_position.z)
+	grunt.set_physics_process(false)
+
+
+func _test_awareness_aggro() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	_stage_enemy(grunt, Vector3(21.5, 0.05, 0.0), EnemyScript.State.IDLE, true)
+	player.global_position = Vector3(21.5, 0.05, 11.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.35)
+	_check(not grunt.is_aggroed(), "enemy stays idle at 11 m")
+
+	player.global_position = Vector3(21.5, 0.05, 9.0)
+	await _wait(0.35)
+	_check(grunt.is_aggroed(), "enemy aggros within 10 m with line of sight")
+	grunt.set_physics_process(false)
+
+
+func _test_awareness_los_give_up() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	_stage_enemy(grunt, Vector3(12.0, 0.05, 17.5), EnemyScript.State.IDLE, true, 0.0)
+	player.global_position = Vector3(9.0, 0.05, 17.5)
+	player.velocity = Vector3.ZERO
+	await _wait(0.35)
+	_check(grunt.is_aggroed(), "enemy aggros with clear line of sight")
+
+	player.global_position = Vector3(12.0, 0.05, 22.5)
+	await _wait(3.4)
+	_check(not grunt.is_aggroed(), "enemy gives up after three seconds without line of sight")
+	_check(grunt.is_idle(), "enemy returns to idle after giving up")
+
+	grunt.move_speed = 3.6
+	grunt.set_physics_process(false)
+
+
+func _test_awareness_leash_return() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	_stage_enemy(grunt, Vector3(21.5, 0.05, 0.0), EnemyScript.State.IDLE, true)
+	player.global_position = Vector3(21.5, 0.05, 9.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.3)
+	_check(grunt.is_aggroed(), "enemy aggros before the leash test")
+
+	player.global_position = Vector3(21.5, 0.05, 16.5)
+	await _wait(0.4)
+	_check(not grunt.is_aggroed(), "enemy leashes when the player leaves a 15 m radius")
+
+	await _wait(1.5)
+	_check(grunt.is_idle(), "enemy idles after returning to post")
+	_check(
+		grunt.global_position.distance_to(grunt.get_post_position()) < 1.2,
+		"enemy returns to its post"
+	)
+
+	player.global_position = Vector3(21.5, 0.05, 8.0)
+	await _wait(0.4)
+	_check(grunt.is_aggroed(), "enemy re-aggros after returning")
+	grunt.set_physics_process(false)
+
+
+func _test_vertical_return_to_post() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	_stage_enemy(grunt, Vector3(0.0, 2.25, -14.0), EnemyScript.State.RETURN, true)
+	grunt.set_post(Vector3(0.0, 0.05, -22.0))
+	player.global_position = Vector3(21.5, 0.05, 22.0)
+	player.velocity = Vector3.ZERO
+	await _wait(4.0)
+	_check(grunt.global_position.y < 0.5, "returning enemy descends to the outer-ring post")
+	_check(
+		grunt.global_position.distance_to(grunt.get_post_position()) < 1.2,
+		"returning enemy reaches its post across tiers"
+	)
+	_check(grunt.is_idle(), "returning enemy idles at the vertical post")
+	grunt.set_physics_process(false)
+
+
+func _test_attack_cover() -> void:
+	var grunt: Node = _enemy("Grunt2")
+	_stage_enemy(grunt, Vector3(12.0, 0.05, 21.1))
+	await _teleport_player(Vector3(12.0, 0.05, 18.9), PI)
+	_aim_at(grunt)
+	await _wait(0.05)
+	await _press("attack")
+	await _wait(0.4)
+	_check(grunt.health == 40.0, "a pillar blocks the ground light")
+
+	player._cancel_attack()
+	player._combo_grace = 0.0
+	player._attack_index = 0
+	await _teleport_player(Vector3(10.5, 0.05, 21.1), -PI * 0.5)
+	_aim_at(grunt)
+	await _wait(0.05)
+	await _press("attack")
+	await _wait(0.4)
+	_check(grunt.health == 28.0, "the same light hits with clear line of sight (hp=%.1f)" % grunt.health)
+
+
+func _test_enemy_vertical_band() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	_stage_enemy(grunt, Vector3(5.0, 0.05, -18.0), EnemyScript.State.WINDUP, true)
+	grunt.state_timer = 0.05
+	grunt.attack_cd = 0.0
+	player.global_position = Vector3(5.0, 2.25, -16.5)
+	player.velocity = Vector3.ZERO
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	await _wait(0.35)
+	_check(player.health == 100.0, "enemy cannot strike a player a tier above")
+	grunt.set_physics_process(false)
+	player.health = 100.0
+
+
+func _test_vertical_death_flow() -> void:
+	await _spawn_vertical_arena()
+	await _tap("skill_5")
+	await _wait(0.1)
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	player.take_damage(999.0, Vector3.ZERO)
+	await _wait(0.1)
+	_check(player.get_active_skill_slot() == -1, "death cancels the active skill")
+	_check(not player.is_carrying_enemies(), "death releases carried enemies")
+	_check(arena.ended, "death ends the run")
+	_check(get_tree().paused, "death pauses the game")
+	_check(hud.overlay.visible, "death overlay is visible")
+	_check(hud.title_label.text == "YOU DIED", "death title is YOU DIED")
+	get_tree().paused = false
+	Engine.time_scale = 1.0
+
+
+func _test_vertical_clear_flow() -> void:
+	await _spawn_vertical_arena()
+	for enemy in get_tree().get_nodes_in_group("enemies"):
+		enemy.set_physics_process(false)
+		enemy.apply_hit(999.0, 1.0, Vector3.ZERO, "finisher")
+	await _wait(0.2)
+	_check(arena.enemies_alive == 0, "all seven enemies are dead")
+	_check(arena.ended, "clearing all enemies ends the run")
+	_check(get_tree().paused, "clear pauses the game")
+	_check(hud.overlay.visible, "clear overlay is visible")
+	_check(hud.title_label.text == "AREA CLEARED", "clear title is AREA CLEARED")
+	get_tree().paused = false
+	Engine.time_scale = 1.0
+
+
 func _reset_all() -> void:
+	Engine.time_scale = 1.0
 	_park_all_except([])
 	for enemy in get_tree().get_nodes_in_group("enemies"):
 		enemy.set_physics_process(false)
 		enemy.health = enemy.max_health
-		enemy.state = 0
+		enemy.state = EnemyScript.State.IDLE
 		enemy.state_timer = 0.0
 		enemy.attack_cd = 999.0
 		enemy.knockback = Vector3.ZERO
@@ -717,7 +1259,10 @@ func _reset_all() -> void:
 	player._dodge_cooldown = 0.0
 	player._dodge_timer = 0.0
 	player._cancel_attack()
+	player._cancel_air_slash()
 	player._cancel_skill()
+	player._jump_buffer = 0.0
+	player._jump_launch_pending = false
 	for i in range(player._skill_cooldowns.size()):
 		player._skill_cooldowns[i] = 0.0
 	player.camera_yaw.rotation.y = 0.0
@@ -725,13 +1270,34 @@ func _reset_all() -> void:
 	player.camera_pitch.rotation.x = 0.0
 	player.visual.rotation.y = 0.0
 	player.visual.rotation.z = 0.0
-	await _wait(0.1)
+	await _wait(0.15)
+
+
+func _stage_enemy(
+	enemy: Node,
+	pos: Vector3,
+	state: int = EnemyScript.State.IDLE,
+	simulate: bool = false,
+	move_speed: float = 3.6
+) -> void:
+	enemy.set_physics_process(false)
+	enemy.global_position = pos
+	enemy.set_post(pos)
+	enemy.health = enemy.max_health
+	enemy.state = state
+	enemy.state_timer = 0.0
+	enemy.attack_cd = 999.0
+	enemy.knockback = Vector3.ZERO
+	enemy.velocity = Vector3.ZERO
+	enemy.move_speed = move_speed
+	enemy.set_physics_process(simulate)
 
 
 func _arm_enemy(enemy: Node, pos: Vector3, health: float = -1.0, simulate: bool = false) -> void:
 	enemy.global_position = pos
+	enemy.set_post(pos)
 	enemy.health = enemy.max_health if health < 0.0 else health
-	enemy.state = 0
+	enemy.state = EnemyScript.State.CHASE
 	enemy.state_timer = 0.0
 	enemy.attack_cd = 999.0
 	enemy.knockback = Vector3.ZERO
@@ -742,9 +1308,32 @@ func _arm_enemy(enemy: Node, pos: Vector3, health: float = -1.0, simulate: bool 
 	enemy.set_physics_process(simulate)
 
 
+func _teleport_player(pos: Vector3, yaw: float = 0.0) -> void:
+	player.global_position = pos
+	player.velocity = Vector3.ZERO
+	player.state = 0
+	player._jump_buffer = 0.0
+	player._jump_launch_pending = false
+	player._cancel_attack()
+	player._cancel_air_slash()
+	player._cancel_skill()
+	player.camera_yaw.rotation.y = yaw
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	player.visual.rotation.y = yaw
+	await _wait(0.15)
+
+
+func _track_apex(seconds: float) -> float:
+	var max_y: float = player.global_position.y
+	for _i in range(int(seconds * 60.0)):
+		await get_tree().physics_frame
+		max_y = maxf(max_y, player.global_position.y)
+	return max_y
+
+
 func _aim_at(enemy: Node) -> void:
-	var center_height: float = clampf(enemy.body_height * 0.5, 0.5, 1.2)
-	var chest: Vector3 = enemy.global_position + Vector3.UP * center_height
+	var chest: Vector3 = enemy.get_aim_point()
 	var to_chest: Vector3 = chest - player.camera.global_position
 	var pitch := atan2(to_chest.y, Vector2(to_chest.x, to_chest.z).length())
 	player._pitch = pitch
@@ -780,7 +1369,7 @@ func _press(action: StringName) -> void:
 
 func _wait_until_attack_idle() -> void:
 	for _i in range(120):
-		if not player._attack_active:
+		if not player.is_attacking():
 			await _wait(0.05)
 			return
 		await _wait(0.02)

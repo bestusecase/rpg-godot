@@ -11,7 +11,8 @@ published `RpgGodotLauncher.exe.sha256` before running it.
   bundled Git).
 
 The launcher installs the pinned Godot engine per user; no administrator rights
-are needed. It stores no GitHub credentials and sends no telemetry.
+are needed. First setup downloads about 86 MB of Godot engine files. It stores
+no GitHub credentials and sends no telemetry.
 
 ## Windows SmartScreen warning
 

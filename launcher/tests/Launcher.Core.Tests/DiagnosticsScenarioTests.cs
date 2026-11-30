@@ -98,7 +98,8 @@ namespace Launcher.Core.Tests
             Assert.Contains("Version: 0.0.0-test", text);
             Assert.Contains("OS:", text);
             Assert.Contains("Architecture:", text);
-            Assert.Contains(".NET:", text);
+            Assert.Contains(".NET: 4.8", text);
+            Assert.Contains("CLR", text);
             Assert.Contains(@"C:\Tools\git.exe", text);
             Assert.Contains("git version 2.46.0", text);
             Assert.Contains(@"C:\Projects\rpg-godot", text);

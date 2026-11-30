@@ -1,0 +1,92 @@
+# Game Design Document
+
+> Living design document for the RPG project. Captures the vision, systems, and
+> ideas for later development. Nothing in the **Future Development** section is
+> scheduled for implementation unless explicitly promoted.
+
+---
+
+## Future Development
+
+### Skills
+
+**Status:** Design note — not yet implemented.
+
+Skills are divided into two categories: **Weapon Skills** and **Character
+Skills**.
+
+- **Weapon Skills** are determined by the weapons currently equipped. Swapping
+  weapons changes the available weapon skill set.
+- **Character Skills** are learned or earned from NPCs, quests, and stores.
+  They persist independently of equipment.
+
+The system is **classless**. Characters are defined by the skills they have
+acquired and the weapons they wield, rather than by a fixed class. More
+powerful skills are gated behind progression trees that must be worked down to
+unlock them.
+
+This structure also leaves room for:
+
+- New weapons to be added with their own additional skills.
+- Special **legendary weapons** that grant unique skills unavailable anywhere
+  else.
+
+#### Initial Character Archetypes
+
+The first three character archetypes to receive developed skill sets are:
+
+- **Hulking Mace Warrior** — Wields a mace and relies on slow, devastating
+  attacks. Known abilities include a shoulder charge and grabbing and throwing
+  enemies. More abilities TBD.
+- **Fast Greatsword Warrior** — Wields a greatsword with a fast fighting style
+  built for taking on swarms of enemies.
+- **Sneaky Archer** — A stealth-oriented archer. Known abilities include rain
+  of arrows and a charge shot.
+
+These are archetypes and build directions within the classless skill system,
+not rigid classes.
+
+### Open World, Dynamic Events & Procedural Dungeons
+
+**Status:** Design note — not yet implemented.
+
+The game takes place in an **open world** where **dynamic events** occur
+independently of the player. Players can choose to follow these events rather
+than only pursuing fixed questlines.
+
+- **Dynamic events** unfold across the world. Some are self-contained
+  encounters, while others lead the player into **procedurally generated
+  dungeons**.
+- **Procedurally generated dungeons** are not limited to one theme or shape.
+  They could be anything from a human-made mansion to a lava-filled cave
+  system, with the theme determined by the event that spawned them.
+- **Interconnected outcomes:** the results of events affect one another and
+  persist in the world. Whether the player intervenes — and how — changes
+  future events.
+
+**Illustrative example:**
+
+1. A group of monsters attacks a village as a dynamic event.
+2. If nobody stops the monsters, they take over the village, kill all the NPCs
+   there, and begin preparing another attack from it.
+3. That follow-up attack can be prevented by reclaiming the village — a new
+   event created by the outcome of the first.
+
+This creates a chain of consequences where ignored or failed events escalate,
+and player actions can spawn, redirect, or resolve later events.
+
+### Cities & Civilizations
+
+**Status:** Design note — not yet implemented.
+
+The open world is interspersed with **cities belonging to different
+civilizations**. These cities act as **safe zones** where players can take a
+break from adventuring and:
+
+- Craft items.
+- Buy and sell items.
+- Unwind and prepare for the next expedition.
+
+Different civilizations provide a natural basis for distinct architecture,
+culture, and available goods, giving each city its own identity within the
+world.

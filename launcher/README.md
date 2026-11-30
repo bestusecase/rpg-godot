@@ -86,8 +86,11 @@ Play/Editor/Update remain unwired; this ticket only completes setup.
 
 `BuildDiagnostics()` returns a plain-text `DiagnosticsReport` with the sections
 `Launcher`, `Environment`, `Git`, `Repository`, `Manifest`, `Engine`, `Network`,
-`Storage`, `Processes`, `Log`. Its contents are expanded by later tickets; the
-section list is the stable packaging contract.
+`Storage`, `Processes`, `Log`. The `Log` section carries the last 20 lines of the
+rolling log; every section body is redacted before it is rendered, so no
+credential or token leaves the process. The section list is the stable packaging
+contract. Both the in-window Diagnostics button (Copy report / Open log) and the
+headless `--diagnose` mode render this same report.
 
 ## Git prerequisites
 

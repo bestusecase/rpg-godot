@@ -88,6 +88,7 @@ namespace Launcher.App
             _cancelButton.Click += CancelClicked;
             _retryButton.Click += RetryClicked;
             _folderButton.Click += OpenFolderClicked;
+            _diagnosticsButton.Click += DiagnosticsClicked;
 
             // Returning from GitHub Desktop can change the branch and working
             // tree. The core re-reads the checkout (read-only) on activation;
@@ -127,6 +128,19 @@ namespace Launcher.App
             button.Enabled = false;
             Controls.Add(button);
             return button;
+        }
+
+        // Available in every state: the report is built by the same core path
+        // as headless --diagnose, with credentials already redacted. It offers
+        // Copy (paste into an issue) and Open log (the rolling log it cites).
+        private void DiagnosticsClicked(object sender, EventArgs e)
+        {
+            DiagnosticsReport report = _core.BuildDiagnostics();
+            using (DiagnosticsForm dialog =
+                new DiagnosticsForm(report, _core.Snapshot.LogPath))
+            {
+                dialog.ShowDialog(this);
+            }
         }
 
         private void DownloadLinkClicked(object sender, LinkLabelLinkClickedEventArgs e)

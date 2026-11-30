@@ -816,50 +816,83 @@ namespace Launcher.Core
 
         // -- Diagnostics ----------------------------------------------------
 
+        // The headless diagnose mode and the in-window Copy/Open-log affordance
+        // both render this same report. Every section body passes through the
+        // redactor, so neither path can leak a credential from an adapter or
+        // from the rolling log.
         public DiagnosticsReport BuildDiagnostics()
         {
             List<DiagnosticsSection> sections = new List<DiagnosticsSection>();
 
-            sections.Add(new DiagnosticsSection("Launcher",
+            AddSection(sections, "Launcher",
                 "Version: " + _launcherVersion + Environment.NewLine +
-                "State: " + _state));
+                "State: " + _state);
 
-            sections.Add(new DiagnosticsSection("Environment",
+            AddSection(sections, "Environment",
                 "OS: " + Environment.OSVersion + Environment.NewLine +
                 "Architecture: " + (Environment.Is64BitOperatingSystem ? "x64" : "x86") +
                 " (process: " + (Environment.Is64BitProcess ? "x64" : "x86") + ")" + Environment.NewLine +
-                ".NET: " + Environment.Version));
+                ".NET: " + Environment.Version);
 
             GitDiscoveryResult git = _facts.GitDiscovery;
-            sections.Add(new DiagnosticsSection("Git",
+            AddSection(sections, "Git",
                 "Discovery: " + git.Summary + Environment.NewLine +
                 "Source: " + git.SourceName + Environment.NewLine +
                 "Path: " + Display(git.ExecutablePath) + Environment.NewLine +
                 "Version: " + Display(git.Version) + Environment.NewLine +
-                _ports.Git.Describe()));
+                _ports.Git.Describe());
 
-            sections.Add(new DiagnosticsSection("Repository",
+            AddSection(sections, "Repository",
                 "Path: " + Display(_facts.RepositoryPath) + Environment.NewLine +
                 "Branch: " + Display(_facts.Branch) + Environment.NewLine +
-                "Working tree: " + (_facts.IsWorkingTreeClean ? "clean" : "dirty")));
+                "Working tree: " + (_facts.IsWorkingTreeClean ? "clean" : "dirty"));
 
-            sections.Add(new DiagnosticsSection("Manifest",
+            AddSection(sections, "Manifest",
                 "Status: " + (_facts.ManifestValid ? "valid" : "not validated in this build") + Environment.NewLine +
-                "Required engine: " + Display(_facts.RequiredEngineVersion)));
+                "Required engine: " + Display(_facts.RequiredEngineVersion));
 
-            sections.Add(new DiagnosticsSection("Engine",
+            AddSection(sections, "Engine",
                 "Installed version: " + Display(_facts.InstalledEngineVersion) + Environment.NewLine +
-                "Matches manifest: " + (_facts.EngineMatchesRequired ? "yes" : "no")));
+                "Matches manifest: " + (_facts.EngineMatchesRequired ? "yes" : "no"));
 
-            sections.Add(new DiagnosticsSection("Network", _ports.Http.Describe()));
-            sections.Add(new DiagnosticsSection("Storage", _ports.FileSystem.Describe()));
-            sections.Add(new DiagnosticsSection("Processes", _ports.Processes.Describe()));
+            AddSection(sections, "Network", _ports.Http.Describe());
+            AddSection(sections, "Storage", _ports.FileSystem.Describe());
+            AddSection(sections, "Processes", _ports.Processes.Describe());
 
-            sections.Add(new DiagnosticsSection("Log",
+            AddSection(sections, "Log",
                 "Log path: " + Display(LogPath) + Environment.NewLine +
-                "Setup progress and failures are appended there."));
+                "Recent lines:" + Environment.NewLine +
+                ReadRecentLogLines());
 
             return new DiagnosticsReport(sections);
+        }
+
+        private const int RecentLogLineCount = 20;
+
+        // A bounded read keeps a pasted report small; an unreadable rolling log
+        // is a documented condition, not a reason to fail diagnostics.
+        private string ReadRecentLogLines()
+        {
+            try
+            {
+                IReadOnlyList<string> lines = _ports.FileSystem.ReadRecentLogLines(RecentLogLineCount);
+                if (lines == null || lines.Count == 0)
+                {
+                    return "(no log lines yet)";
+                }
+                return string.Join(Environment.NewLine, lines);
+            }
+            catch
+            {
+                return "(log unavailable)";
+            }
+        }
+
+        private static void AddSection(
+            List<DiagnosticsSection> sections, string title, string body)
+        {
+            sections.Add(new DiagnosticsSection(
+                title, DiagnosticsRedactor.Redact(body ?? string.Empty)));
         }
 
         // -- Internals ------------------------------------------------------

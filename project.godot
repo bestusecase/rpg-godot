@@ -13,6 +13,7 @@ config/icon="res://icon.png"
 
 [autoload]
 
+BuildInfo="*res://scripts/build_info.gd"
 HandoffBootstrap="*res://scripts/net/handoff_bootstrap.gd"
 InputSetup="*res://scripts/input_setup.gd"
 

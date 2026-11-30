@@ -1,0 +1,5 @@
+# Local service state (default AUTH_DATA_DIR is ./data).
+/data/
+*.db
+*.db-shm
+*.db-wal

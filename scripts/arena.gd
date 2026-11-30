@@ -1,4 +1,4 @@
-extends "res://scripts/level_base.gd"
+extends "res://scripts/simulation/level_simulation.gd"
 
 ## Builds the vertical three-ring arena (or a flat mechanics fixture). The
 ## shared level driver owns the navmesh, HUD wiring, and run-ending flow.
@@ -113,18 +113,14 @@ func _build_level_geometry() -> void:
 
 
 func _layout_spawns() -> void:
-	if flat_fixture:
-		_place_roster(FLAT_PLAYER_SPAWN, FLAT_GRUNT_SPAWNS, FLAT_BRUTE_SPAWN)
-	else:
-		_place_roster(PLAYER_SPAWN, GRUNT_SPAWNS, BRUTE_SPAWN)
-
-
-func _place_roster(player_spawn: Vector3, grunt_spawns: Array, brute_spawn: Vector3) -> void:
-	player.global_position = player_spawn
+	var player_spawn := FLAT_PLAYER_SPAWN if flat_fixture else PLAYER_SPAWN
+	var grunt_spawns: Array = FLAT_GRUNT_SPAWNS if flat_fixture else GRUNT_SPAWNS
+	var brute_spawn := FLAT_BRUTE_SPAWN if flat_fixture else BRUTE_SPAWN
+	if spawn_local_player:
+		spawn_player_slot(0, player_spawn)
 	for i in range(grunt_spawns.size()):
-		var grunt = get_node("Grunt%d" % (i + 1))
-		grunt.global_position = grunt_spawns[i]
-	get_node("Brute").global_position = brute_spawn
+		spawn_enemy("Grunt%d" % (i + 1), grunt_spawns[i])
+	spawn_enemy("Brute", brute_spawn, true)
 
 
 func _build_materials() -> void:

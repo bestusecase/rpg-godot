@@ -1,0 +1,40 @@
+name: Auth service
+
+# The auth/portal service is a self-contained Go module. Run its tests only for
+# changes that can affect it, plus on demand from the Actions tab.
+on:
+  push:
+    paths:
+      - 'services/auth/**'
+      - '.github/workflows/auth-service.yml'
+  pull_request:
+    paths:
+      - 'services/auth/**'
+      - '.github/workflows/auth-service.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/auth
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: services/auth/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...

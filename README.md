@@ -30,7 +30,7 @@ clear all thirteen enemies to win:
 - `Shift` dodge / hold to sprint
 - `1`–`5` equipped weapon skills
 - `` ` `` swap between the greatsword and bow
-- `R` reload after death or clear
+- `R` restart after death or clear (the world keeps running until you do)
 - `Esc` cancel Arrow Storm aiming and toggle mouse capture
 
 The original arena is still available directly:

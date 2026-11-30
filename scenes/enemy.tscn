@@ -1,0 +1,21 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy.gd" id="1_enemy"]
+
+[node name="Enemy" type="CharacterBody3D" groups=["enemies"]]
+process_mode = 1
+collision_layer = 4
+collision_mask = 1
+script = ExtResource("1_enemy")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+
+[node name="Visual" type="Node3D" parent="."]
+
+[node name="Body" type="MeshInstance3D" parent="Visual"]
+
+[node name="Facing" type="MeshInstance3D" parent="Visual"]
+
+[node name="WeaponPivot" type="Node3D" parent="Visual"]
+
+[node name="Weapon" type="MeshInstance3D" parent="Visual/WeaponPivot"]

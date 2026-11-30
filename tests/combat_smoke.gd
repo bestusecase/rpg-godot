@@ -4,6 +4,7 @@ extends Node
 ## Run: godot --headless --path . res://tests/combat_smoke.tscn
 
 const EnemyScript = preload("res://scripts/enemy.gd")
+const PlayerScript = preload("res://scripts/player.gd")
 
 var arena: Node
 var player: Node
@@ -27,8 +28,10 @@ func _ready() -> void:
 
 func _run() -> void:
 	await _spawn_flat_arena()
+	await _test_hit_zone_nodes()
 	await _test_skill_resources()
 	await _test_combo()
+	await _test_light_hit_zones()
 	await _test_camera_framing()
 	await _test_reticle_targeting()
 	await _test_brute_stun_rules()
@@ -39,11 +42,14 @@ func _run() -> void:
 	await _test_overhead_weakness()
 	await _test_jump_slam()
 	await _test_charged_sweep()
+	await _test_skill_hit_zones()
 	await _test_priority_rules()
+	await _test_hit_zone_cancels()
 	await _test_hotbar()
 	await _test_dodge_iframes()
 	await _test_health_regen()
 	await _test_enemy_attack()
+	await _test_enemy_hit_zones()
 	await _test_jump()
 	await _test_double_jump_reset()
 	await _test_jump_cancels_attacks()
@@ -56,6 +62,8 @@ func _run() -> void:
 	await _test_dash_carry_dive()
 	await _test_vertical_hit_bands()
 	await _test_air_slash()
+	await _test_air_slash_hit_zone()
+	await _test_overlapping_hit_zone_owner()
 	await _test_enemy_jump_over_swing()
 	await _test_weapon_data_and_swap()
 	await _test_arrow_projectile()
@@ -138,6 +146,26 @@ func _test_skill_resources() -> void:
 		_check(hud.skill_slots[i].key_label.text == str(i + 1), "hotbar slot %d shows its key" % (i + 1))
 
 
+func _test_hit_zone_nodes() -> void:
+	await _reset_all()
+	_check_hit_zone_nodes()
+
+
+func _check_hit_zone_nodes() -> void:
+	var player_zone: Node = player.get_node_or_null("HitZone")
+	_check(player_zone != null, "player owns a HitZone child")
+	if player_zone != null:
+		_check(not player_zone.visible, "player hit zone starts hidden")
+		_check(not _node_has_collision(player_zone), "player hit zone has no collision")
+
+	for enemy in get_tree().get_nodes_in_group("enemies"):
+		var zone: Node = enemy.get_node_or_null("HitZone")
+		_check(zone != null, "%s owns a HitZone child" % enemy.name)
+		if zone != null:
+			_check(not zone.visible, "%s hit zone starts hidden" % enemy.name)
+			_check(not _node_has_collision(zone), "%s hit zone has no collision" % enemy.name)
+
+
 func _test_combo() -> void:
 	var grunt1: Node = _enemy("Grunt1")
 	var grunt2: Node = _enemy("Grunt2")
@@ -175,6 +203,61 @@ func _test_combo() -> void:
 	_check(grunt3.health == 45.0, "finisher hits grunt 3 in the arc (got %.1f)" % grunt3.health)
 	_check(not grunt2.is_stunned(), "finisher does not stun the grunts")
 	_check(brute.health == 320.0, "parked brute was not hit")
+
+
+func _test_light_hit_zones() -> void:
+	await _reset_all()
+	_park_all_except([])
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.camera_yaw.rotation.y = 0.0
+	player.visual.rotation.y = 0.0
+	await _wait(0.1)
+	var zone: Node = player.get_node("HitZone")
+	_check(not zone.visible, "hit zone stays hidden while idle")
+
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+	_check(not zone.visible, "light 1 hides the zone during windup")
+	var seen := await _await_hit_zone(player, true, 0.4)
+	_check(seen, "light 1 shows the zone during active frames")
+	if seen:
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(
+			absf(-bounds.position.z - player.get_active_weapon().light_range) < 0.05,
+			"light zone reaches 2.4 m forward"
+		)
+	var hidden := await _await_hit_zone(player, false, 0.4)
+	_check(hidden, "light 1 hides the zone after active frames")
+	await _wait_until_attack_idle()
+
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+	_check(not zone.visible, "light 2 hides the zone during windup")
+	seen = await _await_hit_zone(player, true, 0.4)
+	_check(seen, "light 2 shows the zone during active frames")
+	hidden = await _await_hit_zone(player, false, 0.4)
+	_check(hidden, "light 2 hides the zone after active frames")
+	await _wait_until_attack_idle()
+
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+	_check(not zone.visible, "finisher hides the zone during windup")
+	seen = await _await_hit_zone(player, true, 0.7)
+	_check(seen, "finisher shows the zone during active frames")
+	if seen:
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(
+			absf(-bounds.position.z - player.get_active_weapon().finisher_range) < 0.05,
+			"finisher zone reaches 3.2 m forward"
+		)
+	hidden = await _await_hit_zone(player, false, 0.4)
+	_check(hidden, "finisher hides the zone after active frames")
+	await _wait_until_attack_idle()
+	await _wait(0.1)
+	_check(not zone.visible, "hit zone returns to hidden after the combo")
 
 
 func _test_camera_framing() -> void:
@@ -442,6 +525,50 @@ func _test_enemy_attack() -> void:
 	player.health = 100.0
 
 
+func _test_enemy_hit_zones() -> void:
+	await _reset_all()
+	var grunt: Node = _enemy("Grunt1")
+	_stage_enemy(grunt, Vector3(0.0, 0.05, -1.5), EnemyScript.State.WINDUP, true)
+	grunt.state_timer = 0.4
+	grunt.attack_cd = 0.0
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	await _wait(0.05)
+	var zone: Node = grunt.get_node("HitZone")
+	_check(not zone.visible, "enemy hides its zone during windup")
+	var seen := await _await_hit_zone(grunt, true, 1.0)
+	_check(seen, "grunt shows its half-cylinder during ACTIVE")
+	var grunt_width := 0.0
+	if seen:
+		grunt_width = zone.mesh.get_aabb().size.x
+		var expected: float = 2.0 * (grunt.attack_range + 0.45)
+		_check(absf(grunt_width - expected) < 0.05, "grunt zone matches its reach (%.2f)" % grunt_width)
+	var hidden := await _await_hit_zone(grunt, false, 1.0)
+	_check(hidden, "grunt hides its zone after ACTIVE")
+	grunt.set_physics_process(false)
+
+	await _reset_all()
+	var brute: Node = _enemy("Brute")
+	_stage_enemy(brute, Vector3(0.0, 0.05, -2.0), EnemyScript.State.WINDUP, true)
+	brute.state_timer = 0.2
+	brute.attack_cd = 0.0
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	await _wait(0.05)
+	zone = brute.get_node("HitZone")
+	_check(not zone.visible, "brute hides its zone during windup")
+	seen = await _await_hit_zone(brute, true, 1.0)
+	_check(seen, "brute shows its half-cylinder during ACTIVE")
+	if seen:
+		var brute_width: float = zone.mesh.get_aabb().size.x
+		var expected: float = 2.0 * (brute.attack_range + 0.45)
+		_check(absf(brute_width - expected) < 0.05, "brute zone matches its reach (%.2f)" % brute_width)
+		_check(brute_width > grunt_width, "brute zone is wider than the grunt zone")
+	hidden = await _await_hit_zone(brute, false, 1.5)
+	_check(hidden, "brute hides its zone after ACTIVE")
+	brute.set_physics_process(false)
+
+
 func _test_repulse() -> void:
 	await _reset_all()
 	var near: Node = _enemy("Grunt2")
@@ -643,6 +770,87 @@ func _test_charged_sweep() -> void:
 	_check(right.health == 100.0, "sweep misses what is behind the locked aim")
 
 
+func _test_skill_hit_zones() -> void:
+	var zone: Node = player.get_node("HitZone")
+
+	await _reset_all()
+	player._skill_cooldowns[0] = 0.0
+	Input.action_press("skill_1")
+	await get_tree().physics_frame
+	Input.action_release("skill_1")
+	var seen := await _await_hit_zone(player, true, 0.1)
+	_check(seen, "dash shows its zone while travelling")
+	if seen:
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(absf(bounds.size.x - 2.4) < 0.05, "dash zone is 2.4 m wide")
+		_check(
+			bounds.end.z <= 0.05 and absf(-bounds.position.z - player.skill_set.skills[0].dash_hit_radius) < 0.05,
+			"dash zone covers only the forward half"
+		)
+	var hidden := await _await_hit_zone(player, false, 0.6)
+	_check(hidden, "dash hides its zone at the endpoint")
+	await _wait(0.2)
+
+	await _reset_all()
+	Input.action_press("skill_2")
+	await get_tree().physics_frame
+	Input.action_release("skill_2")
+	_check(not zone.visible, "repulse hides the zone during windup")
+	seen = await _await_hit_zone(player, true, 0.6)
+	_check(seen, "repulse shows its zone during active frames")
+	if seen:
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(absf(bounds.size.x - 6.4) < 0.05, "repulse zone is 6.4 m wide")
+		_check(absf(bounds.size.z - 6.4) < 0.05, "repulse zone is 6.4 m deep")
+		_check(absf(bounds.size.y - 2.4) < 0.05, "repulse zone is clipped to the 2.4 m band")
+	hidden = await _await_hit_zone(player, false, 0.5)
+	_check(hidden, "repulse hides the zone after active frames")
+
+	await _reset_all()
+	Input.action_press("skill_3")
+	await get_tree().physics_frame
+	Input.action_release("skill_3")
+	_check(not zone.visible, "overhead hides the zone during windup")
+	seen = await _await_hit_zone(player, true, 0.7)
+	_check(seen, "overhead shows its zone during active frames")
+	if seen:
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(absf(bounds.size.x - 5.6) < 0.05, "overhead zone is the full 2.8 m sphere")
+	hidden = await _await_hit_zone(player, false, 0.5)
+	_check(hidden, "overhead hides the zone after active frames")
+
+	await _reset_all()
+	Input.action_press("skill_4")
+	await get_tree().physics_frame
+	Input.action_release("skill_4")
+	await _wait(0.2)
+	_check(not zone.visible, "jump slam hides the zone during the hop and dive")
+	seen = await _await_hit_zone(player, true, 0.9)
+	_check(seen, "jump slam shows its zone on impact")
+	if seen:
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(absf(bounds.size.x - 2.4) < 0.05, "slam zone is 2.4 m wide")
+		_check(absf(bounds.size.z - 5.0) < 0.05, "slam zone is 5.0 m long")
+	hidden = await _await_hit_zone(player, false, 0.5)
+	_check(hidden, "jump slam hides the zone after impact")
+	await _wait(0.4)
+
+	await _reset_all()
+	Input.action_press("skill_5")
+	await get_tree().physics_frame
+	Input.action_release("skill_5")
+	await _wait(0.3)
+	_check(not zone.visible, "charged sweep hides the zone during the charge")
+	seen = await _await_hit_zone(player, true, 0.9)
+	_check(seen, "charged sweep shows its zone after the charge")
+	if seen:
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(absf(bounds.size.x - 8.0) < 0.1, "charged sweep zone is 8 m wide")
+		_check(absf(-bounds.position.z - 4.0) < 0.1, "charged sweep zone reaches 4 m forward")
+	hidden = await _await_hit_zone(player, false, 0.5)
+	_check(hidden, "charged sweep hides the zone after active frames")
+
+
 func _test_priority_rules() -> void:
 	await _reset_all()
 	var target: Node = _enemy("Grunt2")
@@ -707,6 +915,40 @@ func _test_priority_rules() -> void:
 	_check(player._dodge_timer > 0.0, "dodge is still running")
 	_check(player.get_active_skill_slot() == -1, "skill input during a dodge is ignored")
 	await _wait(0.5)
+
+
+func _test_hit_zone_cancels() -> void:
+	var zone: Node = player.get_node("HitZone")
+
+	await _reset_all()
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+	await _wait(0.03)
+	await _tap("dodge")
+	_check(not player.is_attacking(), "dodge cancelled the attack windup")
+	_check(not zone.visible, "dodge cancel leaves no hit zone")
+	await _wait(0.4)
+
+	await _reset_all()
+	Input.action_press("skill_5")
+	await get_tree().physics_frame
+	Input.action_release("skill_5")
+	await _wait(0.2)
+	_check(not zone.visible, "charged sweep shows no zone during the charge")
+	await _tap("jump")
+	_check(player.get_active_skill_slot() == -1, "jump cancelled the charged sweep")
+	_check(not zone.visible, "jump cancel leaves no hit zone")
+	await _wait(0.8)
+
+	await _reset_all()
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+	await _tap("skill_2")
+	_check(player.get_active_skill_slot() == 1, "skill 2 interrupted the attack windup")
+	_check(not zone.visible, "skill interrupt leaves no hit zone")
+	await _wait(0.8)
 
 
 func _test_hotbar() -> void:
@@ -1107,6 +1349,87 @@ func _test_air_slash() -> void:
 	await _wait(0.4)
 	_check(grunt.health == 68.0, "air slash aims down at an enemy below (hp=%.1f)" % grunt.health)
 	await _wait(0.8)
+
+
+func _test_air_slash_hit_zone() -> void:
+	await _reset_all()
+	var grunt: Node = _enemy("Grunt2")
+	_stage_enemy(grunt, Vector3(0.0, 0.8, -1.0))
+	player.global_position = Vector3(0.0, 3.0, 0.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.05)
+	_aim_at(grunt)
+	var aim: Vector3 = -player.camera_pitch.global_transform.basis.z
+	aim = aim.normalized()
+	var zone: Node = player.get_node("HitZone")
+
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+	_check(not zone.visible, "air slash hides the zone during windup")
+	var seen := await _await_hit_zone(player, true, 0.5)
+	_check(seen, "air slash shows the zone during active frames")
+	if seen:
+		var forward: Vector3 = -zone.global_transform.basis.z
+		_check(forward.dot(aim) > 0.99, "air slash zone follows the 3D aim")
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(bounds.size.y > 2.4, "air slash zone is not clipped to the ground band")
+	var hidden := await _await_hit_zone(player, false, 0.4)
+	_check(hidden, "air slash hides the zone after active frames")
+	await _wait(1.0)
+
+
+func _test_overlapping_hit_zone_owner() -> void:
+	await _reset_all()
+	_park_all_except([])
+	var weapon: WeaponDef = player.get_active_weapon()
+	var windup: float = weapon.air_slash_windup
+	var air_active: float = weapon.air_slash_active
+	var light_active: float = weapon.light_active
+	weapon.air_slash_windup = 0.6
+	weapon.air_slash_active = 0.3
+	weapon.light_active = 0.6
+	player.global_position = Vector3(0.0, 3.0, 0.0)
+	player.velocity = Vector3.ZERO
+	player.camera_yaw.rotation.y = 0.0
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	await _wait(0.05)
+
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+	await _wait(0.1)
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.1)
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+
+	var overlapped := false
+	for _i in range(120):
+		await get_tree().physics_frame
+		if player._attack_phase == PlayerScript.AttackPhase.ACTIVE \
+			and player._air_slash_phase == PlayerScript.AttackPhase.ACTIVE:
+			overlapped = true
+			break
+	_check(overlapped, "air slash and ground attack overlap for this regression")
+	var zone: Node = player.get_node("HitZone")
+	_check(zone.visible, "overlapping attacks keep a hit zone visible")
+	if zone.visible:
+		var bounds: AABB = zone.mesh.get_aabb()
+		_check(
+			absf(-bounds.position.z - weapon.light_range) < 0.05,
+			"overlap shows the ground light sphere instead of the air slash cone"
+		)
+
+	weapon.air_slash_windup = windup
+	weapon.air_slash_active = air_active
+	weapon.light_active = light_active
+	player._cancel_attack()
+	player._cancel_air_slash()
+	await _wait(0.2)
 
 
 func _test_enemy_jump_over_swing() -> void:
@@ -1756,6 +2079,7 @@ func _test_vertical_arena_spawns() -> void:
 	_check(player.global_position.z > 17.0, "player starts on the south outer ring")
 	_check(get_tree().get_nodes_in_group("enemies").size() == 7, "vertical arena holds seven enemies")
 	_check(arena.enemies_alive == 7, "arena tracks all seven enemies")
+	_check_hit_zone_nodes()
 
 	var grunt1: Node = _enemy("Grunt1")
 	var grunt2: Node = _enemy("Grunt2")
@@ -2073,11 +2397,13 @@ func _test_storm_persists_through_death() -> void:
 func _test_vertical_death_flow() -> void:
 	await _spawn_vertical_arena()
 	await _tap("skill_5")
-	await _wait(0.1)
+	var saw_zone := await _await_hit_zone(player, true, 1.2)
+	_check(saw_zone, "charged sweep shows its zone before death")
 	player.health = 100.0
 	player._invuln_timer = 0.0
 	player.take_damage(999.0, Vector3.ZERO)
 	await _wait(0.1)
+	_check(not player.get_node("HitZone").visible, "death hides the active hit zone")
 	_check(player.get_active_skill_slot() == -1, "death cancels the active skill")
 	_check(not player.is_carrying_enemies(), "death releases carried enemies")
 	_check(arena.ended, "death ends the run")
@@ -2268,6 +2594,25 @@ func _press(action: StringName) -> void:
 	await _wait(0.1)
 	Input.action_release(action)
 	await _wait(0.05)
+
+
+func _await_hit_zone(actor: Node, should_be_visible: bool, timeout: float) -> bool:
+	var zone: Node = actor.get_node("HitZone")
+	var deadline := Time.get_ticks_msec() + int(timeout * 1000.0)
+	while Time.get_ticks_msec() <= deadline:
+		if zone.visible == should_be_visible:
+			return true
+		await get_tree().physics_frame
+	return zone.visible == should_be_visible
+
+
+func _node_has_collision(node: Node) -> bool:
+	if node is CollisionObject3D or node is CollisionShape3D:
+		return true
+	for child in node.get_children():
+		if _node_has_collision(child):
+			return true
+	return false
 
 
 func _wait_until_attack_idle() -> void:

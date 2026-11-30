@@ -169,6 +169,45 @@ and the hotbar reads the active weapon's arrays when you swap back.
 - A player who jumps over a swing is missed. Grounded lights and the finisher
   remain horizontal; the 3D air slash is the deliberate cross-tier attack.
 
+### Hit-zone volumes
+
+Every greatsword attack and skill, plus every enemy melee swing, briefly draws a
+red 3D volume matching its damage area. The shared `HitZone` child owns the mesh,
+material, and visibility; gameplay code only configures the shape when the
+active window begins. A single volume per actor keeps overlapping fights
+readable. Bow attacks and bow skills are projectile-based, so their arrows and
+storm marker show the damage path instead of a melee volume.
+
+| Attack | Red volume |
+|---|---|
+| Light 1 / 2 | Chest sphere, 2.4 m, band-clipped, 168.5° front sector |
+| Finisher | Chest sphere, 3.2 m, band-clipped, 191.5° front sector |
+| Air slash | True 3D spherical cone from the chest, 2.8 m, 130°, not band-clipped |
+| Dash | Forward half of the chest 1.2 m contact sphere, band-clipped |
+| Repulse | Chest sphere, 3.2 m, band-clipped |
+| Overhead | Full chest candidate sphere, 2.8 m, band-clipped |
+| Jump slam | 2.4 × 5.0 × 3.0 m box, 0.4 m ahead, band-clipped, impact only |
+| Charged sweep | Chest sphere, 4.0 m, band-clipped, 180° front arc |
+| Enemy swing | Half-cylinder on the root, `attack_range + 0.45` m, ±1.2 m, 180° |
+
+The light and finisher sector angles come from the same 0.1 / -0.1 dot
+thresholds as their hit tests. Skill shapes read the existing `SkillDef` shape
+fields, and enemy shapes read `attack_range`, so retuning balance also retunes
+the visual. Band clipping uses `vertical_hit_band`: a volume covers where a
+target's root can be, not its full body.
+
+The volume is visible only during the attack's `ACTIVE` phase, the slam's
+`IMPACT` phase, or the enemy's `ACTIVE` state. It hides during idle, windup,
+charge, recovery, stun, carry, and death, including whiffs. Hitstop slows the
+active timer, so landed heavy hits naturally hold the volume longer on screen.
+
+The material is unshaded, double-sided, and depth-tested, with a translucent red
+fill and brighter rim. Shadows are disabled. There are no collision shapes,
+physics bodies, input handling, or gameplay signals; the zone never changes hit
+detection. Walls, floors, attackers, and enemies occlude it normally. The air
+slash keeps its true 3D cone; every grounded volume is clipped to the vertical
+band.
+
 ## Weapon skills
 
 Each `WeaponDef` owns one `WeaponSkillSet`. The slot owns the key; the equipped
@@ -342,6 +381,7 @@ scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
 scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
 scripts/enemy.gd          # navmesh chase, awareness, telegraph/strike, stun/carry
+scripts/hit_zone.gd       # shared cosmetic red damage-volume mesh and material
 scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
 scripts/weapon_def.gd     # weapon combo profile, air mode, skills, visual style
@@ -379,7 +419,9 @@ gating, vertical hit bands, cover LOS, camera framing across yaw angles,
 reticle-based light targeting, dodge i-frames, out-of-combat health regen,
 both end screens, every greatsword skill (radial range/stun/push, reticle
 overhead and weakness, ground and air slam corridors, charged sweep
-delay/auto-fire/aim lock), weapon data and swapping, per-weapon cooldown
+delay/auto-fire/aim lock), hit-zone node ownership, visibility timing, cancels
+and death, representative volume bounds, overlapping attack ownership, weapon
+data and swapping, per-weapon cooldown
 persistence, visible arrow travel and cover, the bow 10/11/30 combo, airborne
 combo and landing reset, Evasive Shot and its hop, Triple Volley sequencing,
 Arrow Storm targeting/cancels/ticks/height band/persistence, Concussive Shot

@@ -335,18 +335,27 @@ independent timers, and share the same state machine.
 - An idle enemy aggros when the player is within **10 m true 3D distance** and
   in line of sight. The sight ray goes from the enemy's eye to the player's
   chest; world geometry blocks it, other enemies do not.
+- Any living enemy damaged by any source is **provoked**, even from beyond the
+  10 m aggro radius or without line of sight at the moment of the hit. It
+  targets the player and enters the chase immediately unless it is already
+  winding up, active, recovering, or stunned. Only the enemy that took the hit
+  is provoked.
 - An aggroed enemy gives up after **3 seconds without line of sight**, or when
-  the player is more than **15 m from the enemy's post**. It then walks back to
-  its post, idles, and re-aggros when the conditions are met again.
+  the player is more than **15 m from the enemy's post** (unless provoked). It
+  then walks back to its post, idles, and re-aggros when the conditions are met
+  again.
+- A provoked enemy ignores the 15 m post leash and chases from any distance.
+  Every hit resets the **3-second give-up clock**. Once it loses the player it
+  returns to its original post, clears the provocation, and resumes normal
+  aggro behavior. A hit while returning immediately re-enters the chase.
 - There is no patrol behavior and no shared or group aggro.
 - Attacks use the same ±1.2 m vertical band and line-of-sight check as the
   player, so enemies cannot strike through floors, crates, or walls.
 
 **Known prototype limitation:** every enemy is melee-only and the bow has no
-maximum range. A bow player can therefore kill with impunity from beyond enemy
-reach. That kite imbalance is deliberately accepted for this archetype test and
-is not mitigated by this change; enemy ranged counterplay and closing tools are
-future work.
+maximum range. Enemies now chase after being shot, even from outside their
+normal aggro radius, but they remain melee-only, so a bow player can still kite
+them at range. Enemy ranged counterplay and closing tools are future work.
 
 ## Scenario
 
@@ -430,8 +439,8 @@ Arrow Storm targeting/cancels/ticks/height band/persistence, Concussive Shot
 knockback and brute immunity, Charged Shot pierce and aim tracking, bow hit
 kinds and weakness, skill priority and dodge/swap cancels, the five-slot hotbar,
 all twelve stair routes, navmesh baking and cross-tier pathing, enemy chase
-across tiers, 10 m LOS aggro, 3 s give-up, 15 m leash, return-to-post,
-re-aggro, spawn distribution, and the seven-enemy clear flow.
+across tiers, 10 m LOS aggro, damage provocation, 3 s give-up, 15 m leash,
+return-to-post, re-aggro, spawn distribution, and the seven-enemy clear flow.
 
 The town smoke test covers the safe spawn, fountain animation, all thirteen
 enemies and their stats, camera collision, navmesh paths from every leash post

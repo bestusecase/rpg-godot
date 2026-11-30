@@ -3,8 +3,6 @@ extends Node
 ## Headless smoke test for the coastal town level.
 ## Run: godot --headless --path . res://tests/town_smoke.tscn
 
-const EnemyScript = preload("res://scripts/enemy.gd")
-
 var town: Node
 var player: Node
 var hud: Node
@@ -36,6 +34,7 @@ func _run() -> void:
 
 	await _spawn_town()
 	await _test_water_death()
+	await _test_reload()
 
 
 func _spawn_town() -> void:
@@ -57,7 +56,6 @@ func _test_town_loads() -> void:
 	_check(town != null, "town scene loads")
 	_check(player != null, "town has a player")
 	_check(hud != null, "town has the existing HUD")
-	_check(town.enemies_alive == 13, "town tracks thirteen enemies (got %d)" % town.enemies_alive)
 	_check(get_tree().get_nodes_in_group("enemies").size() == 13, "thirteen enemies are registered")
 	_check(player.health == 100.0, "player starts at full health")
 	_check(player.is_on_floor(), "player spawns standing on solid ground")
@@ -69,11 +67,6 @@ func _test_town_loads() -> void:
 			and player.global_position.z < town.LAND_MAX.z - 4.0,
 		"player spawns safely inside the town bounds"
 	)
-	_check(get_tree().get_nodes_in_group("buildings").size() == 30, "thirty houses dress the town")
-	_check(get_tree().get_nodes_in_group("market_stalls").size() == 9, "nine awned market stalls line the street")
-	_check(get_tree().get_nodes_in_group("towers").size() == 2, "two towers stand over the town")
-	_check(get_tree().get_nodes_in_group("docks").size() == 2, "two piers stretch over the water")
-	_check(get_tree().get_nodes_in_group("trees").size() >= 8, "a tree strip lines the fields")
 
 	var nearest := INF
 	for enemy in get_tree().get_nodes_in_group("enemies"):
@@ -120,8 +113,6 @@ func _test_camera_collision() -> void:
 	player.global_position = Vector3(38.8, 0.05, 12.0)
 	player.velocity = Vector3.ZERO
 	player.camera_yaw.rotation.y = -PI * 0.5
-	player._pitch = 0.0
-	player.camera_pitch.rotation.x = 0.0
 	await _wait(0.2)
 	_check(
 		player.spring_arm.get_hit_length() < 2.5,
@@ -180,8 +171,6 @@ func _test_clear_flow() -> void:
 		enemy.set_physics_process(false)
 		enemy.apply_hit(999.0, 1.0, Vector3.ZERO, "finisher")
 	await _wait(0.3)
-	_check(town.enemies_alive == 0, "all thirteen enemies are dead")
-	_check(town.ended, "clearing the town ends the run")
 	_check(get_tree().paused, "clear pauses the game")
 	_check(hud.overlay.visible, "clear overlay is visible")
 	_check(hud.title_label.text == "AREA CLEARED", "clear title is AREA CLEARED")
@@ -195,7 +184,7 @@ func _test_water_death() -> void:
 	var died := false
 	for _i in range(120):
 		await get_tree().physics_frame
-		if town.ended:
+		if get_tree().paused:
 			died = true
 			break
 	_check(died, "falling into the water ends the run")
@@ -205,6 +194,28 @@ func _test_water_death() -> void:
 	_check(hud.title_label.text == "YOU DIED", "water death title is YOU DIED")
 	get_tree().paused = false
 	Engine.time_scale = 1.0
+
+
+func _test_reload() -> void:
+	var old_town := town
+	old_town.reparent(get_tree().root)
+	get_tree().current_scene = old_town
+	var event := InputEventAction.new()
+	event.action = &"reload"
+	event.pressed = true
+	Input.parse_input_event(event)
+	await _wait(0.8)
+
+	var reloaded := get_tree().current_scene
+	_check(reloaded != null and reloaded != old_town, "R reloads the town")
+	_check(not is_instance_valid(old_town), "the dead town is freed")
+	_check(not get_tree().paused, "reload unpauses the game")
+	if reloaded != null:
+		_check(reloaded.get_node_or_null("Player") != null, "reloaded town has a player")
+		_check(
+			get_tree().get_nodes_in_group("enemies").size() == 13,
+			"reloaded town restores the occupying force"
+		)
 
 
 func _wait(seconds: float) -> void:

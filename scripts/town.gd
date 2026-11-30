@@ -11,6 +11,7 @@ const LAND_MIN := Vector3(-34.0, 0.0, -40.0)
 const LAND_MAX := Vector3(55.0, 0.0, 26.0)
 const WATER_LEVEL := -1.2
 const WATER_KILL_Y := -1.45
+const CLIFF_HEIGHT := 12.0
 const TOWER_HEIGHT := BuildingKit.TOWER_HEIGHT
 
 const PLAZA_CENTER := Vector3(8.0, 0.0, -6.0)
@@ -57,7 +58,7 @@ const HOUSE_LAYOUT := [
 	[Vector3(-28.0, 0.0, -2.0), PI * 0.5, Vector2(6.0, 5.0)],
 	[Vector3(-28.0, 0.0, 8.0), PI * 0.5, Vector2(6.0, 5.0)],
 	[Vector3(-28.0, 0.0, 16.0), PI * 0.5, Vector2(6.0, 5.0)],
-	[Vector3(-28.0, 0.0, 21.0), PI * 0.5, Vector2(6.0, 5.0)],
+	[Vector3(-28.0, 0.0, 22.5), PI * 0.5, Vector2(6.0, 5.0)],
 	[Vector3(34.0, 0.0, -12.0), -PI * 0.5, Vector2(6.0, 5.0)],
 	[Vector3(34.0, 0.0, -4.0), -PI * 0.5, Vector2(6.0, 5.0)],
 	[Vector3(34.0, 0.0, 4.0), -PI * 0.5, Vector2(6.0, 5.0)],
@@ -116,39 +117,27 @@ var _field_mat: StandardMaterial3D
 var _water_mat: StandardMaterial3D
 
 
-func _build_environment() -> void:
-	_build_materials()
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
+func _tune_environment(
+	env: Environment,
+	sky_mat: ProceduralSkyMaterial,
+	sun: DirectionalLight3D,
+	fill: DirectionalLight3D
+) -> void:
 	sky_mat.sky_top_color = Color(0.19, 0.28, 0.47)
 	sky_mat.sky_horizon_color = Color(1.0, 0.62, 0.34)
 	sky_mat.ground_bottom_color = Color(0.10, 0.09, 0.12)
 	sky_mat.ground_horizon_color = Color(0.52, 0.33, 0.20)
-	sky.sky_material = sky_mat
-	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 1.15
 
-	var world_environment := WorldEnvironment.new()
-	world_environment.environment = env
-	add_child(world_environment)
-
-	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-18.0, -52.0, 0.0)
 	sun.light_color = Color(1.0, 0.79, 0.55)
 	sun.light_energy = 1.9
-	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 130.0
-	add_child(sun)
 
-	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-30.0, 135.0, 0.0)
 	fill.light_energy = 0.38
 	fill.light_color = Color(0.62, 0.74, 1.0)
-	fill.shadow_enabled = false
-	add_child(fill)
 
 
 func _build_materials() -> void:
@@ -172,6 +161,7 @@ func _build_materials() -> void:
 
 
 func _build_level_geometry() -> void:
+	_build_materials()
 	_rng.seed = layout_seed
 	_kit = BuildingKit.new(self, _rng)
 	_build_ground_and_water()
@@ -230,19 +220,19 @@ func _build_ground_and_water() -> void:
 
 
 func _build_cliffs() -> void:
-	# The land touches the north and east world bounds, so low stone cliffs
-	# close those sides. West and south drop into the harbour kill plane.
+	# The land touches the north and east world bounds, so stone cliffs close
+	# those sides. West and south drop into the harbour kill plane.
 	_add_box(
-		Vector3(LAND_MAX.x - LAND_MIN.x + 4.0, 5.0, 3.0),
-		Vector3((LAND_MIN.x + LAND_MAX.x) * 0.5, 2.5, LAND_MIN.z),
+		Vector3(LAND_MAX.x - LAND_MIN.x + 4.0, CLIFF_HEIGHT, 3.0),
+		Vector3((LAND_MIN.x + LAND_MAX.x) * 0.5, CLIFF_HEIGHT * 0.5, LAND_MIN.z),
 		_cliff_mat,
 		true,
 		true,
 		"NorthCliff"
 	)
 	_add_box(
-		Vector3(3.0, 5.0, LAND_MAX.z - LAND_MIN.z + 4.0),
-		Vector3(LAND_MAX.x, 2.5, (LAND_MIN.z + LAND_MAX.z) * 0.5),
+		Vector3(3.0, CLIFF_HEIGHT, LAND_MAX.z - LAND_MIN.z + 4.0),
+		Vector3(LAND_MAX.x, CLIFF_HEIGHT * 0.5, (LAND_MIN.z + LAND_MAX.z) * 0.5),
 		_cliff_mat,
 		true,
 		true,
@@ -254,7 +244,7 @@ func _build_cliffs() -> void:
 		Blockout.visual_box(
 			self,
 			Vector3(_rng.randf_range(1.2, 2.8), _rng.randf_range(0.5, 1.4), 2.2),
-			Vector3(x, 5.0 + _rng.randf_range(0.0, 0.4), LAND_MIN.z),
+			Vector3(x, CLIFF_HEIGHT + _rng.randf_range(0.0, 0.4), LAND_MIN.z),
 			_cliff_mat
 		)
 	for i in range(8):
@@ -262,7 +252,7 @@ func _build_cliffs() -> void:
 		Blockout.visual_box(
 			self,
 			Vector3(2.2, _rng.randf_range(0.5, 1.3), _rng.randf_range(1.2, 2.8)),
-			Vector3(LAND_MAX.x, 5.0 + _rng.randf_range(0.0, 0.4), z),
+			Vector3(LAND_MAX.x, CLIFF_HEIGHT + _rng.randf_range(0.0, 0.4), z),
 			_cliff_mat
 		)
 

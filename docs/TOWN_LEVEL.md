@@ -13,11 +13,13 @@ godot --path . res://scenes/arena.tscn
 
 ## Layout
 
-The site is roughly 110 x 80 m. Land fills the north and east sides, with low
-stone cliffs closing those boundaries. Water fills the west and south edges;
-the land drops straight into a kill plane, so knockback near the docks is
-dangerous. A fixed seed (`layout_seed`) drives the house palette, size jitter,
-and tree variation, so the same seed produces the same town.
+The site is roughly 110 x 80 m. Land fills the north and east sides, with
+stone boundary cliffs closing those edges. Water fills the west and south
+edges; the land drops straight into a kill plane, so knockback near the docks
+is dangerous. Any body that falls into the harbour dies, including enemies
+knocked off a pier, so a shove cannot leave the town permanently uncleared. A
+fixed seed (`layout_seed`) drives house placement, size, and palette, plus tree
+variation, so the same seed produces the same town.
 
 | Area | Contents |
 |---|---|
@@ -46,9 +48,10 @@ carry rules. Each enemy is leashed to the position where it spawned.
 
 ## Architecture
 
-- `scripts/level_base.gd` is the shared level driver. It owns environment and
-  geometry hooks, spawn layout, post capture, runtime navmesh baking, HUD
-  wiring, enemy-clear tracking, hitstop, end screens, and `R` reload.
+- `scripts/level_base.gd` is the shared level driver. It owns environment
+  construction and tuning, geometry and spawn hooks, post capture, runtime
+  navmesh baking, HUD wiring, enemy-clear tracking, hitstop, end screens, and
+  `R` reload.
 - `scripts/town.gd` builds the ground, water, cliffs, districts, and spawn
   layout. It also animates the fountain water and runs the water kill check.
 - `scripts/building_kit.gd` composes reusable builders for houses, stalls,
@@ -69,8 +72,8 @@ godot --headless --path . res://tests/combat_smoke.tscn
 ```
 
 The town smoke test covers a clean headless load, the safe spawn, the fountain
-animation, all thirteen enemies and their stats, the district landmark counts,
-camera collision at a house wall, navmesh paths from every leash post to the
-plaza, navmesh paths from street level to both tower parapets, the absence of
-walkable navmesh in the water, AREA CLEARED on a full clear, and YOU DIED after
-falling into the harbour.
+animation, all thirteen enemies and their stats, camera collision at a house
+wall, navmesh paths from every leash post to the plaza, navmesh paths from
+street level to both tower parapets, the absence of walkable navmesh in the
+water, AREA CLEARED on a full clear, YOU DIED after falling into the harbour,
+and R reloading the town back to its starting state.

@@ -266,9 +266,9 @@ leash, return-to-post, re-aggro, spawn distribution, and the seven-enemy clear
 flow.
 
 The town smoke test covers the safe spawn, fountain animation, all thirteen
-enemies and their stats, district landmarks, camera collision, navmesh paths
-from every leash post to the plaza and from street level to both tower
-parapets, the water-free navmesh, AREA CLEARED, and the water death flow.
+enemies and their stats, camera collision, navmesh paths from every leash post
+to the plaza and from street level to both tower parapets, the water-free
+navmesh, AREA CLEARED, the water death flow, and R reloading the town.
 
 ## Deferred
 

@@ -99,7 +99,11 @@ func add_house(pos: Vector3, yaw: float, footprint: Vector2) -> Node3D:
 
 	var house := Node3D.new()
 	house.name = "House"
-	house.position = pos
+	house.position = pos + Vector3(
+		rng.randf_range(-0.2, 0.2),
+		0.0,
+		rng.randf_range(-0.2, 0.2)
+	)
 	house.rotation.y = yaw
 	house.add_to_group("buildings")
 	root.add_child(house)
@@ -440,7 +444,11 @@ func add_pier(start: Vector3, length: float, width: float) -> Node3D:
 func add_tree(pos: Vector3) -> Node3D:
 	var tree := Node3D.new()
 	tree.name = "Tree"
-	tree.position = pos
+	tree.position = pos + Vector3(
+		rng.randf_range(-0.6, 0.6),
+		0.0,
+		rng.randf_range(-0.6, 0.6)
+	)
 	tree.rotation.y = rng.randf_range(0.0, TAU)
 	tree.add_to_group("trees")
 	root.add_child(tree)

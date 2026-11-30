@@ -80,43 +80,32 @@ var _pillar_mat: StandardMaterial3D
 var _cliff_mat: StandardMaterial3D
 
 
-func _build_environment() -> void:
-	_build_materials()
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
+func _tune_environment(
+	env: Environment,
+	sky_mat: ProceduralSkyMaterial,
+	sun: DirectionalLight3D,
+	fill: DirectionalLight3D
+) -> void:
 	sky_mat.sky_top_color = Color(0.16, 0.20, 0.31)
 	sky_mat.sky_horizon_color = Color(0.48, 0.50, 0.56)
 	sky_mat.ground_bottom_color = Color(0.05, 0.06, 0.08)
 	sky_mat.ground_horizon_color = Color(0.14, 0.15, 0.19)
-	sky.sky_material = sky_mat
-	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 1.3
 
-	var world_environment := WorldEnvironment.new()
-	world_environment.environment = env
-	add_child(world_environment)
-
-	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52.0, -35.0, 0.0)
 	sun.light_energy = 1.5
-	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 80.0
-	add_child(sun)
 
 	# Cool fill from the opposite side keeps the tier faces and stair sides
 	# readable inside the tall boundary cliffs.
-	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-25.0, 145.0, 0.0)
 	fill.light_energy = 0.55
 	fill.light_color = Color(0.72, 0.80, 1.0)
-	fill.shadow_enabled = false
-	add_child(fill)
 
 
 func _build_level_geometry() -> void:
+	_build_materials()
 	if flat_fixture:
 		_build_flat_geometry()
 	else:

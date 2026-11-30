@@ -27,8 +27,39 @@ func _ready() -> void:
 	_connect_gameplay()
 
 
-## Environment and lighting hook. Subclasses build their own WorldEnvironment.
+## Builds the shared WorldEnvironment, procedural sky, sun, and fill. Subclasses
+## tune colors and light values in _tune_environment.
 func _build_environment() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky.sky_material = sky_mat
+	env.sky = sky
+
+	var world_environment := WorldEnvironment.new()
+	world_environment.environment = env
+	add_child(world_environment)
+
+	var sun := DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	add_child(sun)
+
+	var fill := DirectionalLight3D.new()
+	fill.shadow_enabled = false
+	add_child(fill)
+
+	_tune_environment(env, sky_mat, sun, fill)
+
+
+## Environment tuning hook. Subclasses set sky colors, ambient light, and the
+## directions and energies of the two directional lights.
+func _tune_environment(
+	_env: Environment,
+	_sky_mat: ProceduralSkyMaterial,
+	_sun: DirectionalLight3D,
+	_fill: DirectionalLight3D
+) -> void:
 	pass
 
 

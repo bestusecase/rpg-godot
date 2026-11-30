@@ -26,6 +26,9 @@ mono_crash.*.json
 # Agent worktrees created inside the repo
 .worktrees/
 
+# Generated content-validation fixtures (the test cleans these up)
+/tests/.content_registry_tmp/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

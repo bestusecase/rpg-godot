@@ -1,0 +1,123 @@
+{
+  "content_schema_version": 1,
+  "content_version": "1.0.0",
+  "source_commit": "local",
+  "compatibility": {
+    "min_protocol_version": 1,
+    "max_protocol_version": 1,
+    "min_content_schema_version": 1,
+    "max_content_schema_version": 1
+  },
+  "resources": [
+    {
+      "id": "bow",
+      "type": "weapon",
+      "path": "res://resources/weapons/bow.tres",
+      "skill_set": "bow_skills",
+      "references": [
+        "evasive_shot",
+        "triple_volley",
+        "arrow_storm",
+        "concussive_shot",
+        "charged_shot"
+      ]
+    },
+    {
+      "id": "greatsword",
+      "type": "weapon",
+      "path": "res://resources/weapons/greatsword.tres",
+      "skill_set": "greatsword_skills",
+      "references": [
+        "dash_attack",
+        "repulse",
+        "weakening_overhead",
+        "jump_slam",
+        "charged_sweep"
+      ]
+    },
+    {
+      "id": "bow_skills",
+      "type": "weapon_skill_set",
+      "path": "res://resources/skills/bow.tres",
+      "references": [
+        "evasive_shot",
+        "triple_volley",
+        "arrow_storm",
+        "concussive_shot",
+        "charged_shot"
+      ]
+    },
+    {
+      "id": "greatsword_skills",
+      "type": "weapon_skill_set",
+      "path": "res://resources/skills/greatsword.tres",
+      "references": [
+        "dash_attack",
+        "repulse",
+        "weakening_overhead",
+        "jump_slam",
+        "charged_sweep"
+      ]
+    },
+    {
+      "id": "arrow_storm",
+      "type": "skill",
+      "path": "res://resources/skills/arrow_storm.tres",
+      "references": []
+    },
+    {
+      "id": "charged_shot",
+      "type": "skill",
+      "path": "res://resources/skills/charged_shot.tres",
+      "references": []
+    },
+    {
+      "id": "charged_sweep",
+      "type": "skill",
+      "path": "res://resources/skills/charged_sweep.tres",
+      "references": []
+    },
+    {
+      "id": "concussive_shot",
+      "type": "skill",
+      "path": "res://resources/skills/concussive_shot.tres",
+      "references": []
+    },
+    {
+      "id": "dash_attack",
+      "type": "skill",
+      "path": "res://resources/skills/dash_attack.tres",
+      "references": []
+    },
+    {
+      "id": "evasive_shot",
+      "type": "skill",
+      "path": "res://resources/skills/evasive_shot.tres",
+      "references": []
+    },
+    {
+      "id": "jump_slam",
+      "type": "skill",
+      "path": "res://resources/skills/jump_slam.tres",
+      "references": []
+    },
+    {
+      "id": "repulse",
+      "type": "skill",
+      "path": "res://resources/skills/repulse.tres",
+      "references": []
+    },
+    {
+      "id": "triple_volley",
+      "type": "skill",
+      "path": "res://resources/skills/triple_volley.tres",
+      "references": []
+    },
+    {
+      "id": "weakening_overhead",
+      "type": "skill",
+      "path": "res://resources/skills/weakening_overhead.tres",
+      "references": []
+    }
+  ]
+}

@@ -8,6 +8,7 @@ An open-world, classless action RPG built in Godot.
 - [Coastal town level](docs/TOWN_LEVEL.md) — default level layout, districts, roster, and architecture.
 - [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and arena architecture.
 - [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.
+- [Content manifest](docs/CONTENT_MANIFEST.md) — stable IDs, validation, compatibility, and the `.tres` content pack.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
 ## Play the coastal town
@@ -47,6 +48,7 @@ enemy awareness rules, skill set, and arena design.
 ```sh
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/content_registry_smoke.tscn
 ```
 
 ## Builds
@@ -74,7 +76,8 @@ non-default engine installs; `EXPORT_TARGETS=linux` or `windows` narrows the
 output when cross-exporting.
 
 CI (`.github/workflows/godot.yml`) pins and verifies Godot 4.7.2 and its export
-templates by SHA-256, runs both smoke scenarios, exports all three presets,
+templates by SHA-256, runs the gameplay and content smoke scenarios, exports
+all three presets,
 starts the Linux client, Linux dedicated server, and Windows client to verify
 their build identity, and uploads the artifacts. It runs on pull requests,
 pushes to `main`, and manually from the Actions tab.

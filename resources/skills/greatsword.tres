@@ -10,5 +10,6 @@
 
 [resource]
 script = ExtResource("1_c1nkd")
+id = &"greatsword_skills"
 display_name = "Greatsword"
 skills = Array[ExtResource("2_fcjv7")]([ExtResource("3_x654a"), ExtResource("4_5p7v4"), ExtResource("5_j1lma"), ExtResource("6_t48n7"), ExtResource("7_nqlio")])

@@ -76,3 +76,17 @@ performing intentional repository administration.
 - Commit `.tscn`, `.tres`, and `.uid` files; they are source, not build output.
 - If two PRs touch the same `.tscn`, prefer regenerating the scene in the editor
   over hand-merging the text.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues for `bestusecase/rpg-godot`, driven by the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Five canonical roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) map to same-named labels. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

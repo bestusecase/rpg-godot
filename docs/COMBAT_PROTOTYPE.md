@@ -59,6 +59,8 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
   The brute is never carried.
 - The player has **no post-hit invulnerability**; every connected enemy swing
   deals damage.
+- Basic LMB attacks deal damage and knockback but **never stun**. Weapon skills
+  are the only attacks that interrupt enemy actions.
 
 ## Weapon skills
 
@@ -114,12 +116,12 @@ time. Weakness affects the brute normally; the player never gains it.
 
 | Stat | Grunt ×3 | Brute ×1 |
 |---|---|---|
-| Health | 40 | 160 |
+| Health | 80 | 320 |
 | Move speed | 3.6 | 2.4 |
-| Damage | 8 | 20 |
+| Damage | 16 | 40 |
 | Attack range | 1.8 | 2.4 |
 | Windup / active / recovery | 0.45 / 0.12 / 0.60 s | 0.90 / 0.20 / 1.00 s |
-| Stun | every hit | lights ignored, every other hit stuns |
+| Stun | weapon skills only | weapon skills only; dash capped at 0.5 s |
 | Carried by dash | yes | no |
 
 All enemies telegraph attacks with a yellow flash and raised weapon, act on
@@ -161,13 +163,13 @@ on its instance in `arena.tscn`.
 godot --headless --path . res://tests/combat_smoke.tscn
 ```
 
-The smoke test covers combo targeting, the finisher arc, brute stun rules,
-dash damage/carry/release, downward-aimed dash movement, camera framing across
-yaw angles, reticle-based light targeting, cooldown gating, dodge i-frames, both
-end screens, and each weapon skill: radial range/stun/push, reticle overhead
-and weakness damage/timer/label, ground and air slam corridors, charged sweep
-delay/auto-fire/aim lock, skill priority and dodge cancels, and the five-slot
-hotbar.
+The smoke test covers combo targeting, no-stun basic attacks, the finisher arc,
+brute stun rules, dash damage/carry/release, downward-aimed dash movement,
+camera framing across yaw angles, reticle-based light targeting, cooldown
+gating, dodge i-frames, both end screens, and each weapon skill: radial
+range/stun/push, reticle overhead and weakness damage/timer/label, ground and
+air slam corridors, charged sweep delay/auto-fire/aim lock, skill priority and
+dodge cancels, and the five-slot hotbar.
 
 ## Deferred
 

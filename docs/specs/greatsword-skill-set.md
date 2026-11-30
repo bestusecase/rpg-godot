@@ -401,7 +401,7 @@ Air rules:
   - Floor → hop-up sequence.
   - Air → immediate downward dive, no launch.
 - Skills 2, 3, and 5 cast normally in the air and keep falling.
-- The LMB combo remains ground-only and unchanged.
+- The LMB combo remains ground-only.
 
 Death:
 

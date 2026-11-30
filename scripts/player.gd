@@ -72,8 +72,10 @@ const SLAM_BOX_HEIGHT := 3.0
 @export var light_strafe_multiplier: float = 0.6
 @export var combo_window: float = 0.6
 @export var input_buffer_time: float = 0.3
-@export var light_stun: float = 0.5
-@export var finisher_stun: float = 1.0
+## Basic attacks deal damage and knockback but never stun. Weapon skills are
+## the only attacks that interrupt enemy actions.
+@export var light_stun: float = 0.0
+@export var finisher_stun: float = 0.0
 @export var finisher_knockback: float = 10.0
 
 @onready var visual: Node3D = $Visual

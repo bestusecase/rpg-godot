@@ -10,9 +10,9 @@ enum State { CHASE, WINDUP, ACTIVE, RECOVER, STUN, CARRIED, DEAD }
 const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
 
 @export_group("Stats")
-@export var max_health: float = 40.0
+@export var max_health: float = 80.0
 @export var move_speed: float = 3.6
-@export var damage: float = 8.0
+@export var damage: float = 16.0
 @export var attack_range: float = 1.8
 @export var windup_time: float = 0.45
 @export var active_time: float = 0.12
@@ -369,6 +369,10 @@ func apply_hit(amount: float, stun_time: float, knockback_velocity: Vector3, kin
 
 	if can_stun:
 		_enter_stun(stun_time, knockback_velocity)
+	else:
+		# Basic attacks can shove without interrupting the enemy's state.
+		velocity.x += knockback_velocity.x
+		velocity.z += knockback_velocity.z
 
 	if health <= 0.0:
 		_die()

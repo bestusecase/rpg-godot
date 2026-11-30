@@ -84,6 +84,7 @@ namespace Launcher.App
             _setupButton.Click += SetupClicked;
             _cancelButton.Click += CancelClicked;
             _retryButton.Click += RetryClicked;
+            _diagnosticsButton.Click += DiagnosticsClicked;
 
             // Later tickets will also re-collect repository facts here before
             // refreshing. Git discovery is safe to repeat and stays offline.
@@ -122,6 +123,19 @@ namespace Launcher.App
             button.Enabled = false;
             Controls.Add(button);
             return button;
+        }
+
+        // Available in every state: the report is built by the same core path
+        // as headless --diagnose, with credentials already redacted. It offers
+        // Copy (paste into an issue) and Open log (the rolling log it cites).
+        private void DiagnosticsClicked(object sender, EventArgs e)
+        {
+            DiagnosticsReport report = _core.BuildDiagnostics();
+            using (DiagnosticsForm dialog =
+                new DiagnosticsForm(report, _core.Snapshot.LogPath))
+            {
+                dialog.ShowDialog(this);
+            }
         }
 
         private void DownloadLinkClicked(object sender, LinkLabelLinkClickedEventArgs e)

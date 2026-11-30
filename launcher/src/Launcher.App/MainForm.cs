@@ -1,29 +1,41 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Launcher.Core;
 
 namespace Launcher.App
 {
     // One window, built entirely in code (no designer file). It renders the
-    // core snapshot; wiring the four primary actions is deliberately left to
-    // later tickets.
+    // core snapshot and drives repository setup: choose a folder, clone or
+    // reuse a canonical checkout, watch progress, cancel, and retry. Play and
+    // the other primary actions stay inert until later tickets wire them.
     public sealed class MainForm : Form
     {
         private readonly LauncherCore _core;
         private readonly Label _stateLabel;
         private readonly Label _reasonLabel;
         private readonly Label _statusLabel;
+        private readonly Label _folderLabel;
+        private readonly Label _progressLabel;
+        private readonly Label _errorLabel;
         private readonly LinkLabel _downloadLink;
         private readonly Label _versionLabel;
+        private readonly Button _changeFolderButton;
         private readonly Button _setupButton;
+        private readonly Button _cancelButton;
+        private readonly Button _retryButton;
         private readonly Button _playButton;
         private readonly Button _editorButton;
         private readonly Button _updateButton;
         private readonly Button _folderButton;
         private readonly Button _diagnosticsButton;
         private string _downloadUrl = string.Empty;
+        private CancellationTokenSource _cancellation;
+        private bool _busy;
 
         public MainForm(LauncherCore core)
         {
@@ -34,37 +46,56 @@ namespace Launcher.App
             _core = core;
 
             Text = "RPG Godot Launcher";
-            ClientSize = new Size(520, 360);
+            ClientSize = new Size(520, 456);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
 
             _stateLabel = AddLabel("Status", 16, 12, 488, 24, true);
             _reasonLabel = AddLabel("", 16, 38, 488, 56, false);
-            _statusLabel = AddLabel("", 16, 96, 488, 76, false);
+            _statusLabel = AddLabel("", 16, 96, 488, 68, false);
+            _folderLabel = AddLabel("", 16, 168, 488, 40, false);
+
+            _changeFolderButton = AddButton("Change folder", 16, 212, 124);
+            _changeFolderButton.Click += ChangeFolderClicked;
+
+            _progressLabel = AddLabel("", 16, 252, 488, 22, false);
+            _errorLabel = AddLabel("", 16, 274, 488, 40, false);
+
+            _playButton = AddButton("Play", 16, 322, 116);
+            _editorButton = AddButton("Open Editor", 140, 322, 116);
+            _updateButton = AddButton("Update", 264, 322, 116);
+            _folderButton = AddButton("Open Folder", 388, 322, 116);
+            _setupButton = AddButton("Setup", 16, 360, 116);
+            _cancelButton = AddButton("Cancel", 140, 360, 116);
+            _retryButton = AddButton("Retry", 264, 360, 116);
+            _diagnosticsButton = AddButton("Diagnostics", 388, 360, 116);
 
             _downloadLink = new LinkLabel();
-            _downloadLink.Location = new Point(16, 174);
+            _downloadLink.Location = new Point(16, 400);
             _downloadLink.Size = new Size(488, 22);
             _downloadLink.Visible = false;
             _downloadLink.LinkClicked += DownloadLinkClicked;
             Controls.Add(_downloadLink);
 
-            _playButton = AddButton("Play", 16, 204, 116);
-            _editorButton = AddButton("Open Editor", 140, 204, 116);
-            _updateButton = AddButton("Update", 264, 204, 116);
-            _folderButton = AddButton("Open Folder", 388, 204, 116);
-            _setupButton = AddButton("Setup", 16, 244, 116);
-            _diagnosticsButton = AddButton("Diagnostics", 140, 244, 116);
+            _versionLabel = AddLabel("Launcher " + core.LauncherVersion, 16, 428, 488, 22, false);
 
-            _versionLabel = AddLabel("Launcher " + core.LauncherVersion, 16, 292, 488, 22, false);
-            AddLabel("Branches, commits, and pull requests stay in GitHub Desktop.", 16, 318, 488, 22, false);
+            _setupButton.Click += SetupClicked;
+            _cancelButton.Click += CancelClicked;
+            _retryButton.Click += RetryClicked;
 
             // Later tickets will also re-collect repository facts here before
             // refreshing. Git discovery is safe to repeat and stays offline.
             Activated += delegate { RefreshState(); };
 
             _core.DiscoverGit();
+            LauncherSnapshot initial = _core.InitializeRepositoryFolder();
+            if (initial.RepositoryFolderIsSuggested)
+            {
+                // First run: show the picker once, pre-selected at the safe
+                // default. Cancel keeps the visible default until Setup.
+                PickFolder();
+            }
             RefreshState();
         }
 
@@ -110,21 +141,141 @@ namespace Launcher.App
             }
         }
 
+        private void ChangeFolderClicked(object sender, EventArgs e)
+        {
+            PickFolder();
+        }
+
+        private bool PickFolder()
+        {
+            FolderBrowserDialog dialog = new FolderBrowserDialog();
+            dialog.Description = "Choose an empty folder, or an existing clone of the canonical project";
+            string existing = ExistingFolder(_core.Snapshot.Status.RepositoryPath);
+            if (!string.IsNullOrWhiteSpace(existing))
+            {
+                dialog.SelectedPath = existing;
+            }
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                return false;
+            }
+
+            _core.ChooseRepositoryFolder(dialog.SelectedPath);
+            RefreshState();
+            return true;
+        }
+
+        private static string ExistingFolder(string path)
+        {
+            try
+            {
+                string candidate = string.IsNullOrWhiteSpace(path)
+                    ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+                    : path;
+                while (!Directory.Exists(candidate))
+                {
+                    string parent = Path.GetDirectoryName(candidate);
+                    if (string.IsNullOrWhiteSpace(parent) || parent == candidate)
+                    {
+                        return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    }
+                    candidate = parent;
+                }
+                return candidate;
+            }
+            catch
+            {
+                return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            }
+        }
+
+        private void SetupClicked(object sender, EventArgs e)
+        {
+            if (_core.Snapshot.RepositoryFolderIsSuggested && !PickFolder())
+            {
+                return;
+            }
+            StartClone();
+        }
+
+        private void RetryClicked(object sender, EventArgs e)
+        {
+            LauncherSnapshot retried = _core.Retry();
+            Render(retried);
+            StartClone();
+        }
+
+        private void CancelClicked(object sender, EventArgs e)
+        {
+            if (_cancellation != null)
+            {
+                _cancellation.Cancel();
+                _progressLabel.Text = "Canceling clone...";
+                _cancelButton.Enabled = false;
+            }
+        }
+
+        private async void StartClone()
+        {
+            string folder = _core.Snapshot.Status.RepositoryPath;
+            _busy = true;
+            _errorLabel.Text = string.Empty;
+            _progressLabel.Text = "Starting clone...";
+            _setupButton.Enabled = false;
+            _changeFolderButton.Enabled = false;
+            _retryButton.Enabled = false;
+            _cancelButton.Enabled = true;
+
+            _cancellation = new CancellationTokenSource();
+            IProgress<string> reporter = new Progress<string>(
+                delegate(string text) { _progressLabel.Text = text; });
+
+            try
+            {
+                LauncherSnapshot result = await Task.Run(
+                    () => _core.CloneRepository(folder, reporter, _cancellation.Token));
+                _busy = false;
+                Render(result);
+            }
+            catch (Exception ex)
+            {
+                _busy = false;
+                Render(_core.ReportFailure("clone", ex.Message));
+            }
+        }
+
         private void RefreshState()
         {
-            LauncherSnapshot snapshot = _core.Snapshot;
+            Render(_core.Snapshot);
+        }
+
+        private void Render(LauncherSnapshot snapshot)
+        {
             LauncherStatus status = snapshot.Status;
 
             _stateLabel.Text = "Status: " + snapshot.State;
             _reasonLabel.Text = snapshot.Reason;
             _statusLabel.Text =
                 "Git: " + status.GitSummary + Environment.NewLine +
-                "Repository: " + Display(status.RepositoryPath) + Environment.NewLine +
+                "Repository: " + Display(status.RepositoryPath) +
+                (snapshot.RepositorySource == RepositorySource.Cloned ? " (cloned)" :
+                 snapshot.RepositorySource == RepositorySource.Reused ? " (reused)" : "") + Environment.NewLine +
                 "Branch: " + Display(status.Branch) +
                 (status.IsWorkingTreeClean ? " (clean)" : " (dirty)") + Environment.NewLine +
                 "Engine: " + Display(status.InstalledEngineVersion) +
                 " (required: " + Display(status.RequiredEngineVersion) + ")";
+            _folderLabel.Text = "Repository folder" +
+                (snapshot.RepositoryFolderIsSuggested ? " (suggested - change before Setup)" : "") +
+                ": " + Display(status.RepositoryPath);
             _versionLabel.Text = "Launcher " + snapshot.LauncherVersion;
+
+            if (!string.IsNullOrWhiteSpace(snapshot.ProgressMessage))
+            {
+                _progressLabel.Text = snapshot.ProgressMessage;
+            }
+            _errorLabel.Text = snapshot.Failure == null
+                ? string.Empty
+                : snapshot.Failure.Step + ": " + snapshot.Failure.Message;
 
             _downloadUrl = snapshot.PrerequisiteDownloadUrl;
             _downloadLink.Visible = !string.IsNullOrWhiteSpace(_downloadUrl);
@@ -132,7 +283,13 @@ namespace Launcher.App
                 ? _downloadUrl
                 : snapshot.PrerequisiteDownloadLabel;
 
-            _setupButton.Enabled = snapshot.IsEnabled(LauncherAction.Setup);
+            if (!_busy)
+            {
+                _changeFolderButton.Enabled = snapshot.IsEnabled(LauncherAction.ChooseFolder);
+                _setupButton.Enabled = snapshot.IsEnabled(LauncherAction.Setup);
+                _retryButton.Enabled = snapshot.State == LauncherState.Failed;
+            }
+            _cancelButton.Enabled = _busy || snapshot.State == LauncherState.Cloning;
             _playButton.Enabled = snapshot.IsEnabled(LauncherAction.Play);
             _editorButton.Enabled = snapshot.IsEnabled(LauncherAction.OpenEditor);
             _updateButton.Enabled = snapshot.IsEnabled(LauncherAction.Update);

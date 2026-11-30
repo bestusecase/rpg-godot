@@ -4,6 +4,7 @@ namespace Launcher.Core
     // states enable which actions; later tickets wire the behaviour.
     public enum LauncherAction
     {
+        ChooseFolder,
         Setup,
         Play,
         OpenEditor,

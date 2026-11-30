@@ -31,12 +31,15 @@ observable output is `LauncherSnapshot`:
 - `State` — one of `PrerequisitesMissing`, `SetupNeeded`, `Cloning`,
   `InstallingEngine`, `Ready`, `CheckingForUpdates`, `EngineUpgradeRequired`,
   `Launching`, `Running`, `Failed`.
-- `EnabledActions` / `IsEnabled(action)` — `Setup`, `Play`, `OpenEditor`,
-  `Update`, `OpenFolder`, `Diagnostics`.
+- `EnabledActions` / `IsEnabled(action)` — `ChooseFolder`, `Setup`, `Play`,
+  `OpenEditor`, `Update`, `OpenFolder`, `Diagnostics`.
 - `Reason` / `WhyDisabled(action)` — user-facing explanation, including why
   `Update` is blocked (branch, dirty tree, in-progress operation, running process).
 - `Status` — repository path, branch, clean/dirty, installed and required engine.
-- `Failure` — failed step and message when `Failed`.
+- `Failure` — failed step and message (including the rolling log path) when `Failed`.
+- `RepositorySource` — `None`, `Cloned`, or `Reused`; `RepositoryFolderIsSuggested`
+  marks the un-chosen default so the window shows the one-time picker.
+- `ProgressMessage` / `LogPath` — latest clone update and the log failures point at.
 
 Facts come in through `ApplyFacts(LauncherFacts)`. `Assess()` re-derives stable
 states from those facts; `BeginClone`, `BeginEngineInstall`, `BeginUpdateCheck`,
@@ -44,11 +47,23 @@ states from those facts; `BeginClone`, `BeginEngineInstall`, `BeginUpdateCheck`,
 `ReportFailure` and `Retry` handle failure and resumption. All transitions are
 idempotent, and facts survive failures and in-progress operations.
 
+Repository setup (issue #55) adds `InitializeRepositoryFolder()`,
+`ChooseRepositoryFolder(path)`, and `CloneRepository(path, progress, token)`.
+The first restores a saved choice or the safe default; the second persists a
+choice per user; the third inspects the folder, reuses a canonical clone, or
+clones `LauncherProject.CanonicalOriginUrl` anonymously with terminal prompts
+and line-ending conversion disabled. A non-empty non-repository folder (or a
+repository with another origin) is refused without touching its files. Git
+progress is forwarded to the window, cancellation returns to `SetupNeeded`, and
+failures name their step and the rolling log path.
+
 The four ports — `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort` —
-all expose `Describe()` for diagnostics; `IGitPort` also exposes `Discover()`.
-Later tickets add clone/fast-forward, verified download/extract, and process
-launch/tracking to those same interfaces without changing the facade's shape.
-Only the still-unimplemented ports have `ScaffoldPorts` placeholders.
+all expose `Describe()` for diagnostics. `IGitPort` also exposes discovery,
+read-only repository inspection, and clone; `IFileSystemPort` also exposes the
+safe default folder, the saved choice, and the rolling log. Later tickets add
+fast-forward, verified download/extract, and process launch/tracking to those
+same interfaces without changing the facade's shape. Only the still-unimplemented
+operations have `ScaffoldPorts` placeholders.
 
 `BuildDiagnostics()` returns a plain-text `DiagnosticsReport` with the sections
 `Launcher`, `Environment`, `Git`, `Repository`, `Manifest`, `Engine`, `Network`,

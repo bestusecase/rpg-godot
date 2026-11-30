@@ -45,8 +45,8 @@ namespace Launcher.Core.Internal
                         LauncherAction.Diagnostics);
                 case LauncherState.SetupNeeded:
                     return new StatePolicyEntry(
-                        "The project repository and pinned engine are not ready. Run Setup to continue.",
-                        LauncherAction.Setup, LauncherAction.Diagnostics);
+                        "Choose where the project lives if you have not already, then run Setup to clone or reuse the repository. Setup is still required before the engine is ready.",
+                        LauncherAction.ChooseFolder, LauncherAction.Setup, LauncherAction.Diagnostics);
                 case LauncherState.Cloning:
                     return new StatePolicyEntry(
                         "Cloning the project repository...",
@@ -78,8 +78,8 @@ namespace Launcher.Core.Internal
                         LauncherAction.Diagnostics);
                 case LauncherState.Failed:
                     return new StatePolicyEntry(
-                        "A step failed. Retry it, or open diagnostics for details.",
-                        LauncherAction.Setup, LauncherAction.Diagnostics);
+                        "A step failed. Retry it, change the folder, or open diagnostics for details.",
+                        LauncherAction.ChooseFolder, LauncherAction.Setup, LauncherAction.Diagnostics);
                 default:
                     return new StatePolicyEntry(
                         "The launcher is in an unknown state. Open diagnostics for details.",

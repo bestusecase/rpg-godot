@@ -98,7 +98,7 @@ namespace Launcher.App
             return new LauncherPorts(
                 new GitPort(),
                 new ScaffoldHttpPort(),
-                new ScaffoldFileSystemPort(),
+                new FileSystemPort(),
                 new ScaffoldProcessPort());
         }
     }

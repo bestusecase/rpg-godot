@@ -775,12 +775,7 @@ func _place_arrow_storm() -> void:
 	if not _storm_target_valid or _storm_skill == null:
 		return
 	var zone = ArrowStormScript.new()
-	zone.radius = _storm_skill.storm_radius
-	zone.duration = _storm_skill.storm_duration
-	zone.tick_interval = _storm_skill.storm_tick_interval
-	zone.tick_damage = _storm_skill.storm_tick_damage
-	zone.height_band = _storm_skill.storm_height_band
-	zone.hit_kind = _storm_skill.hit_kind
+	zone.configure(_storm_skill)
 	zone.attacker = self
 	get_parent().add_child(zone)
 	zone.global_position = _storm_target

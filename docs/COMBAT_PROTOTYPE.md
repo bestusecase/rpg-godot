@@ -156,9 +156,10 @@ and the hotbar reads the active weapon's arrays when you swap back.
   including upward launches and downward dives. The brute is never carried.
   Carried enemies ride along the dash direction for the whole dash, so they are
   never dropped early regardless of how the dash is aimed. Carried enemies are
-  also kept out of arena geometry: a stair ramp lifts the enemy onto the slope, and
-  a wall, pillar, or cliff face holds it at its last valid position until the
-  dash moves clear, so the endpoint release can never shove it through a wall.
+  also kept out of arena geometry: a stair ramp lifts the enemy onto the
+  slope, and a wall, pillar, or cliff face holds it at its last valid position
+  until the dash moves clear, so the endpoint release can never shove it
+  through a wall.
 
 ### Vertical combat
 

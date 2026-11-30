@@ -22,6 +22,15 @@ var _rng := RandomNumberGenerator.new()
 var _ring: MeshInstance3D
 
 
+func configure(skill: SkillDef) -> void:
+	radius = skill.storm_radius
+	duration = skill.storm_duration
+	tick_interval = skill.storm_tick_interval
+	tick_damage = skill.storm_tick_damage
+	height_band = skill.storm_height_band
+	hit_kind = skill.hit_kind
+
+
 func _ready() -> void:
 	add_to_group("arrow_storms")
 	_rng.randomize()

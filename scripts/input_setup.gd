@@ -1,0 +1,32 @@
+extends Node
+
+## Registers the prototype's input actions before the main scene loads.
+## Keeping this in code avoids hand-editing the verbose InputMap section of
+## project.godot.
+
+
+func _enter_tree() -> void:
+	_key("move_forward", KEY_W)
+	_key("move_back", KEY_S)
+	_key("move_left", KEY_A)
+	_key("move_right", KEY_D)
+	_key("dodge", KEY_SHIFT)
+	_key("dash_attack", KEY_1)
+	_key("reload", KEY_R)
+	_mouse("attack", MOUSE_BUTTON_LEFT)
+
+
+func _key(action: StringName, keycode: int) -> void:
+	if not InputMap.has_action(action):
+		InputMap.add_action(action, 0.2)
+	var event := InputEventKey.new()
+	event.physical_keycode = keycode
+	InputMap.action_add_event(action, event)
+
+
+func _mouse(action: StringName, button: int) -> void:
+	if not InputMap.has_action(action):
+		InputMap.add_action(action, 0.2)
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	InputMap.action_add_event(action, event)

@@ -5,15 +5,46 @@ An open-world, classless action RPG built in Godot.
 ## Documents
 
 - [Game design document](GAME_DESIGN.md) — vision, systems, and future development notes.
+- [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and architecture.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
+
+## Play the combat prototype
+
+The first playable slice is a 3D over-the-shoulder arena:
+
+```sh
+./run.sh
+```
+
+`run.sh` uses `$HOME/Applications/godot/godot`; override it with
+`GODOT_BIN=/path/to/godot ./run.sh`.
+
+- `WASD` move, mouse aim
+- `LMB` three-hit combo
+- `Shift` dodge / hold to sprint
+- `1` full-3D dash attack
+- `R` reload after death or clear
+- `Esc` release the mouse
+
+See [`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md) for the full kit,
+enemy stats, and architecture.
+
+## Tests
+
+```sh
+godot --headless --path . res://tests/combat_smoke.tscn
+```
 
 ## Getting started
 
-1. Install [Godot 4](https://godotengine.org/).
-2. Clone the repository and open `project.godot` in the editor. (The project
-   file will be added once the Godot project is initialized.)
+1. Install [Godot 4](https://godotengine.org/) (the prototype targets 4.7.2, Forward+).
+2. Open `project.godot` in the editor, or launch it with `./run.sh`.
 3. Enable the repository hooks once per clone:
 
    ```sh
    git config core.hooksPath .githooks
    ```
+
+## Development workflow
+
+`main` is integration-only. Read [`AGENTS.md`](AGENTS.md) before starting work.

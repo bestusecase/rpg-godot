@@ -21,6 +21,17 @@ borrowed from each reference will be decided as they are designed.
 
 ---
 
+## Playable Prototype
+
+**Status:** In development.
+
+The first playable slice is a 3D over-the-shoulder combat arena. It tests the
+fast sword archetype (three-hit combo, dodge, full-3D dash attack) ahead of the
+classless skill system. See [`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md)
+for controls, stats, and architecture.
+
+---
+
 ## Future Development
 
 ### Skills

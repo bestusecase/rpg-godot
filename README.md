@@ -11,7 +11,8 @@ An open-world, classless action RPG built in Godot.
 
 ## Play the combat prototype
 
-The first playable slice is a 3D over-the-shoulder arena:
+The first playable slice is a 3D over-the-shoulder arena with a stepped
+three-ring layout, double jump, 3D dash, and air slash:
 
 ```sh
 ./run.sh
@@ -21,14 +22,15 @@ The first playable slice is a 3D over-the-shoulder arena:
 `GODOT_BIN=/path/to/godot ./run.sh`.
 
 - `WASD` move, mouse aim
-- `LMB` three-hit combo
+- `Space` jump; press again in midair for the double jump
+- `LMB` three-hit combo on the ground; air slash while airborne
 - `Shift` dodge / hold to sprint
 - `1`–`5` greatsword skills
 - `R` reload after death or clear
 - `Esc` release the mouse
 
 See [`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md) for the full kit,
-enemy stats, skill set, and architecture.
+enemy awareness rules, skill set, arena layout, and architecture.
 
 ## Tests
 

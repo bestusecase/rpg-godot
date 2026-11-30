@@ -17,6 +17,7 @@ enum AttackPhase { WINDUP, ACTIVE, RECOVERY }
 enum SkillPhase { WINDUP, CHARGE, ACTIVE, RECOVERY, HOP_UP, DROP, DIVE, IMPACT }
 
 const ENEMY_LAYER := 4
+const WORLD_LAYER := 1
 const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 const SLAM_BOX_HEIGHT := 3.0
 
@@ -37,11 +38,20 @@ const SLAM_BOX_HEIGHT := 3.0
 @export var sprint_speed: float = 8.0
 @export var acceleration: float = 35.0
 @export var air_control: float = 0.4
+@export var air_drag: float = 2.0
 @export var gravity: float = 22.0
 @export var mouse_sensitivity: float = 0.0028
 @export var min_pitch_deg: float = -70.0
 @export var max_pitch_deg: float = 75.0
 @export var turn_speed: float = 16.0
+
+@export_group("Jump")
+## Apex of the first jump from the ground.
+@export var jump_height: float = 1.6
+## Extra apex added by the single midair jump.
+@export var air_jump_height: float = 1.25
+@export var coyote_time: float = 0.1
+@export var jump_buffer_time: float = 0.1
 
 @export_group("Camera")
 ## The yaw/pitch pivot sits on the character so it never drifts across the
@@ -77,6 +87,19 @@ const SLAM_BOX_HEIGHT := 3.0
 @export var light_stun: float = 0.0
 @export var finisher_stun: float = 0.0
 @export var finisher_knockback: float = 10.0
+## Player melee attacks only reach targets within this vertical gap.
+@export var vertical_hit_band: float = 1.2
+
+@export_group("Air Slash")
+@export var air_slash_damage: float = 12.0
+## The air slash is part of the basic LMB kit, so it never stuns.
+@export var air_slash_stun: float = 0.0
+@export var air_slash_knockback: float = 2.5
+@export var air_slash_range: float = 2.8
+@export var air_slash_arc_degrees: float = 130.0
+@export var air_slash_windup: float = 0.12
+@export var air_slash_active: float = 0.10
+@export var air_slash_recovery: float = 0.25
 
 @onready var visual: Node3D = $Visual
 @onready var body_mesh: MeshInstance3D = $Visual/Body
@@ -104,12 +127,24 @@ var _attack_timer := 0.0
 var _attack_buffer := 0.0
 var _combo_grace := 0.0
 
+var _air_jumps_left := 1
+var _coyote_timer := 0.0
+var _jump_buffer := 0.0
+var _jump_launch_pending := false
+
+var _air_slash_available := true
+var _air_slash_active := false
+var _air_slash_phase := AttackPhase.WINDUP
+var _air_slash_timer := 0.0
+var _air_slash_dir := Vector3.FORWARD
+
 var _skill_cooldowns: Array[float] = []
 var _active_skill_slot := -1
 var _active_skill: SkillDef
 var _skill_phase := SkillPhase.WINDUP
 var _skill_timer := 0.0
 var _skill_dir := Vector3.FORWARD
+var _dash_distance_left := 0.0
 var _skill_target: Node3D
 var _skill_hit_ids := {}
 var _skill_carried: Array = []
@@ -208,8 +243,16 @@ func _physics_process(delta: float) -> void:
 	_invuln_timer = maxf(_invuln_timer - delta, 0.0)
 	_attack_buffer = maxf(_attack_buffer - delta, 0.0)
 	_combo_grace = maxf(_combo_grace - delta, 0.0)
+	_jump_buffer = maxf(_jump_buffer - delta, 0.0)
 	_tick_skill_cooldowns(delta)
 	_emit_skill_state()
+
+	if is_on_floor():
+		_coyote_timer = coyote_time
+		_air_jumps_left = 1
+		_air_slash_available = true
+	else:
+		_coyote_timer = maxf(_coyote_timer - delta, 0.0)
 
 	if _combo_grace <= 0.0 and not _attack_active:
 		_attack_index = 0
@@ -226,6 +269,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	_update_attack(delta)
+	_update_air_slash(delta)
 	_move(delta)
 
 
@@ -266,6 +310,11 @@ func _skill_at(slot: int) -> SkillDef:
 func _handle_actions() -> void:
 	var move_dir := _input_dir()
 
+	if Input.is_action_just_pressed("jump") and _jump_input_allowed():
+		_jump_buffer = jump_buffer_time
+	if _try_jump():
+		return
+
 	if Input.is_action_just_pressed("dodge") and is_on_floor() and _dodge_cooldown <= 0.0:
 		if not (_attack_active and _attack_phase == AttackPhase.ACTIVE):
 			_start_dodge(move_dir)
@@ -274,20 +323,104 @@ func _handle_actions() -> void:
 	if _try_start_skill():
 		return
 
-	if Input.is_action_just_pressed("attack") and is_on_floor():
-		if _attack_active:
-			_attack_buffer = input_buffer_time
-		else:
-			var next_index := 0
-			if _combo_grace > 0.0 and _attack_index < 2:
-				next_index = _attack_index + 1
-			_start_attack(next_index)
+	if Input.is_action_just_pressed("attack"):
+		if is_on_floor():
+			if _attack_active:
+				_attack_buffer = input_buffer_time
+			else:
+				var next_index := 0
+				if _combo_grace > 0.0 and _attack_index < 2:
+					next_index = _attack_index + 1
+				_start_attack(next_index)
+		elif _try_start_air_slash():
+			return
+
+
+func _try_jump() -> bool:
+	if _jump_buffer <= 0.0 or state != State.NORMAL:
+		return false
+	if _is_attack_committed():
+		return false
+
+	if is_on_floor() or _coyote_timer > 0.0:
+		_cancel_attack()
+		_cancel_air_slash()
+		velocity.y = _jump_speed(jump_height)
+		_jump_buffer = 0.0
+		_coyote_timer = 0.0
+		_jump_launch_pending = true
+		# The ground jump does not consume the midair jump.
+		_air_jumps_left = 1
+		return true
+
+	if _air_jumps_left > 0:
+		_cancel_attack()
+		_cancel_air_slash()
+		_air_jumps_left -= 1
+		velocity.y = _jump_speed(air_jump_height)
+		_jump_buffer = 0.0
+		return true
+
+	return false
+
+
+func _jump_speed(height: float) -> float:
+	return sqrt(2.0 * gravity * height)
+
+
+func _jump_input_allowed() -> bool:
+	return not _is_attack_committed()
+
+
+func _is_attack_committed() -> bool:
+	return (_attack_active and _attack_phase == AttackPhase.ACTIVE) \
+		or (_air_slash_active and _air_slash_phase == AttackPhase.ACTIVE)
+
+
+func _try_start_air_slash() -> bool:
+	if not _air_slash_available or _air_slash_active or _attack_active:
+		return false
+	_air_slash_available = false
+	_air_slash_active = true
+	_air_slash_phase = AttackPhase.WINDUP
+	_air_slash_timer = air_slash_windup
+	_air_slash_dir = _camera_forward_3d()
+	visual.rotation.y = _yaw_for_dir(_air_slash_dir)
+	_play_swing(0)
+	return true
+
+
+func _update_air_slash(delta: float) -> void:
+	if not _air_slash_active:
+		return
+	_air_slash_timer -= delta
+	if _air_slash_timer > 0.0:
+		return
+
+	match _air_slash_phase:
+		AttackPhase.WINDUP:
+			_air_slash_phase = AttackPhase.ACTIVE
+			_air_slash_timer = air_slash_active
+			_perform_air_slash_hit()
+		AttackPhase.ACTIVE:
+			_air_slash_phase = AttackPhase.RECOVERY
+			_air_slash_timer = air_slash_recovery
+		AttackPhase.RECOVERY:
+			_air_slash_active = false
+
+
+func _cancel_air_slash() -> void:
+	if not _air_slash_active:
+		return
+	_air_slash_active = false
+	_air_slash_timer = 0.0
+	_reset_sword()
 
 
 func _try_start_skill() -> bool:
 	if state == State.DEAD or state == State.DODGE:
 		return false
-	if _attack_active and _attack_phase == AttackPhase.ACTIVE:
+	if _is_attack_committed():
 		return false
 
 	for slot in range(mini(_skill_cooldowns.size(), 5)):
@@ -305,11 +438,12 @@ func _try_start_skill() -> bool:
 
 func _start_skill(slot: int, skill: SkillDef) -> void:
 	_cancel_attack()
+	_cancel_air_slash()
 	_cancel_skill()
 	state = State.SKILL
 	_active_skill_slot = slot
 	_active_skill = skill
-	_skill_dir = _flat_camera_forward()
+	_skill_dir = _dash_aim_direction() if skill.behavior == SkillDef.Behavior.DASH else _flat_camera_forward()
 	_skill_target = null
 	_skill_hit_ids.clear()
 	_skill_carried.clear()
@@ -323,6 +457,7 @@ func _start_skill(slot: int, skill: SkillDef) -> void:
 		SkillDef.Behavior.DASH:
 			_skill_phase = SkillPhase.ACTIVE
 			_skill_timer = skill.dash_duration
+			_dash_distance_left = skill.dash_distance
 		SkillDef.Behavior.JUMP_SLAM:
 			if is_on_floor():
 				_skill_phase = SkillPhase.HOP_UP
@@ -344,6 +479,15 @@ func _start_skill(slot: int, skill: SkillDef) -> void:
 
 
 func _process_skill(delta: float) -> void:
+	if Input.is_action_just_pressed("jump") \
+		and _skill_cancelable() \
+		and _active_skill.behavior != SkillDef.Behavior.DASH:
+		_cancel_skill()
+		state = State.NORMAL
+		_jump_buffer = jump_buffer_time
+		_try_jump()
+		return
+
 	if Input.is_action_just_pressed("dodge") and is_on_floor() and _dodge_cooldown <= 0.0:
 		if _skill_cancelable():
 			_start_dodge(_input_dir())
@@ -401,18 +545,35 @@ func _process_timed_skill(delta: float) -> void:
 
 func _process_dash_skill(delta: float) -> void:
 	var speed := _active_skill.dash_distance / maxf(_active_skill.dash_duration, 0.001)
-	var collision := move_and_collide(_skill_dir * speed * delta)
+	var step := minf(speed * delta, _dash_distance_left)
+	var motion := _skill_dir * step
+	_dash_distance_left = maxf(_dash_distance_left - step, 0.0)
+
+	# Collide-and-slide: a glancing wall or platform lip redirects the dash
+	# instead of cancelling it. A head-on wall still stops forward progress.
+	for _i in range(4):
+		var collision := move_and_collide(motion)
+		if collision == null:
+			break
+		var remainder := collision.get_remainder()
+		if remainder.length_squared() < 0.0001:
+			break
+		motion = remainder.slide(collision.get_normal())
+		if motion.length_squared() < 0.0001:
+			break
+
 	_check_dash_hits()
 	_update_carried()
 	_skill_timer -= delta
 
-	if _skill_timer <= 0.0 or collision != null:
+	if _skill_timer <= 0.0 or _dash_distance_left <= 0.0001:
 		_finish_skill()
 
 
 func _check_dash_hits() -> void:
 	var hits := _enemies_in_radius(_active_skill.dash_hit_radius)
 	var landed := false
+	var horizontal := _dash_is_horizontal()
 
 	for enemy in hits:
 		var id: int = enemy.get_instance_id()
@@ -423,12 +584,16 @@ func _check_dash_hits() -> void:
 		_apply_skill_hit(enemy, _skill_dir)
 		landed = true
 
-		if enemy.is_alive() and not enemy.is_brute:
+		if horizontal and enemy.is_alive() and not enemy.is_brute:
 			if enemy.begin_carry(self):
 				_skill_carried.append(enemy)
 
 	if landed:
 		_register_hit(_active_skill.hit_kind)
+
+
+func _dash_is_horizontal() -> bool:
+	return absf(_skill_dir.y) <= 0.1
 
 
 func _update_carried() -> void:
@@ -506,6 +671,10 @@ func _perform_slam_hit() -> void:
 		var enemy = hit.get("collider")
 		if enemy == null or not enemy.has_method("apply_hit"):
 			continue
+		if not _in_vertical_band(enemy):
+			continue
+		if not _has_line_of_sight_to(enemy):
+			continue
 		_apply_skill_hit(enemy, _skill_dir)
 		hit_any = true
 
@@ -554,6 +723,38 @@ func _perform_skill_hit() -> void:
 				_register_hit(skill.hit_kind)
 
 
+func _perform_air_slash_hit() -> void:
+	var chest := global_position + Vector3.UP * 1.1
+	var aim := _air_slash_dir
+	var min_dot := cos(deg_to_rad(air_slash_arc_degrees * 0.5))
+	var hit_any := false
+
+	for enemy in _raw_enemies_in_radius(air_slash_range, chest):
+		var point: Vector3 = enemy.get_aim_point()
+		var to_enemy := point - chest
+		var distance := to_enemy.length()
+		if distance > air_slash_range or distance < 0.001:
+			continue
+		if aim.dot(to_enemy / distance) < min_dot:
+			continue
+		if not _has_line_of_sight_to(enemy):
+			continue
+
+		var push := Vector3(aim.x, 0.0, aim.z)
+		if push.length_squared() < 0.001:
+			push = _flat_dir_to(enemy.global_position)
+		enemy.apply_hit(
+			air_slash_damage,
+			air_slash_stun,
+			push.normalized() * air_slash_knockback,
+			"light"
+		)
+		hit_any = true
+
+	if hit_any:
+		_register_hit("light")
+
+
 func _plant_and_fall(delta: float) -> void:
 	velocity.x = 0.0
 	velocity.z = 0.0
@@ -583,6 +784,7 @@ func _clear_skill_state() -> void:
 	_skill_hit_ids.clear()
 	_skill_phase = SkillPhase.WINDUP
 	_skill_timer = 0.0
+	_dash_distance_left = 0.0
 
 
 func _release_carried() -> void:
@@ -653,6 +855,7 @@ func _perform_hit() -> void:
 func _start_dodge(move_dir: Vector3) -> void:
 	state = State.DODGE
 	_cancel_attack()
+	_cancel_air_slash()
 	_cancel_skill()
 	_dodge_dir = move_dir.normalized() if move_dir.length_squared() > 0.001 else -_flat_camera_forward()
 	_dodge_dir.y = 0.0
@@ -685,9 +888,10 @@ func _cancel_attack() -> void:
 func _move(delta: float) -> void:
 	var input := _input_dir()
 	var target_speed := walk_speed
+	var current_horizontal := Vector2(velocity.x, velocity.z).length()
 
 	if not is_on_floor():
-		target_speed = walk_speed * air_control
+		target_speed = maxf(walk_speed * air_control, minf(current_horizontal, sprint_speed))
 	elif Input.is_action_pressed("dodge") and input.length_squared() > 0.001:
 		target_speed = sprint_speed
 
@@ -699,6 +903,10 @@ func _move(delta: float) -> void:
 
 	var desired := input * target_speed
 	var accel := acceleration if is_on_floor() else acceleration * 0.5
+	if not is_on_floor() and input.length_squared() < 0.001:
+		# Preserve jump and sprint momentum instead of braking at the walking
+		# air-control rate.
+		accel = air_drag
 
 	if _attack_active and _attack_index == 2:
 		velocity.x = 0.0
@@ -708,9 +916,13 @@ func _move(delta: float) -> void:
 		velocity.z = move_toward(velocity.z, desired.z, accel * delta)
 
 	if is_on_floor():
-		velocity.y = -0.5
+		if _jump_launch_pending:
+			velocity.y = maxf(velocity.y - gravity * delta, -40.0)
+		else:
+			velocity.y = -0.5
 	else:
 		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
+	_jump_launch_pending = false
 
 	# Face the reticle rather than the movement stick, so strafing keeps the
 	# character aligned with the camera. Tracking stays live during windup.
@@ -742,6 +954,23 @@ func _flat_camera_forward() -> Vector3:
 	return forward.normalized()
 
 
+func _camera_forward_3d() -> Vector3:
+	var forward := -camera_pitch.global_transform.basis.z
+	return forward.normalized()
+
+
+## Grounded dashes clamp downward pitch to flat, so looking down or straight
+## ahead never drives the dash into the floor. Looking up launches. Airborne
+## dashes use the full camera direction, including dives.
+func _dash_aim_direction() -> Vector3:
+	var dir := _camera_forward_3d()
+	if is_on_floor():
+		dir.y = maxf(dir.y, 0.0)
+		if dir.length_squared() < 0.0001:
+			dir = _flat_camera_forward()
+	return dir.normalized()
+
+
 func _attack_forward() -> Vector3:
 	# Attacks aim down the camera's flat forward, which is also the direction
 	# the character faces. The old visual-basis version lagged behind the mouse.
@@ -764,6 +993,10 @@ func _enemies_in_range(radius: float, min_dot: float) -> Array:
 		var enemy = hit.get("collider")
 		if enemy == null or not enemy.has_method("apply_hit"):
 			continue
+		if not _in_vertical_band(enemy):
+			continue
+		if not _has_line_of_sight_to(enemy):
+			continue
 		var dir := _flat_dir_to(enemy.global_position)
 		if forward.dot(dir) >= min_dot:
 			found.append(enemy)
@@ -774,9 +1007,40 @@ func _enemies_in_radius(radius: float) -> Array:
 	var found: Array = []
 	for hit in _shape_query(radius):
 		var enemy = hit.get("collider")
+		if enemy == null or not enemy.has_method("apply_hit"):
+			continue
+		if not _in_vertical_band(enemy):
+			continue
+		if not _has_line_of_sight_to(enemy):
+			continue
+		found.append(enemy)
+	return found
+
+
+## Unfiltered sphere query, used by the air slash which aims in full 3D and
+## therefore does not use the grounded vertical band.
+func _raw_enemies_in_radius(radius: float, center: Vector3) -> Array:
+	var found: Array = []
+	for hit in _shape_query_at(center, radius):
+		var enemy = hit.get("collider")
 		if enemy != null and enemy.has_method("apply_hit"):
 			found.append(enemy)
 	return found
+
+
+func _in_vertical_band(enemy: Node3D) -> bool:
+	return absf(enemy.global_position.y - global_position.y) <= vertical_hit_band
+
+
+## Player attacks check world geometry at strike time so cover and floors
+## block damage. Enemy and player bodies live on other layers.
+func _has_line_of_sight_to(enemy: Node3D) -> bool:
+	var from := get_aim_point()
+	var to: Vector3 = enemy.get_aim_point()
+	var query := PhysicsRayQueryParameters3D.create(from, to, WORLD_LAYER)
+	query.collide_with_bodies = true
+	query.collide_with_areas = false
+	return get_world_3d().direct_space_state.intersect_ray(query).is_empty()
 
 
 ## Enemies whose root is inside the radius, not merely touching the query
@@ -805,8 +1069,7 @@ func _best_aim_target(enemies: Array, assist_radius: float = -1.0) -> Node:
 	var best_perp := INF
 	var best_distance := INF
 	for enemy in enemies:
-		var center_height: float = clampf(enemy.body_height * 0.5, 0.5, 1.2)
-		var aim_point: Vector3 = enemy.global_position + Vector3.UP * center_height
+		var aim_point: Vector3 = enemy.get_aim_point()
 		var perpendicular := _aim_perpendicular(aim_point, aim_origin, aim_dir)
 		if perpendicular > assist + enemy.body_radius:
 			continue
@@ -834,12 +1097,16 @@ func _aim_perpendicular(point: Vector3, origin: Vector3, dir: Vector3) -> float:
 
 
 func _shape_query(radius: float) -> Array:
+	return _shape_query_at(global_position + Vector3.UP * 1.0, radius)
+
+
+func _shape_query_at(center: Vector3, radius: float) -> Array:
 	var space := get_world_3d().direct_space_state
 	var params := PhysicsShapeQueryParameters3D.new()
 	var sphere := SphereShape3D.new()
 	sphere.radius = radius
 	params.shape = sphere
-	params.transform = Transform3D(Basis(), global_position + Vector3.UP * 1.0)
+	params.transform = Transform3D(Basis(), center)
 	params.collision_mask = ENEMY_LAYER
 	params.collide_with_bodies = true
 	params.collide_with_areas = false
@@ -953,11 +1220,40 @@ func is_alive() -> bool:
 	return state != State.DEAD
 
 
+func is_attacking() -> bool:
+	return _attack_active
+
+
+func get_active_skill_slot() -> int:
+	return _active_skill_slot
+
+
+func is_carrying_enemies() -> bool:
+	return not _skill_carried.is_empty()
+
+
+func get_air_jumps_left() -> int:
+	return _air_jumps_left
+
+
+func is_air_slash_available() -> bool:
+	return _air_slash_available
+
+
+func is_airborne() -> bool:
+	return not is_on_floor()
+
+
+func get_aim_point() -> Vector3:
+	return global_position + Vector3.UP * 1.0
+
+
 func _die() -> void:
 	if state == State.DEAD:
 		return
 	state = State.DEAD
 	_cancel_skill()
+	_cancel_air_slash()
 	_cancel_attack()
 	velocity = Vector3.ZERO
 	collision_layer = 0

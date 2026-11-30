@@ -4,8 +4,11 @@ extends CharacterBody3D
 ## instance in arena.tscn (grunts vs the brute).
 
 signal died
+signal aggro_changed(active: bool)
 
-enum State { CHASE, WINDUP, ACTIVE, RECOVER, STUN, CARRIED, DEAD }
+## CHASE is kept at index 0 so existing scene-level tests can select it
+## directly. IDLE and RETURN are appended after the established states.
+enum State { CHASE, WINDUP, ACTIVE, RECOVER, STUN, CARRIED, DEAD, IDLE, RETURN }
 
 const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
 
@@ -19,6 +22,16 @@ const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
 @export var recovery_time: float = 0.6
 @export var attack_interval: float = 1.0
 @export var gravity: float = 22.0
+
+@export_group("Awareness")
+## The player must be within this true 3D distance and visible to aggro.
+@export var aggro_radius: float = 10.0
+## Seconds without line of sight before an aggroed enemy gives up.
+@export var give_up_time: float = 3.0
+## The player may not stray this far from the enemy's post while chased.
+@export var leash_radius: float = 15.0
+@export var vertical_hit_band: float = 1.2
+@export var return_tolerance: float = 0.6
 
 @export_group("Archetype")
 @export var is_brute: bool = false
@@ -35,16 +48,19 @@ const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
 @onready var facing_mesh: MeshInstance3D = $Visual/Facing
 @onready var weapon_pivot: Node3D = $Visual/WeaponPivot
 @onready var weapon_mesh: MeshInstance3D = $Visual/WeaponPivot/Weapon
+@onready var nav_agent: NavigationAgent3D = $NavigationAgent3D
 
 var health: float
-var state := State.CHASE
+var state := State.IDLE
 var state_timer := 0.0
 var attack_cd := 0.0
 var target: Node3D
 var knockback := Vector3.ZERO
 var weakness_time := 0.0
+var home_position := Vector3.ZERO
 
 var _dead := false
+var _lost_sight_time := 0.0
 var _body_mat: StandardMaterial3D
 var _weapon_mat: StandardMaterial3D
 var _health_bar: Sprite3D
@@ -59,6 +75,7 @@ func _ready() -> void:
 	health = max_health
 	attack_cd = randf_range(0.2, 0.7)
 	target = get_tree().get_first_node_in_group("player")
+	home_position = global_position
 	_setup_visuals()
 	_setup_health_bar()
 	_setup_weakness_label()
@@ -196,7 +213,13 @@ func _physics_process(delta: float) -> void:
 	else:
 		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
 
+	_update_awareness(delta)
+
 	match state:
+		State.IDLE:
+			_tick_idle(delta)
+		State.RETURN:
+			_tick_return(delta)
 		State.STUN:
 			_tick_stun(delta)
 		State.WINDUP:
@@ -211,24 +234,110 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 
 
+func _update_awareness(delta: float) -> void:
+	if not _target_is_alive():
+		if state != State.IDLE and state != State.RETURN:
+			_begin_return()
+		return
+
+	var distance := global_position.distance_to(target.global_position)
+	var visible := _has_line_of_sight()
+
+	if state == State.IDLE or state == State.RETURN:
+		if state == State.RETURN and global_position.distance_to(home_position) <= return_tolerance:
+			_enter_idle()
+			return
+		if distance <= aggro_radius \
+			and home_position.distance_to(target.global_position) <= leash_radius \
+			and visible:
+			_begin_chase()
+		return
+
+	# While engaged, breaking sight or dragging the player past the leash makes
+	# the enemy disengage and walk back to its post.
+	if home_position.distance_to(target.global_position) > leash_radius:
+		_begin_return()
+		return
+
+	if visible:
+		_lost_sight_time = 0.0
+	else:
+		_lost_sight_time += delta
+		if _lost_sight_time >= give_up_time:
+			_begin_return()
+
+
+func _begin_chase() -> void:
+	if state == State.CHASE:
+		return
+	state = State.CHASE
+	attack_cd = maxf(attack_cd, 0.2)
+	_lost_sight_time = 0.0
+	aggro_changed.emit(true)
+
+
+func _begin_return() -> void:
+	if state == State.RETURN or state == State.DEAD:
+		return
+	state = State.RETURN
+	state_timer = 0.0
+	_lost_sight_time = 0.0
+	velocity.x = 0.0
+	velocity.z = 0.0
+	_set_telegraph(false)
+	_reset_weapon()
+	_apply_body_color()
+	aggro_changed.emit(false)
+
+
+func _enter_idle() -> void:
+	state = State.IDLE
+	state_timer = 0.0
+	_lost_sight_time = 0.0
+	velocity.x = 0.0
+	velocity.z = 0.0
+	_set_telegraph(false)
+	_reset_weapon()
+
+
+func _tick_idle(delta: float) -> void:
+	velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
+	velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
+
+
+func _tick_return(delta: float) -> void:
+	if global_position.distance_to(home_position) <= return_tolerance:
+		_enter_idle()
+		return
+
+	var dir := _path_dir_to(home_position)
+	_face_dir(dir)
+	velocity.x = move_toward(velocity.x, dir.x * move_speed, 18.0 * delta)
+	velocity.z = move_toward(velocity.z, dir.z * move_speed, 18.0 * delta)
+
+
 func _tick_chase(delta: float) -> void:
 	if not _target_is_alive():
 		velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
 		return
 
-	var dir := _flat_dir_to_target()
-	var distance := _flat_distance_to_target()
+	var flat_distance := _flat_distance_to_target()
+	var vertical_gap := absf(target.global_position.y - global_position.y)
+	var move_dir := _path_dir_to(target.global_position)
+	var can_reach := flat_distance <= attack_range + 0.45 \
+		and vertical_gap <= vertical_hit_band \
+		and _has_line_of_sight()
 
-	_face_dir(dir)
+	_face_dir(move_dir)
 
-	if distance <= attack_range and attack_cd <= 0.0:
+	if can_reach and attack_cd <= 0.0:
 		_start_windup()
 		return
 
-	if distance > attack_range * 0.92:
+	if flat_distance > attack_range * 0.92 or not can_reach:
 		var push := _separation()
-		var desired := dir * move_speed + push * 2.5
+		var desired := move_dir * move_speed + push * 2.5
 		desired.y = 0.0
 		desired = desired.limit_length(move_speed)
 		velocity.x = move_toward(velocity.x, desired.x, 18.0 * delta)
@@ -299,8 +408,12 @@ func _strike() -> void:
 	var facing := -visual.global_transform.basis.z
 	facing.y = 0.0
 	facing = facing.normalized()
+	var vertical_gap := absf(target.global_position.y - global_position.y)
 
-	if distance <= attack_range + 0.45 and facing.dot(dir) >= 0.0:
+	if distance <= attack_range + 0.45 \
+		and facing.dot(dir) >= 0.0 \
+		and vertical_gap <= vertical_hit_band \
+		and _has_line_of_sight():
 		target.take_damage(damage, global_position)
 
 
@@ -339,6 +452,68 @@ func _flat_distance_to_target() -> float:
 	var offset := target.global_position - global_position
 	offset.y = 0.0
 	return offset.length()
+
+
+## Follows the runtime navmesh so the enemy can take stairs between tiers.
+## Falls back to a direct line while the navigation map is still syncing.
+func _path_dir_to(point: Vector3) -> Vector3:
+	var next := point
+	if nav_agent != null:
+		nav_agent.target_position = point
+		var candidate := nav_agent.get_next_path_position()
+		if candidate.distance_squared_to(global_position) > 0.01:
+			next = candidate
+
+	var dir := next - global_position
+	dir.y = 0.0
+	if dir.length_squared() < 0.0001:
+		return Vector3.FORWARD
+	return dir.normalized()
+
+
+## Eye-to-chest ray. World geometry (layer 1) blocks sight; other enemies and
+## the player's own body are on different layers, so they do not.
+func _has_line_of_sight() -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	var from := global_position + Vector3.UP * (body_height * 0.85)
+	var to: Vector3 = target.get_aim_point() \
+		if target.has_method("get_aim_point") \
+		else target.global_position + Vector3.UP * 1.0
+	var query := PhysicsRayQueryParameters3D.create(from, to, 1)
+	query.collide_with_bodies = true
+	query.collide_with_areas = false
+	return get_world_3d().direct_space_state.intersect_ray(query).is_empty()
+
+
+func set_post(post: Vector3) -> void:
+	home_position = post
+
+
+func get_post_position() -> Vector3:
+	return home_position
+
+
+## Chest-height point used by aim assist and line-of-sight rays.
+func get_aim_point() -> Vector3:
+	var center_height: float = clampf(body_height * 0.5, 0.5, 1.2)
+	return global_position + Vector3.UP * center_height
+
+
+func is_aggroed() -> bool:
+	return state == State.CHASE \
+		or state == State.WINDUP \
+		or state == State.ACTIVE \
+		or state == State.RECOVER \
+		or state == State.STUN
+
+
+func is_idle() -> bool:
+	return state == State.IDLE
+
+
+func is_returning() -> bool:
+	return state == State.RETURN
 
 
 func _face_dir(dir: Vector3) -> void:

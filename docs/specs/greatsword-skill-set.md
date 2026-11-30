@@ -25,10 +25,11 @@ Ship the greatsword's basic five-skill move set:
 | `4` | Jump slam (airborne: dive slam) |
 | `5` | Charged sweep |
 
-All five skills have independent **5-second cooldowns** and are backed by
-`SkillDef` resources grouped into a `WeaponSkillSet` assigned to the player.
-The HUD reads the same set and renders a bottom-center hotbar of five square
-slots, each showing its key, glyph, and remaining cooldown.
+All five skills have independent cooldowns and are backed by `SkillDef`
+resources grouped into a `WeaponSkillSet` assigned to the player. The dash uses
+**3 seconds** after the verticality pass; the other four use **5 seconds**. The
+HUD reads the same set and renders a bottom-center hotbar of five square slots,
+each showing its key, glyph, and remaining cooldown.
 
 The existing dash attack keeps its behavior. The other four skills are new.
 The overhead introduces an additive **weakness** debuff that doubles all
@@ -40,8 +41,9 @@ that survives every interrupt.
 
 1. As a player, I want keys `1`–`5` to activate the five greatsword skills, so
    that I can use the full basic move set without opening a menu.
-2. As a player, I want each skill to have its own 5-second cooldown, so that I
-   can rotate different skills instead of waiting on one shared timer.
+2. As a player, I want each skill to have its own cooldown (3 seconds for the
+   dash, 5 seconds for the others), so that I can rotate different skills
+   instead of waiting on one shared timer.
 3. As a player, I want every cooldown to start on press, so that the timing is
    predictable even when an attack is interrupted or whiffs.
 4. As a player, I want interrupted skills to keep their cooldown, so that
@@ -192,7 +194,8 @@ slot owns the key, not the skill.
 
 ### Skill definitions
 
-All five skills use `cooldown = 5.0` and are independent.
+The dash uses `cooldown = 3.0`; the other four use `cooldown = 5.0`. All are
+independent.
 
 | Key | ID | Behavior | Damage | Shape | Control | Timings |
 |---|---|---|---|---|---|---|
@@ -204,16 +207,21 @@ All five skills use `cooldown = 5.0` and are independent.
 
 ### Skill behavior
 
-**Dash attack (`DASH`)** preserves the existing behavior:
+**Dash attack (`DASH`)** is the mobility skill:
 
-- Travel 8 m along the flat camera forward over 0.3 s.
-- Work on the ground and in the air; gravity resumes after it ends.
+- Travel 8 m along the camera forward over 0.3 s.
+- On the ground, clamp the vertical component to zero or upward: looking down
+  or horizontally is a flat dash, looking up launches.
+- In the air, follow the full 3D camera direction, including downward dives.
+- Collide-and-slide along walls, stair lips, and platform edges; a head-on wall
+  still blocks forward progress. The dash ends at its normal travel distance.
 - Damage every enemy contacted with a 1.2 m radius, once per dash.
-- Carry living light enemies with collision disabled; never carry the brute.
-- Release carried enemies at the endpoint or on geometry collision.
+- Carry living light enemies on horizontal dashes; upward dashes deal damage
+  without lifting them. Never carry the brute.
+- Release carried enemies at the endpoint.
 - The 0.3 s travel is committed and cannot be cancelled by dodge or another
   skill.
-- The only change besides the data migration is the cooldown: 3.0 s → 5.0 s.
+- The verticality pass set the cooldown to 3.0 s.
 
 **360° repulse (`RADIAL`)**:
 
@@ -390,7 +398,7 @@ Movement during casts:
 - Skills 2, 3, and 5 plant horizontal movement at zero for the cast.
 - Gravity continues to apply if cast airborne, using the existing gravity path.
 - Skill 4 zeroes horizontal movement and drives vertical movement itself.
-- Skill 1 preserves the existing dash movement and carry behavior.
+- Skill 1 uses the 3D dash direction and carry rules above.
 - The player visual faces the flat camera forward on cast. Skill 5 keeps turning
   during the charge. Existing aim and facing conventions stay.
 
@@ -455,7 +463,7 @@ Suggested colors:
 Other HUD text:
 
 - The controls label becomes:
-  `LMB  combo      SHIFT  dodge / hold to sprint      1-5  skills      ESC  free cursor`
+  `SPACE  jump / double jump      LMB  combo / air slash      SHIFT  dodge / sprint      1-5  skills      ESC  free cursor`
 - Health bar, crosshair, and end overlay are unchanged.
 - The hotbar freezes with the game when paused.
 

@@ -18,7 +18,8 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
 |---|---|
 | `WASD` | Move relative to the camera |
 | Mouse | Aim the camera and attacks |
-| `LMB` | Three-hit combo |
+| `Space` | Jump; press again in midair for the single air jump |
+| `LMB` | Three-hit combo on the ground; one 3D air slash while airborne |
 | `Shift` | Press: dodge with i-frames. Hold: sprint after the dodge |
 | `1`–`5` | Greatsword weapon skills (see below) |
 | `R` | Reload the arena on the death / clear screen |
@@ -30,15 +31,20 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
 |---|---|
 | Health | 100 |
 | Walk / sprint | 5.5 / 8.0 m/s |
+| Ground jump | ~1.5 m apex |
+| Air jump | one per airtime, ~1.2 m additional apex |
+| Double jump | ~2.7 m total; resets only on landing |
+| Coyote / jump buffer | 0.1 s / 0.1 s |
 | Dodge | 4 m over 0.25 s, 0.35 s i-frames, 0.5 s cooldown |
 | Light 1 / 2 | 12 / 14 damage, 0.12 / 0.10 / 0.25 s windup / active / recovery |
 | Finisher | 35 damage, 0.35 / 0.12 / 0.45 s, 180° arc at 3.2 m, 4 m knockback |
-| Dash attack | 25 damage, 8 m over 0.3 s, 1.2 m hit radius |
+| Dash attack | 25 damage, 8 m over 0.3 s, 1.2 m hit radius, 3 s cooldown |
+| Air slash | 12 damage, 2.5 knockback, one per airtime |
 | Repulse | 24 damage, 3.2 m radial, 0.18 / 0.12 / 0.30 s |
 | Weakening overhead | 20 damage, one target within 2.8 m, +6 s weakness |
 | Jump slam | 30 damage, 5.0 × 2.4 m line, 0.25 s up / 0.25 s down |
 | Charged sweep | 45 damage, 180° arc at 4.0 m, 0.75 s charge |
-| Skill cooldowns | 5 s each, independent, start on press |
+| Skill cooldowns | Dash 3 s; other skills 5 s, independent, start on press |
 
 - Lights target the enemy closest to the centre reticle within a 2.4 m front
   sphere, with 0.9 m of aim assist. The finisher hits everything in its 3.2 m
@@ -46,30 +52,64 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
 - The character always faces the camera aim, including while strafing.
 - Light attacks allow strafing at 60% walk speed. The finisher is planted.
 - Dodge cancels an attack during windup or recovery, never during active damage
-  frames.
+  frames. Dodge remains ground-only.
 - Combo window is 0.6 s after recovery; attack inputs buffer for 0.3 s.
 - The camera yaw pivot sits on the character and the shoulder offset is applied
   to the spring arm, so the character stays anchored to the lower-left of the
   reticle instead of drifting across the screen while turning.
-- Dash attack follows the flat camera aim (pitch is ignored, so looking down
-  never drives it into the floor), locks its direction on press, and works
-  mid-air. Gravity resumes when it ends.
-- The dash scoops every light enemy it contacts, carries them with collision
-  disabled, and releases them at the endpoint or when the player hits geometry.
-  The brute is never carried.
 - The player has **no post-hit invulnerability**; every connected enemy swing
   deals damage.
 - Basic LMB attacks deal damage and knockback but **never stun**. Weapon skills
   are the only attacks that interrupt enemy actions.
 
+### Jump and air slash
+
+- Space jumps. A second press in midair spends the single air jump. The count
+  resets on landing and is never refreshed by dashing, so jump and dash stay
+  independent cooldowns.
+- Walking off a ledge keeps one air jump. A 0.1 s coyote window still treats a
+  jump as a ground jump, and a 0.1 s buffer lets a jump pressed just before
+  landing fire on touchdown.
+- Jump cancels attack windup or recovery, and cancelable skill windup,
+  charge, or recovery (matching the dodge rule), but not active damage frames.
+  Jump is unavailable during a dash. Sprinting horizontal momentum carries into
+  the jump.
+- LMB while airborne performs a single air slash per airtime. It aims with the
+  full 3D camera direction and uses light-attack damage and knockback, but no
+  stun. It resets on landing and applies normal gravity; there is no hover.
+- Grounded lights and the finisher stay horizontal. The air slash is the tool
+  that reaches enemies above or below the player.
+
+### Dash
+
+- The dash uses the camera forward vector. On the ground its vertical component
+  is clamped to zero or upward, so looking down or horizontally produces a flat
+  ground dash and looking up launches onto a higher tier.
+- In the air the dash follows the full camera direction, including downward
+  dives.
+- The dash travels 8 m over 0.3 s and uses collide-and-slide: a glancing wall,
+  stair lip, or platform edge redirects it, while a head-on wall still blocks
+  forward progress. It ends at its normal travel distance.
+- Horizontal dashes scoop light enemies and carry them to the endpoint. Upward
+  dashes damage enemies without lifting them, so aerial movement cannot build
+  floating enemy stacks. The brute is never carried.
+
+### Vertical combat
+
+- Player and enemy melee attacks use a vertical hit band of ±1.2 m plus a
+  line-of-sight ray at strike time. Floors, crates, pillars, and cliffs block
+  damage; other characters do not.
+- A player who jumps over a swing is missed. Grounded lights and the finisher
+  remain horizontal; the 3D air slash is the deliberate cross-tier attack.
+
 ## Weapon skills
 
 The warrior exports one `WeaponSkillSet`. The slot owns the key; the greatsword
-set fills all five slots with `SkillDef` resources. Every skill has an
-independent **5-second cooldown** that starts on press, so an interrupted or
-whiffed cast still costs the cooldown. The bottom-center hotbar reads the same
-set and shows each slot's key, code-drawn glyph, short name, and remaining
-seconds.
+set fills all five slots with `SkillDef` resources. The dash has a **3-second**
+cooldown; the other four skills have independent **5-second** cooldowns. Every
+cooldown starts on press, so an interrupted or whiffed cast still costs it. The
+bottom-center hotbar reads the same set and shows each slot's key, code-drawn
+glyph, short name, and remaining seconds.
 
 | Key | Skill | Behavior | Damage | Shape | Control | Timings |
 |---|---|---|---|---|---|---|
@@ -82,14 +122,15 @@ seconds.
 All five skills work on the ground and in the air. Repulse, overhead, and
 charged sweep plant horizontal movement while gravity continues to apply. Jump
 slam drives its own vertical movement: it hops in place on the ground and dives
-straight down at 18 m/s when cast airborne. Dash preserves its existing
-camera-aimed travel and light-enemy carry.
+straight down at 18 m/s when cast airborne. Dash preserves its camera-aimed
+travel and light-enemy carry, with the vertical rules above.
 
 Skills have one-way priority over the LMB combo: they interrupt combo windup and
 recovery, but never active damage frames. Another skill can interrupt a skill's
 windup, charge, or recovery, but not its active or committed frames. Dodge can
-cancel the same cancelable skill phases and never refunds the cooldown. LMB
-never interrupts a skill, and skill input during a dodge is ignored.
+cancel the same cancelable skill phases and never refunds the cooldown. Jump can
+also cancel those phases, but not a dash. LMB never interrupts a skill, and
+skill input during a dodge is ignored.
 
 ### Weakness
 
@@ -114,7 +155,7 @@ time. Weakness affects the brute normally; the player never gains it.
 
 ## Enemies
 
-| Stat | Grunt ×3 | Brute ×1 |
+| Stat | Grunt ×6 | Brute ×1 |
 |---|---|---|
 | Health | 80 | 320 |
 | Move speed | 3.6 | 2.4 |
@@ -127,35 +168,62 @@ time. Weakness affects the brute normally; the player never gains it.
 All enemies telegraph attacks with a yellow flash and raised weapon, act on
 independent timers, and share the same state machine.
 
+- Enemies use a runtime-baked navmesh and a `NavigationAgent3D`, so they follow
+  stairs and ramps between tiers. The navmesh agent radius accommodates the
+  brute.
+- An idle enemy aggros when the player is within **10 m true 3D distance** and
+  in line of sight. The sight ray goes from the enemy's eye to the player's
+  chest; world geometry blocks it, other enemies do not.
+- An aggroed enemy gives up after **3 seconds without line of sight**, or when
+  the player is more than **15 m from the enemy's post**. It then walks back to
+  its post, idles, and re-aggros when the conditions are met again.
+- There is no patrol behavior and no shared or group aggro.
+- Attacks use the same ±1.2 m vertical band and line-of-sight check as the
+  player, so enemies cannot strike through floors, crates, or walls.
+
 ## Scenario
 
-Flat 30×30 m checkered arena with 3 m walls and an invisible 10 m ceiling.
-Three grunts spawn ahead, the brute opposite. Kill all four to show **AREA
-CLEARED**; death shows **YOU DIED**. Both freeze the game and accept `R` to
-reload the scene.
+A 48×48 m symmetric three-ring stepped arena around a 12×12 m central tower.
+The tiers are regular octagons: outer ring at 0 m (about 7 m wide at the
+sides), middle ring at 2.2 m (6 m wide), inner ring at 4.5 m (5 m wide), and
+the tower at 7 m. Each tier has four stair routes, rotated 45° between tiers so
+the ascent zigzags. The stairs are visual steps over a smooth collision ramp.
+
+The player starts on the south outer ring. Two grunts hold the outer ring, three
+grunts hold the middle ring, one grunt holds the inner ring, and the brute holds
+the tower. Ledges between rings are open for drop-downs. Low crates and stone
+blocks (0.8–1.2 m) break sightlines, a few 3 m pillars cut the long lanes, and
+18–20 m boundary cliffs plus an invisible 20 m ceiling keep the fight inside.
+Kill all seven enemies to show **AREA CLEARED**; death shows **YOU DIED**. Both
+freeze the game and accept `R` to reload the scene.
+
+The camera spring arm collides with the generated geometry, so the new tiers do
+not put the camera through floors or cliffs.
 
 ## Layout
 
 ```
 project.godot
-scenes/arena.tscn        # arena, spawns, HUD instance
+scenes/arena.tscn        # arena root, player, seven enemies, HUD
 scenes/player.tscn       # over-the-shoulder camera rig + warrior visuals
-scenes/enemy.tscn        # shared grunt/brute scene
+scenes/enemy.tscn        # shared grunt/brute scene + NavigationAgent3D
 scenes/hud.tscn
-scripts/arena.gd         # environment, run flow, hitstop
-scripts/player.gd        # movement, combo, dodge, weapon skill state
-scripts/enemy.gd         # chase/telegraph/strike/stun/carry, weakness
+scripts/arena.gd         # octagonal tiers, stairs, cover, runtime navmesh, run flow
+scripts/player.gd        # movement, jump, dash, combo, air slash, weapon skills
+scripts/enemy.gd         # navmesh chase, awareness, telegraph/strike, stun/carry
 scripts/hud.gd           # health, five-slot hotbar, overlays
 scripts/skill_def.gd     # pure-data skill definition and behavior enum
 scripts/weapon_skill_set.gd
 scripts/input_setup.gd   # input actions registered before the scene loads
 resources/skills/        # five SkillDefs and the greatsword WeaponSkillSet
-tests/combat_smoke.tscn  # headless combat checks
+tests/combat_smoke.tscn  # headless combat and arena integration checks
+tests/flat_arena.tscn    # flat mechanics fixture derived from arena.tscn
 ```
 
 Weapon balance values live in the `SkillDef` resources. Warrior and enemy base
 stats are exported on `player.tscn` / `enemy.tscn`, and the brute overrides live
-on its instance in `arena.tscn`.
+on its instance in `arena.tscn`. Arena ring dimensions, stair runs, cover
+positions, and spawn points are named constants in `scripts/arena.gd`.
 
 ## Validation
 
@@ -163,16 +231,23 @@ on its instance in `arena.tscn`.
 godot --headless --path . res://tests/combat_smoke.tscn
 ```
 
-The smoke test covers combo targeting, no-stun basic attacks, the finisher arc,
-brute stun rules, dash damage/carry/release, downward-aimed dash movement,
-camera framing across yaw angles, reticle-based light targeting, cooldown
-gating, dodge i-frames, both end screens, and each weapon skill: radial
-range/stun/push, reticle overhead and weakness damage/timer/label, ground and
-air slam corridors, charged sweep delay/auto-fire/aim lock, skill priority and
-dodge cancels, and the five-slot hotbar.
+The scene-level smoke test loads a flat fixture for movement and combat
+mechanics, then the real vertical arena for integration. It covers combo
+targeting, no-stun basic attacks, the finisher arc, brute stun rules, dash
+damage/carry/release, grounded and airborne dash direction, collide-and-slide,
+dash cooldown gating, jump height, double-jump reset rules, coyote time, jump
+buffering, jump cancels, sprint momentum, air-slash 3D aim and one-per-airtime
+gating, vertical hit bands, cover LOS, camera framing across yaw angles,
+reticle-based light targeting, dodge i-frames, both end screens, every weapon
+skill (radial range/stun/push, reticle overhead and weakness, ground and air
+slam corridors, charged sweep delay/auto-fire/aim lock), skill priority and
+dodge cancels, the five-slot hotbar, all twelve stair routes, navmesh baking and
+cross-tier pathing, enemy chase across tiers, 10 m LOS aggro, 3 s give-up, 15 m
+leash, return-to-post, re-aggro, spawn distribution, and the seven-enemy clear
+flow.
 
 ## Deferred
 
-Real models and animations, audio, lock-on, gamepad support, a normal jump and
-air combo, stamina, skill acquisition/progression, weapon swapping and extra
-weapon sets, saving, additional enemy types, and navigation/obstacle layout.
+Real models and animations, audio, lock-on, gamepad support, air combo chains,
+stamina, skill acquisition/progression, weapon swapping and extra weapon sets,
+saving, additional enemy types, and enemy patrol/shared-aggro behavior.

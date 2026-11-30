@@ -10,6 +10,7 @@ func _enter_tree() -> void:
 	_key("move_back", KEY_S)
 	_key("move_left", KEY_A)
 	_key("move_right", KEY_D)
+	_key("jump", KEY_SPACE)
 	_key("dodge", KEY_SHIFT)
 	_key("skill_1", KEY_1)
 	_key("skill_2", KEY_2)

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Launcher.Core.Internal;
+using Launcher.Core.Ports;
 
 namespace Launcher.Core
 {
@@ -15,6 +17,9 @@ namespace Launcher.Core
         private LauncherFacts _facts;
         private LauncherState _state;
         private LauncherFailure _failure;
+        private bool _folderIsSuggested = true;
+        private RepositorySource _repositorySource = RepositorySource.None;
+        private string _progressMessage = string.Empty;
 
         public LauncherCore(LauncherPorts ports)
             : this(ports, null)
@@ -105,6 +110,278 @@ namespace Launcher.Core
                 return BuildSnapshot();
             }
             return Enter(LauncherState.Cloning);
+        }
+
+        // -- Repository folder and clone ------------------------------------
+
+        // Called once on window load. A saved choice is restored; a missing or
+        // corrupt setting falls back to the adapter's safe default and marks the
+        // folder as suggested so the window can show the one-time picker.
+        public LauncherSnapshot InitializeRepositoryFolder()
+        {
+            string saved = null;
+            try
+            {
+                saved = _ports.FileSystem.ReadRepositoryFolderSetting();
+            }
+            catch
+            {
+                saved = null;
+            }
+
+            if (IsUsableFolderPath(saved))
+            {
+                _facts.RepositoryPath = saved.Trim();
+                _folderIsSuggested = false;
+            }
+            else
+            {
+                _facts.RepositoryPath = SafeDefaultFolder();
+                _folderIsSuggested = true;
+            }
+
+            _repositorySource = RepositorySource.None;
+            _progressMessage = string.Empty;
+            ReassessIfStable();
+            return BuildSnapshot();
+        }
+
+        // Persists the co-developer's choice per user. Changing the folder
+        // invalidates a previous checkout: setup must reassess the new path.
+        public LauncherSnapshot ChooseRepositoryFolder(string path)
+        {
+            if (!IsUsableFolderPath(path))
+            {
+                return BuildSnapshot();
+            }
+
+            string chosen = path.Trim();
+            if (!string.Equals(_facts.RepositoryPath, chosen, StringComparison.OrdinalIgnoreCase))
+            {
+                _facts.RepositoryPath = chosen;
+                _facts.RepositoryReady = false;
+                _facts.Branch = string.Empty;
+                _facts.IsWorkingTreeClean = false;
+                _facts.IsMainBranch = false;
+                _repositorySource = RepositorySource.None;
+            }
+            _folderIsSuggested = false;
+
+            try
+            {
+                _ports.FileSystem.WriteRepositoryFolderSetting(chosen);
+            }
+            catch (Exception ex)
+            {
+                // The in-memory choice still works for this run; the failure is
+                // recorded so a persistent settings problem is diagnosable.
+                AppendLog("settings: could not persist folder: " + ex.Message);
+            }
+
+            ReassessIfStable();
+            return BuildSnapshot();
+        }
+
+        // Reuses a canonical clone, or creates one, at the chosen folder. The
+        // whole operation is synchronous so the window can run it on a worker
+        // and keep progress/cancel responsive; cancellation is a normal return
+        // to setup, not a failure.
+        public LauncherSnapshot CloneRepository(
+            string destination,
+            IProgress<string> progress,
+            CancellationToken cancellationToken)
+        {
+            string folder = IsUsableFolderPath(destination) ? destination.Trim() : _facts.RepositoryPath;
+            if (!IsUsableFolderPath(folder))
+            {
+                return FailSetupStep("clone", "No repository folder is available. Choose a folder first.");
+            }
+            if (!CanStartSetup())
+            {
+                return BuildSnapshot();
+            }
+
+            BeginClone();
+            _progressMessage = "Preparing " + folder;
+            _repositorySource = RepositorySource.None;
+            _facts.RepositoryPath = folder;
+            AppendLog("clone: start -> " + folder);
+
+            try
+            {
+                bool exists = _ports.FileSystem.DirectoryExists(folder);
+                bool occupied = exists && !_ports.FileSystem.IsDirectoryEmpty(folder);
+                RepositoryInspection inspection = occupied
+                    ? (_ports.Git.InspectRepository(folder) ?? RepositoryInspection.NotRepository())
+                    : null;
+
+                // Never touch an unrelated folder: refuse before any clone,
+                // write, or settings change.
+                if (inspection != null && !inspection.IsRepository)
+                {
+                    return FailSetupStep("repository-check",
+                        "The chosen folder is not empty and is not a Git repository. " +
+                        "Existing unrelated files were left untouched; nothing was changed. " +
+                        "Choose an empty folder or an existing canonical clone.");
+                }
+                if (inspection != null && !inspection.HasCanonicalOrigin)
+                {
+                    return FailSetupStep("repository-check",
+                        "The existing Git repository points at '" + Display(inspection.Origin) +
+                        "', not the canonical project. Nothing was changed. " +
+                        "Choose an empty folder or the canonical clone.");
+                }
+
+                if (inspection != null)
+                {
+                    _facts.RepositoryReady = true;
+                    _facts.Branch = inspection.Branch;
+                    _facts.IsMainBranch = string.Equals(
+                        inspection.Branch, "main", StringComparison.OrdinalIgnoreCase);
+                    _facts.IsWorkingTreeClean = inspection.IsWorkingTreeClean;
+                    _facts.IsOperationInProgress = inspection.IsOperationInProgress;
+                    _repositorySource = RepositorySource.Reused;
+                    _progressMessage = "Using the existing clone at " + folder;
+                    AppendLog("clone: reused canonical clone at " + folder);
+                    return CompleteTransient();
+                }
+
+                return PerformClone(folder, progress, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                return FailSetupStep("clone", ex.Message);
+            }
+        }
+
+        private LauncherSnapshot PerformClone(
+            string folder,
+            IProgress<string> progress,
+            CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                _progressMessage = "Clone canceled before it started.";
+                AppendLog("clone: canceled before start");
+                return CompleteTransient();
+            }
+
+            GitCloneRequest request = new GitCloneRequest(LauncherProject.CanonicalOriginUrl, folder);
+            CloneOutcome outcome = _ports.Git.Clone(
+                request, new ProgressForwarder(this, progress), cancellationToken);
+
+            if (outcome == null)
+            {
+                return FailSetupStep("clone", "Git returned no result.");
+            }
+            if (outcome.Canceled || cancellationToken.IsCancellationRequested)
+            {
+                _progressMessage = "Clone canceled. You can retry when you are ready.";
+                AppendLog("clone: canceled");
+                return CompleteTransient();
+            }
+            if (!outcome.Succeeded)
+            {
+                return FailSetupStep("clone", outcome.Message);
+            }
+
+            _facts.RepositoryReady = true;
+            _facts.RepositoryPath = folder;
+            // The canonical repository's default branch is main. A later ticket
+            // refines this from the checkout when it collects branch facts.
+            _facts.Branch = "main";
+            _facts.IsMainBranch = true;
+            _facts.IsWorkingTreeClean = true;
+            _facts.IsOperationInProgress = false;
+            _repositorySource = RepositorySource.Cloned;
+            _progressMessage = "Clone complete.";
+            AppendLog("clone: succeeded at " + folder);
+            return CompleteTransient();
+        }
+
+        // A failed step always names itself and points at the rolling log.
+        private LauncherSnapshot FailSetupStep(string step, string detail)
+        {
+            string path = LogPath;
+            string message = detail + (string.IsNullOrWhiteSpace(path)
+                ? string.Empty
+                : " See the log at " + path + ".");
+            AppendLog(step + ": " + detail);
+            return ReportFailure(step, message);
+        }
+
+        private void AppendLog(string message)
+        {
+            try
+            {
+                _ports.FileSystem.AppendLog(DateTime.Now.ToString("s") + " " + message);
+            }
+            catch
+            {
+                // A broken log must never break setup.
+            }
+        }
+
+        private string LogPath
+        {
+            get
+            {
+                try { return _ports.FileSystem.LogPath ?? string.Empty; }
+                catch { return string.Empty; }
+            }
+        }
+
+        private string SafeDefaultFolder()
+        {
+            string folder = null;
+            try
+            {
+                folder = _ports.FileSystem.GetDefaultRepositoryFolder();
+            }
+            catch
+            {
+                folder = null;
+            }
+            return IsUsableFolderPath(folder) ? folder.Trim() : string.Empty;
+        }
+
+        private static bool IsUsableFolderPath(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return false;
+            }
+            string path = value.Trim();
+            if (path.Length < 3 || path.IndexOfAny(new[] { '\0', '\r', '\n' }) >= 0)
+            {
+                return false;
+            }
+            return path[1] == ':' || path[0] == '\\' || path[0] == '/';
+        }
+
+        // Forwards Git's progress to the window and into the rolling log while
+        // keeping the latest line on the snapshot for assertions.
+        private sealed class ProgressForwarder : IProgress<string>
+        {
+            private readonly LauncherCore _owner;
+            private readonly IProgress<string> _inner;
+
+            public ProgressForwarder(LauncherCore owner, IProgress<string> inner)
+            {
+                _owner = owner;
+                _inner = inner;
+            }
+
+            public void Report(string value)
+            {
+                string text = value ?? string.Empty;
+                _owner._progressMessage = text;
+                _owner.AppendLog("clone-progress: " + text);
+                if (_inner != null)
+                {
+                    _inner.Report(text);
+                }
+            }
         }
 
         public LauncherSnapshot BeginEngineInstall()
@@ -230,7 +507,8 @@ namespace Launcher.Core
             sections.Add(new DiagnosticsSection("Processes", _ports.Processes.Describe()));
 
             sections.Add(new DiagnosticsSection("Log",
-                "No launch log entries in this scaffold build."));
+                "Log path: " + Display(LogPath) + Environment.NewLine +
+                "Setup progress and failures are appended there."));
 
             return new DiagnosticsReport(sections);
         }
@@ -313,7 +591,8 @@ namespace Launcher.Core
 
             return new LauncherSnapshot(
                 _state, policy.Reason, enabled, disabled, status, _failure, _launcherVersion,
-                policy.PrerequisiteDownloadLabel, policy.PrerequisiteDownloadUrl);
+                policy.PrerequisiteDownloadLabel, policy.PrerequisiteDownloadUrl,
+                _repositorySource, _folderIsSuggested, LogPath, _progressMessage);
         }
 
         // Update is intentionally conservative: clean main, no in-progress Git

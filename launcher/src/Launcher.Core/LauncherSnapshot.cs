@@ -17,7 +17,11 @@ namespace Launcher.Core
             LauncherFailure failure,
             string launcherVersion,
             string prerequisiteDownloadLabel,
-            string prerequisiteDownloadUrl)
+            string prerequisiteDownloadUrl,
+            RepositorySource repositorySource,
+            bool repositoryFolderIsSuggested,
+            string logPath,
+            string progressMessage)
         {
             State = state;
             Reason = reason ?? string.Empty;
@@ -28,6 +32,10 @@ namespace Launcher.Core
             LauncherVersion = launcherVersion ?? string.Empty;
             PrerequisiteDownloadLabel = prerequisiteDownloadLabel ?? string.Empty;
             PrerequisiteDownloadUrl = prerequisiteDownloadUrl ?? string.Empty;
+            RepositorySource = repositorySource;
+            RepositoryFolderIsSuggested = repositoryFolderIsSuggested;
+            LogPath = logPath ?? string.Empty;
+            ProgressMessage = progressMessage ?? string.Empty;
         }
 
         public LauncherState State { get; private set; }
@@ -41,6 +49,15 @@ namespace Launcher.Core
         // this as a link; the core never performs the navigation itself.
         public string PrerequisiteDownloadLabel { get; private set; }
         public string PrerequisiteDownloadUrl { get; private set; }
+
+        // Repository setup observations: whether the folder is still the
+        // suggested default (so the window shows the one-time picker), whether
+        // an existing clone was reused or a fresh one was made, the latest
+        // progress line, and the rolling log failures point at.
+        public RepositorySource RepositorySource { get; private set; }
+        public bool RepositoryFolderIsSuggested { get; private set; }
+        public string LogPath { get; private set; }
+        public string ProgressMessage { get; private set; }
 
         public bool IsEnabled(LauncherAction action)
         {

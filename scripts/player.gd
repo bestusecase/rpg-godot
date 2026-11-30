@@ -10,8 +10,7 @@ extends CharacterBody3D
 signal health_changed(current: float, maximum: float)
 signal skill_state_changed(ratios: Array[float], remaining: Array[float])
 signal skill_set_changed(new_set: WeaponSkillSet)
-signal weapon_changed(weapon: WeaponDef)
-signal storm_aim_changed(active: bool)
+signal storm_target_changed(valid: bool)
 signal hit_landed(kind: String)
 signal hurt
 signal died
@@ -99,16 +98,19 @@ var finisher_stun := 0.0
 ## Player melee attacks only reach targets within this vertical gap.
 @export var vertical_hit_band: float = 1.2
 
-## Compatibility accessor for the existing HUD/arena contract. Reads and
-## writes the active weapon's skill set.
+## Compatibility accessor for the existing HUD/arena contract. Assigning a set
+## overrides the active weapon for this player without mutating the shared
+## WeaponDef resource.
 var skill_set: WeaponSkillSet:
 	get:
 		if _active_weapon != null:
+			if _skill_set_overrides.has(active_weapon_index):
+				return _skill_set_overrides[active_weapon_index]
 			return _active_weapon.skills
 		return _standalone_skill_set
 	set(value):
 		if _active_weapon != null:
-			_active_weapon.skills = value
+			_skill_set_overrides[active_weapon_index] = value
 		else:
 			_standalone_skill_set = value
 		if is_node_ready():
@@ -160,6 +162,7 @@ var _skill_cooldowns: Array = []
 var _weapon_cooldowns: Array = []
 var _active_weapon: WeaponDef
 var _standalone_skill_set: WeaponSkillSet
+var _skill_set_overrides := {}
 var _active_skill_slot := -1
 var _active_skill: SkillDef
 var _skill_phase := SkillPhase.WINDUP
@@ -213,8 +216,9 @@ func _setup_weapons() -> void:
 		weapons = [GREATSWORD_WEAPON, BOW_WEAPON] as Array[WeaponDef]
 	active_weapon_index = clampi(active_weapon_index, 0, maxi(weapons.size() - 1, 0))
 	_active_weapon = weapons[active_weapon_index] if not weapons.is_empty() else null
-	if _active_weapon != null and _active_weapon.skills == null:
-		_active_weapon.skills = _standalone_skill_set
+	if _standalone_skill_set != null:
+		_skill_set_overrides[active_weapon_index] = _standalone_skill_set
+		_standalone_skill_set = null
 
 	_weapon_cooldowns.clear()
 	for weapon in weapons:
@@ -365,7 +369,6 @@ func _perform_swap() -> void:
 	_update_weapon_visuals()
 	_emit_skill_state()
 	skill_set_changed.emit(skill_set)
-	weapon_changed.emit(_active_weapon)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -414,7 +417,9 @@ func _physics_process(delta: float) -> void:
 	_dodge_cooldown = maxf(_dodge_cooldown - delta, 0.0)
 	_invuln_timer = maxf(_invuln_timer - delta, 0.0)
 	_attack_buffer = maxf(_attack_buffer - delta, 0.0)
-	_combo_grace = maxf(_combo_grace - delta, 0.0)
+	var preserve_air_combo := not is_on_floor() and _continues_combo_in_air()
+	if not preserve_air_combo:
+		_combo_grace = maxf(_combo_grace - delta, 0.0)
 	_jump_buffer = maxf(_jump_buffer - delta, 0.0)
 	_tick_skill_cooldowns(delta)
 	_emit_skill_state()
@@ -434,7 +439,8 @@ func _physics_process(delta: float) -> void:
 		_was_airborne = true
 		_coyote_timer = maxf(_coyote_timer - delta, 0.0)
 
-	if _combo_grace <= 0.0 and not _attack_active and not _combo_landing_reset:
+	if _combo_grace <= 0.0 and not _attack_active and not _combo_landing_reset \
+		and not preserve_air_combo:
 		_attack_index = 0
 
 	if state == State.SKILL:
@@ -458,6 +464,8 @@ func _physics_process(delta: float) -> void:
 
 
 func _on_landed_after_airtime() -> void:
+	if not _continues_combo_in_air():
+		return
 	_combo_landing_reset = true
 	_attack_buffer = 0.0
 	_combo_grace = 0.0
@@ -654,23 +662,24 @@ func _start_storm_aim(slot: int, skill: SkillDef) -> void:
 	_cancel_attack()
 	_cancel_air_slash()
 	_cancel_skill()
+	state = State.NORMAL
 	_storm_aiming = true
 	_storm_skill_slot = slot
 	_storm_skill = skill
 	_ensure_storm_marker()
 	_refresh_storm_target()
-	storm_aim_changed.emit(true)
 
 
 func _ensure_storm_marker() -> void:
 	if _storm_marker != null and is_instance_valid(_storm_marker):
 		return
+	var marker_radius := _storm_skill.storm_radius if _storm_skill != null else 5.0
 	_storm_marker = Node3D.new()
 	_storm_marker.name = "StormMarker"
 	var mesh_instance := MeshInstance3D.new()
 	var torus := TorusMesh.new()
-	torus.inner_radius = 4.86
-	torus.outer_radius = 5.0
+	torus.inner_radius = maxf(marker_radius - 0.14, 0.01)
+	torus.outer_radius = marker_radius
 	torus.rings = 64
 	torus.ring_segments = 8
 	mesh_instance.mesh = torus
@@ -691,6 +700,8 @@ func _refresh_storm_target() -> void:
 	if _storm_skill == null or camera == null:
 		if _storm_marker != null:
 			_storm_marker.visible = false
+		if _storm_aiming:
+			storm_target_changed.emit(false)
 		return
 
 	var viewport_size := get_viewport().get_visible_rect().size
@@ -723,6 +734,8 @@ func _refresh_storm_target() -> void:
 		_storm_marker.visible = _storm_target_valid
 		if _storm_target_valid:
 			_storm_marker.global_position = _storm_target
+	if _storm_aiming:
+		storm_target_changed.emit(_storm_target_valid)
 
 
 func _process_storm_aim(delta: float) -> void:
@@ -730,7 +743,8 @@ func _process_storm_aim(delta: float) -> void:
 		_cancel_storm_aim()
 		return
 
-	if Input.is_action_just_pressed("skill_3"):
+	if _storm_skill_slot >= 0 and _storm_skill_slot < 5 \
+		and Input.is_action_just_pressed("skill_%d" % (_storm_skill_slot + 1)):
 		_cancel_storm_aim()
 		return
 
@@ -767,6 +781,7 @@ func _place_arrow_storm() -> void:
 	zone.tick_damage = _storm_skill.storm_tick_damage
 	zone.height_band = _storm_skill.storm_height_band
 	zone.hit_kind = _storm_skill.hit_kind
+	zone.attacker = self
 	get_parent().add_child(zone)
 	zone.global_position = _storm_target
 	if _storm_skill_slot >= 0 and _storm_skill_slot < _skill_cooldowns.size():
@@ -785,7 +800,7 @@ func _cancel_storm_aim() -> void:
 	if _storm_marker != null and is_instance_valid(_storm_marker):
 		_storm_marker.queue_free()
 	_storm_marker = null
-	storm_aim_changed.emit(false)
+	storm_target_changed.emit(false)
 
 
 func is_storm_aiming() -> bool:
@@ -1365,8 +1380,8 @@ func _perform_hit() -> void:
 		return
 
 	var weapon := _active_weapon
-	var range := weapon.finisher_range if _attack_index == 2 else weapon.light_range
-	var enemies := _enemies_in_range(range, -0.1 if _attack_index == 2 else 0.1)
+	var reach := weapon.finisher_range if _attack_index == 2 else weapon.light_range
+	var enemies := _enemies_in_range(reach, -0.1 if _attack_index == 2 else 0.1)
 
 	if _attack_index < 2:
 		var nearest := _best_aim_target(enemies)
@@ -1398,7 +1413,8 @@ func _fire_basic_arrow() -> void:
 	)
 	var kind := "arrow"
 	var knockback := weapon.finisher_knockback if heavy else weapon.light_knockback
-	_spawn_arrow(damage, weapon.light_stun, knockback, kind, false)
+	var stun := weapon.finisher_stun if heavy else weapon.light_stun
+	_spawn_arrow(damage, stun, knockback, kind, false)
 	_play_bow_shot(heavy)
 
 
@@ -1421,7 +1437,7 @@ func _spawn_arrow(
 ) -> void:
 	var arrow = ArrowProjectileScript.new()
 	arrow.direction = _arrow_aim_direction()
-	arrow.speed = ArrowProjectile.SPEED
+	arrow.speed = _active_weapon.projectile_speed
 	arrow.damage = damage
 	arrow.stun_time = stun_time
 	arrow.knockback_speed = knockback_speed
@@ -1846,10 +1862,6 @@ func _play_bow_skill_swing(skill: SkillDef) -> void:
 	_swing_tween.tween_property(_bow_pivot, "rotation", BOW_REST, maxf(recovery, 0.08))
 
 
-func _reset_sword() -> void:
-	_reset_weapon_visual()
-
-
 func _register_hit(kind: String) -> void:
 	_combat_timer = 0.0
 	hit_landed.emit(kind)
@@ -1905,10 +1917,6 @@ func is_attacking() -> bool:
 
 func get_active_weapon() -> WeaponDef:
 	return _active_weapon
-
-
-func get_weapon_count() -> int:
-	return weapons.size()
 
 
 func get_active_skill_slot() -> int:

@@ -27,3 +27,4 @@ light_stun = 0.0
 finisher_stun = 0.0
 finisher_knockback = 5.0
 light_knockback = 2.0
+projectile_speed = 45.0

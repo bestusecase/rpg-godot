@@ -1091,6 +1091,10 @@ func _test_weapon_data_and_swap() -> void:
 	_check(InputMap.has_action("swap_weapon"), "swap weapon action is registered")
 	_check(player.get_active_weapon().id == &"greatsword", "player starts on the greatsword")
 	_check(player.sword_pivot.visible and not player._bow_pivot.visible, "sword visual starts visible")
+	var greatsword_skills: WeaponSkillSet = player.weapons[0].skills
+	player.skill_set = player.weapons[1].skills
+	_check(player.weapons[0].skills == greatsword_skills, "skill-set assignment does not mutate the weapon resource")
+	player.skill_set = greatsword_skills
 
 	var target: Node = _enemy("Grunt2")
 	_park_all_except([target])
@@ -1134,6 +1138,24 @@ func _test_weapon_data_and_swap() -> void:
 	await _tap("swap_weapon")
 	_check(player.get_active_weapon().id == &"bow", "cooldown check returns to the bow")
 	_check(player._skill_cooldowns[0] < 3.8, "bow cooldown ticks while the sword is equipped")
+
+	# Swapping clears a live bow combo chain.
+	await _reset_all()
+	await _select_bow()
+	target = _enemy("Grunt2")
+	_park_all_except([target])
+	_stage_enemy(target, Vector3(0.75, 0.05, -10.0))
+	await _aim_at_point(target.get_aim_point())
+	await _press("attack")
+	await _wait(0.25)
+	_check(target.health == 70.0, "the combo-reset check lands the first bow light (hp=%.1f)" % target.health)
+	await _wait_until_attack_idle()
+	await _tap("swap_weapon")
+	await _tap("swap_weapon")
+	await _aim_at_point(target.get_aim_point())
+	await _press("attack")
+	await _wait(0.4)
+	_check(target.health == 60.0, "swapping resets the bow combo to light 1 (hp=%.1f)" % target.health)
 	await _reset_all()
 
 
@@ -1278,7 +1300,7 @@ func _test_bow_combo() -> void:
 	normal_gravity = player.gravity
 	player.gravity = 0.0
 	player.velocity = Vector3.ZERO
-	await _wait(0.15)
+	await _wait(0.75)
 	_check(not player.is_on_floor(), "a jump cancels the bow windup and leaves the ground")
 	await _aim_at_point(grunt.get_aim_point())
 	await _press("attack")
@@ -1416,6 +1438,18 @@ func _test_arrow_storm() -> void:
 	_check(not player.is_storm_aiming(), "pressing 3 again cancels storm aiming")
 	_check(player._skill_cooldowns[2] == 0.0, "the second cancel also spends no cooldown")
 
+	# Storm aiming can interrupt a cancelable skill and return to normal.
+	await _reset_all()
+	await _select_bow()
+	await _aim_at_point(Vector3(0.75, 0.05, -8.0))
+	await _tap("skill_5")
+	await _wait(0.1)
+	await _tap("skill_3")
+	_check(player.get_active_skill_slot() == -1, "storm aiming cancels a cancelable skill")
+	_check(player.is_storm_aiming(), "storm aiming starts from the canceled skill")
+	await _tap("ui_cancel")
+	await _reset_all()
+
 	# Placement, first tick, and full ten-tick duration.
 	await _reset_all()
 	await _select_bow()
@@ -1435,6 +1469,18 @@ func _test_arrow_storm() -> void:
 	await _wait(0.15)
 	_check(near.health == 73.0, "the first storm tick deals 7 (hp=%.1f)" % near.health)
 	_check(get_tree().get_nodes_in_group("storm_arrows").size() > 0, "cosmetic falling arrows appear")
+
+	var storm_move_start: Vector3 = player.global_position
+	Input.action_press("move_forward")
+	await _wait(0.2)
+	Input.action_release("move_forward")
+	_check(player.global_position.distance_to(storm_move_start) > 0.4, "the player can move during the storm")
+	var arrows_before: int = get_tree().get_nodes_in_group("arrows").size()
+	player._pitch = 0.4
+	player.camera_pitch.rotation.x = 0.4
+	await _press("attack")
+	_check(get_tree().get_nodes_in_group("arrows").size() > arrows_before, "the player can fire during the storm")
+	await _wait_until_attack_idle()
 
 	# The zone keeps working through a weapon swap.
 	await _tap("swap_weapon")
@@ -1459,6 +1505,7 @@ func _test_arrow_storm() -> void:
 	await _tap("skill_3")
 	_check(player.is_storm_aiming(), "aiming can start with no in-range floor")
 	_check(not player._storm_target_valid, "a target beyond 30 m is rejected")
+	_check(not hud.aim_prompt.visible, "the aiming prompt hides when the marker has no floor")
 	await _tap("attack")
 	_check(player.is_storm_aiming(), "LMB does nothing when the storm target is invalid")
 	_check(get_tree().get_nodes_in_group("arrow_storms").is_empty(), "the rejected placement creates no zone")
@@ -1483,6 +1530,10 @@ func _test_concussive_shot() -> void:
 	_check(grunt.global_position.z < -10.5, "concussive shot displaces the grunt along the shot (z=%.2f)" % grunt.global_position.z)
 	_check(player._skill_cooldowns[3] > 5.0, "concussive shot starts its 6 s cooldown on press")
 	_check(hud.skill_slots[3].cooldown_label.visible, "concussive cooldown is shown in slot 4")
+	var concussive_before: float = grunt.health
+	await _press("skill_4")
+	await _wait(0.3)
+	_check(grunt.health == concussive_before, "concussive shot is blocked by its cooldown")
 	grunt.set_physics_process(false)
 	grunt.aggro_radius = 10.0
 
@@ -1538,6 +1589,9 @@ func _test_charged_shot() -> void:
 	_check(behind.health == 20.0, "the charged arrow pierces to the second grunt (hp=%.1f)" % behind.health)
 	_check(front.is_stunned() and behind.is_stunned(), "the charged arrow stuns both targets")
 	_check(hud.skill_slots[4].cooldown_label.visible, "charged cooldown is shown in slot 5")
+	await _press("skill_5")
+	await _wait(0.3)
+	_check(front.health == 20.0 and behind.health == 20.0, "charged shot is blocked by its cooldown")
 
 	# A covered target in the line takes nothing.
 	await _reset_all()
@@ -1644,7 +1698,7 @@ func _test_bow_feedback() -> void:
 	await _tap("skill_3")
 	await _tap("attack")
 	await _wait(0.6)
-	_check(not kinds.has("storm"), "storm ticks do not emit player hitstop")
+	_check(kinds.has("storm"), "storm ticks emit the storm hit kind")
 	_check(is_equal_approx(Engine.time_scale, 1.0), "storm ticks do not slow the game")
 
 	player.hit_landed.disconnect(capture)

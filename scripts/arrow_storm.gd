@@ -10,6 +10,7 @@ var tick_interval := 0.5
 var tick_damage := 7.0
 var height_band := 1.5
 var hit_kind := "storm"
+var attacker: Node
 
 var _duration_left := duration
 var _tick_timer := 0.0
@@ -69,6 +70,7 @@ func _physics_process(delta: float) -> void:
 
 
 func _tick() -> void:
+	var hit_any := false
 	for enemy in get_tree().get_nodes_in_group("enemies"):
 		if not is_instance_valid(enemy) or not enemy.has_method("apply_hit"):
 			continue
@@ -80,6 +82,11 @@ func _tick() -> void:
 		if absf(offset.y) > height_band:
 			continue
 		enemy.apply_hit(tick_damage, 0.0, Vector3.ZERO, hit_kind)
+		hit_any = true
+
+	if hit_any and attacker != null and is_instance_valid(attacker) \
+		and attacker.has_method("notify_projectile_hit"):
+		attacker.notify_projectile_hit(hit_kind)
 
 
 func _spawn_falling_arrows() -> void:

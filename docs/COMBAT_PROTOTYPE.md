@@ -35,7 +35,7 @@ scene:
 | `1`–`5` | Equipped weapon's skills (see below) |
 | `X` | Swap between the greatsword and bow |
 | `R` | Reload the arena on the death / clear screen |
-| `Esc` | Release / recapture the mouse; cancel Arrow Storm aiming |
+| `Esc` | Cancel Arrow Storm aiming; otherwise release / recapture the mouse cursor |
 
 ## Player
 
@@ -109,9 +109,11 @@ and the hotbar reads the active weapon's arrays when you swap back.
 | Stun | None on the basic combo |
 | Air attack | Airborne LMB continues the normal combo; the bow has no air slash |
 
-- Every shot is a visible arrow fired along the reticle ray from chest height.
-  Arrows cast from their previous position to their next position each physics
-  step, so they cannot tunnel through a target at speed.
+- Every shot is a visible arrow fired from chest height toward the world point
+  under the centre reticle. The arrow does not snap to enemies or home; the
+  reticle ray only selects the far aim point. Arrows cast from their previous
+  position to their next position each physics step, so they cannot tunnel
+  through a target at speed.
 - World floors, walls, crates, and cliffs stop and despawn an arrow. A normal
   arrow despawns on its first enemy hit; the charged skill's arrow pierces.
   Arrows do not collide with the player or other arrows.

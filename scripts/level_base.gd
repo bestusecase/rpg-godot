@@ -134,7 +134,7 @@ func _connect_gameplay() -> void:
 	player.health_changed.connect(hud.set_health)
 	player.skill_state_changed.connect(hud.set_skill_state)
 	player.skill_set_changed.connect(_on_skill_set_changed)
-	player.storm_aim_changed.connect(hud.set_storm_aiming)
+	player.storm_target_changed.connect(hud.set_storm_aiming)
 	player.hit_landed.connect(_on_hit_landed)
 	player.hurt.connect(_on_player_hurt)
 	player.died.connect(_on_player_died)

@@ -10,6 +10,8 @@ const SPEED := 45.0
 const LIFETIME := 3.0
 const SHAFT_LENGTH := 0.58
 const HIT_MARGIN := 0.05
+const WORLD_LAYER := 1
+const ENEMY_LAYER := 4
 
 var direction := Vector3.FORWARD
 var speed := SPEED
@@ -95,7 +97,7 @@ func _physics_process(delta: float) -> void:
 	# each enemy it has already damaged and keeps checking the rest of the
 	# step, so a target behind the first cannot hide in the same frame.
 	for _i in range(12):
-		var query := PhysicsRayQueryParameters3D.create(cursor, target, 1 | 4)
+		var query := PhysicsRayQueryParameters3D.create(cursor, target, WORLD_LAYER | ENEMY_LAYER)
 		query.collide_with_bodies = true
 		query.collide_with_areas = false
 		if attacker != null and is_instance_valid(attacker) and attacker.has_method("get_rid"):

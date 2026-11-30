@@ -64,6 +64,7 @@ var home_position := Vector3.ZERO
 
 var _dead := false
 var _lost_sight_time := 0.0
+var _provoked := false
 var _body_mat: StandardMaterial3D
 var _weapon_mat: StandardMaterial3D
 var _health_bar: Sprite3D
@@ -258,8 +259,9 @@ func _update_awareness(delta: float) -> void:
 		return
 
 	# While engaged, breaking sight or dragging the player past the leash makes
-	# the enemy disengage and walk back to its post.
-	if home_position.distance_to(target.global_position) > leash_radius:
+	# the enemy disengage and walk back to its post. A provoked enemy ignores
+	# the leash and only gives up after losing sight for give_up_time.
+	if not _provoked and home_position.distance_to(target.global_position) > leash_radius:
 		_begin_return()
 		return
 
@@ -280,12 +282,27 @@ func _begin_chase() -> void:
 	aggro_changed.emit(true)
 
 
+## Any hit makes the damaged enemy retaliate, even from beyond its normal
+## aggro radius. Only the enemy that took the hit is provoked.
+func _provoke() -> void:
+	if _dead:
+		return
+	var player_node := get_tree().get_first_node_in_group("player")
+	if player_node != null:
+		target = player_node
+	_provoked = true
+	_lost_sight_time = 0.0
+	if state == State.IDLE or state == State.RETURN:
+		_begin_chase()
+
+
 func _begin_return() -> void:
 	if state == State.RETURN or state == State.DEAD:
 		return
 	state = State.RETURN
 	state_timer = 0.0
 	_lost_sight_time = 0.0
+	_provoked = false
 	velocity.x = 0.0
 	velocity.z = 0.0
 	hit_zone.hide_zone()
@@ -299,6 +316,7 @@ func _enter_idle() -> void:
 	state = State.IDLE
 	state_timer = 0.0
 	_lost_sight_time = 0.0
+	_provoked = false
 	velocity.x = 0.0
 	velocity.z = 0.0
 	hit_zone.hide_zone()
@@ -570,6 +588,9 @@ func apply_hit(amount: float, stun_time: float, knockback_velocity: Vector3, kin
 
 	if health <= 0.0:
 		_die()
+		return
+
+	_provoke()
 
 
 func _enter_stun(duration: float, impulse: Vector3) -> void:

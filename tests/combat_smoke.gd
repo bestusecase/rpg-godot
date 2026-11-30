@@ -84,6 +84,7 @@ func _run() -> void:
 	await _test_double_jump_tier_climb()
 	await _test_enemy_chase_across_tiers()
 	await _test_awareness_aggro()
+	await _test_damage_provokes()
 	await _test_awareness_los_give_up()
 	await _test_awareness_leash_return()
 	await _test_vertical_return_to_post()
@@ -2199,6 +2200,143 @@ func _test_awareness_aggro() -> void:
 	await _wait(0.35)
 	_check(grunt.is_aggroed(), "enemy aggros within 10 m with line of sight")
 	grunt.set_physics_process(false)
+
+
+func _test_damage_provokes() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	var witness: Node = _enemy("Grunt2")
+	_park_all_except([grunt, witness])
+	grunt.set_physics_process(false)
+	witness.set_physics_process(false)
+	grunt.give_up_time = 3.0
+
+	# 1. A hit from beyond the 10 m aggro radius and without line of sight
+	# provokes the idle enemy immediately.
+	_stage_enemy(grunt, Vector3(12.0, 0.05, 13.0), EnemyScript.State.IDLE, true)
+	grunt._provoked = false
+	grunt._lost_sight_time = 0.0
+	_stage_enemy(witness, Vector3(12.0, 0.05, 14.5), EnemyScript.State.IDLE, true)
+	witness._provoked = false
+	witness._lost_sight_time = 0.0
+	player.global_position = Vector3(12.0, 0.05, 23.5)
+	player.velocity = Vector3.ZERO
+	await _wait(0.25)
+	_check(
+		grunt.global_position.distance_to(player.global_position) > grunt.aggro_radius,
+		"provocation setup keeps the enemy beyond its 10 m aggro radius"
+	)
+	_check(not grunt._has_line_of_sight(), "provocation setup breaks line of sight")
+	_check(not grunt.is_aggroed() and grunt.is_idle(), "the unhit enemy stays idle")
+	_check(not witness.is_aggroed() and not witness._provoked, "the witness enemy starts unprovoked")
+	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
+	_check(grunt._provoked, "a hit provokes the damaged enemy")
+	_check(grunt.state == EnemyScript.State.CHASE, "a hit from beyond aggro range enters CHASE immediately")
+	_check(grunt.target == player, "the provoked enemy targets the player")
+	_check(not witness.is_aggroed() and not witness._provoked, "only the hit enemy is provoked")
+	grunt.set_physics_process(false)
+	witness.set_physics_process(false)
+	_park_all_except([grunt])
+
+	# 2. A provoked enemy ignores the 15 m post leash while it can see the
+	# player. It is hit without sight, then sight is restored outside the leash.
+	# A zero move speed keeps the enemy at its post so the sight line is stable.
+	_stage_enemy(grunt, Vector3(12.0, 0.05, 17.5), EnemyScript.State.IDLE, true, 0.0)
+	grunt._provoked = false
+	grunt._lost_sight_time = 0.0
+	player.global_position = Vector3(12.0, 0.05, 22.5)
+	player.velocity = Vector3.ZERO
+	await _wait(0.15)
+	_check(not grunt._has_line_of_sight(), "leash setup starts without line of sight")
+	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
+	player.global_position = Vector3(-11.0, 0.05, 22.5)
+	await _wait(0.6)
+	_check(grunt._has_line_of_sight(), "line of sight is restored")
+	_check(
+		grunt.get_post_position().distance_to(player.global_position) > grunt.leash_radius,
+		"the player is beyond the 15 m leash"
+	)
+	_check(grunt.is_aggroed() and grunt._provoked, "a provoked enemy ignores the 15 m leash")
+	grunt.set_physics_process(false)
+
+	# 3. Hits refresh the give-up clock while line of sight is broken. The
+	# shortened timer keeps the suite fast; the refresh itself is the unit
+	# under test. The enemy starts away from its post, and a zero move speed
+	# keeps it behind the pillar instead of walking back into sight.
+	_stage_enemy(grunt, Vector3(12.0, 0.05, 18.8), EnemyScript.State.IDLE, true, 0.0)
+	grunt.set_post(Vector3(12.0, 0.05, 13.0))
+	grunt._provoked = false
+	grunt._lost_sight_time = 0.0
+	grunt.give_up_time = 1.0
+	player.global_position = Vector3(12.0, 0.05, 22.5)
+	player.velocity = Vector3.ZERO
+	await _wait(0.15)
+	_check(not grunt._has_line_of_sight(), "give-up setup breaks line of sight")
+	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
+	_check(grunt.is_aggroed() and grunt._provoked, "the chase starts before the give-up test")
+	await _wait(0.6)
+	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
+	_check(grunt._lost_sight_time < 0.1, "a later hit resets the give-up clock")
+	await _wait(0.6)
+	_check(
+		grunt.is_aggroed() and grunt._provoked,
+		"the enemy stays aggroed past give_up_time because the later hit refreshed it"
+	)
+
+	# 4. Without another hit it gives up, returns to its original post, and
+	# resumes normal awareness.
+	await _wait(0.65)
+	_check(not grunt.is_aggroed(), "the provoked enemy gives up after give_up_time without sight")
+	_check(not grunt._provoked, "giving up clears the provocation")
+	grunt.move_speed = 3.6
+	await _wait(2.5)
+	_check(grunt.is_idle(), "the provoked enemy idles after returning")
+	_check(
+		grunt.global_position.distance_to(grunt.get_post_position()) < 1.2,
+		"the provoked enemy returns to its original post"
+	)
+	_check(not grunt._provoked, "provocation stays cleared at the post")
+
+	player.global_position = Vector3(14.0, 0.05, 12.5)
+	await _wait(0.4)
+	_check(grunt.is_aggroed(), "normal line-of-sight aggro works after returning")
+	_check(not grunt._provoked, "normal aggro does not set provocation")
+	grunt.set_physics_process(false)
+
+	# 5. A hit while RETURNing re-enters the chase.
+	_stage_enemy(grunt, Vector3(21.5, 0.05, 5.0), EnemyScript.State.RETURN, true)
+	grunt.set_post(Vector3(21.5, 0.05, 0.0))
+	grunt._provoked = false
+	grunt._lost_sight_time = 0.0
+	grunt.give_up_time = 3.0
+	player.global_position = Vector3(21.5, 0.05, 16.5)
+	player.velocity = Vector3.ZERO
+	_check(grunt.is_returning(), "the enemy starts in RETURN")
+	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
+	_check(grunt.state == EnemyScript.State.CHASE, "a hit while RETURNing re-enters CHASE")
+	_check(grunt._provoked, "a hit while RETURNing sets provocation")
+	grunt.set_physics_process(false)
+
+	# 6. Provoking must not reset an in-progress attack or stun.
+	_stage_enemy(grunt, Vector3(21.5, 0.05, 0.0), EnemyScript.State.WINDUP, false)
+	grunt.state_timer = 0.4
+	grunt._provoked = false
+	grunt._lost_sight_time = 0.0
+	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
+	_check(grunt.state == EnemyScript.State.WINDUP, "provoking does not cancel WINDUP")
+	_check(grunt.state_timer > 0.3, "provoking leaves the WINDUP timer alone")
+	_check(grunt._provoked, "a hit during WINDUP still provokes")
+
+	_stage_enemy(grunt, Vector3(21.5, 0.05, 0.0), EnemyScript.State.STUN, false)
+	grunt.state_timer = 0.8
+	grunt._provoked = false
+	grunt._lost_sight_time = 0.0
+	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
+	_check(grunt.state == EnemyScript.State.STUN, "provoking does not cancel STUN")
+	_check(grunt._provoked, "a hit during STUN still provokes")
+
+	grunt.give_up_time = 3.0
+	grunt._provoked = false
+	grunt._lost_sight_time = 0.0
 
 
 func _test_awareness_los_give_up() -> void:

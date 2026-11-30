@@ -367,6 +367,13 @@ namespace Launcher.Core.Tests
         {
             Operations.Add("delete-dir");
             DeletedDirectories.Add(path);
+            ExistingDirectories.Remove(path);
+            NonEmptyDirectories.Remove(path);
+            ExistingFiles.RemoveWhere(delegate(string file)
+            {
+                return file.StartsWith(path + "\\", StringComparison.OrdinalIgnoreCase)
+                    || file.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase);
+            });
         }
 
         public string Describe()

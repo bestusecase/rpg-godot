@@ -65,9 +65,9 @@ const SKILL_NON_NEGATIVE_FIELDS: Array[String] = [
 const SKILL_POSITIVE_FIELDS: Array[String] = [
 	"range",
 	"radius",
-	"arc_degrees",
 	"line_length",
 	"line_width",
+	"dash_hit_radius",
 	"dash_duration",
 	"dive_speed",
 	"storm_radius",
@@ -83,7 +83,7 @@ class Result:
 	## deterministic validation messages.
 	var errors: Array[String] = []
 	## Null unless the pack passed every check. Never partially populated.
-	var registry = null
+	var registry: ContentRegistry = null
 
 	func is_valid() -> bool:
 		return errors.is_empty() and registry != null
@@ -92,7 +92,7 @@ class Result:
 		return "\n".join(PackedStringArray(errors))
 
 
-var manifest = null
+var manifest: ContentManifest = null
 
 var content_schema_version := 0
 var content_version := ""
@@ -111,21 +111,28 @@ var _ids_by_type: Dictionary = {}
 ## speaking service's protocol version (server or client); packs whose
 ## compatibility range does not include it are rejected.
 static func load_and_validate(
-	manifest_path: String, local_protocol_version: int = CURRENT_PROTOCOL_VERSION
+	manifest_path: String,
+	local_protocol_version: int = CURRENT_PROTOCOL_VERSION,
+	cache_mode: ResourceLoader.CacheMode = ResourceLoader.CACHE_MODE_REUSE
 ) -> Result:
 	var result := Result.new()
-	var parsed_manifest = ManifestReader.read_and_validate(manifest_path, result.errors)
+	var parsed_manifest: ContentManifest = ManifestReader.read_and_validate(manifest_path, result.errors)
 	if parsed_manifest == null:
 		return result
 
 	var registry := ContentRegistry.new()
-	registry._load(parsed_manifest, result.errors, local_protocol_version)
+	registry._load(parsed_manifest, result.errors, local_protocol_version, cache_mode)
 	if result.errors.is_empty():
 		result.registry = registry
 	return result
 
 
-func _load(parsed_manifest, errors: Array[String], local_protocol_version: int) -> void:
+func _load(
+	parsed_manifest: ContentManifest,
+	errors: Array[String],
+	local_protocol_version: int,
+	cache_mode: ResourceLoader.CacheMode
+) -> void:
 	manifest = parsed_manifest
 	content_schema_version = manifest.schema_version
 	content_version = manifest.content_version
@@ -152,14 +159,14 @@ func _load(parsed_manifest, errors: Array[String], local_protocol_version: int) 
 		)
 		return
 
-	_load_resources(errors)
+	_load_resources(errors, cache_mode)
 	if not errors.is_empty():
 		return
 
 	_validate_resources(errors)
 
 
-func _load_resources(errors: Array[String]) -> void:
+func _load_resources(errors: Array[String], cache_mode: ResourceLoader.CacheMode) -> void:
 	for index in manifest.entries.size():
 		var entry: Dictionary = manifest.entries[index]
 		var id: String = entry["id"]
@@ -167,7 +174,7 @@ func _load_resources(errors: Array[String]) -> void:
 		var path: String = entry["path"]
 		var label := "%s '%s'" % [expected_type, id]
 
-		var resource: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REUSE)
+		var resource: Resource = ResourceLoader.load(path, "", cache_mode)
 		if resource == null:
 			errors.append("%s: could not load resource %s" % [label, path])
 			continue
@@ -325,6 +332,7 @@ func _validate_skill(entry: Dictionary, errors: Array[String]) -> void:
 		_validate_non_negative(float(skill.get(field)), field, label, errors)
 	for field in SKILL_POSITIVE_FIELDS:
 		_validate_positive(float(skill.get(field)), field, label, errors)
+	_validate_arc(skill.arc_degrees, "arc_degrees", label, errors)
 
 	if skill.projectile_count < 0:
 		errors.append(

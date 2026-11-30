@@ -29,7 +29,7 @@ never activate a partially loaded pack.
 {
   "content_schema_version": 1,
   "content_version": "1.0.0",
-  "source_commit": "aaf771559b2704461a6f64b6c99922edd9338611",
+  "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
     "max_protocol_version": 1,
@@ -78,7 +78,7 @@ never activate a partially loaded pack.
 | --- | --- |
 | `content_schema_version` | Positive integer understood by the reader. This build supports `1`. |
 | `content_version` | Non-empty opaque version string. Server and client activation compares it exactly. |
-| `source_commit` | Full or abbreviated Git commit (7-40 hex characters), or `local`/`dev` during development. |
+| `source_commit` | Full or abbreviated Git commit (7-40 hex characters), or `local`/`dev` for a checked-in pack. The deploy worker stamps the candidate commit when it builds an activatable pack. |
 | `compatibility` | Object with positive `min_*` / `max_*` protocol and content-schema versions. Minimums may not exceed maximums. |
 | `resources` | Non-empty array of stable resource entries. |
 
@@ -93,8 +93,10 @@ never activate a partially loaded pack.
 | `skill_set` | Required for `weapon`; stable ID of the `weapon_skill_set` the weapon actually assigns. |
 
 The checked-in manifest groups weapons, weapon skill sets, and skills, and sorts
-IDs inside each group. Keep that order stable to make reviews and diffs
-predictable.
+IDs inside each group. It uses `source_commit: "local"` because a committed file
+cannot name its own commit; the deploy worker replaces that field with the
+candidate commit before activation. Keep the order stable to make reviews and
+diffs predictable.
 
 ## Stable ID rules
 
@@ -105,6 +107,8 @@ predictable.
   a type.
 - The ID in the manifest must equal the resource's own `id` property. Weapons,
   skills, and weapon skill sets all carry that property.
+- Skill `arc_degrees` values must be within `(0, 360]`; dash and projectile
+  radii and distances must be strictly positive.
 - References always use IDs, never object paths, resource instance IDs, or
   display names.
 
@@ -158,7 +162,9 @@ The manifest declares two compatibility axes:
   manifest it cannot safely parse, and the manifest rejects a compatibility
   range that excludes its own schema.
 
-A compatible data deploy is staged, not applied in place:
+The deploy worker, synchronized hot reload, and rollback automation arrive in
+later issues (#100–#108). This section defines the activation contract the
+registry is designed to support:
 
 1. The deploy worker checks out the candidate commit and reads
    `content/manifest.json`.
@@ -195,11 +201,12 @@ receive raw object paths as authoritative references.
 ## Source commit
 
 `source_commit` records which Git revision produced the pack. The checked-in
-value is the commit the manifest was authored against. The deployment pipeline
-rewrites it with the candidate commit's `git rev-parse HEAD` before validation,
-or with `local`/`dev` for a developer checkout that is not being published. The
-validator accepts 7-40 hex characters or the exact strings `local` and `dev`;
-it rejects branches, tags, or arbitrary text.
+value is `local`, because a committed file cannot name its own commit. The
+planned deployment pipeline rewrites it with the candidate commit's
+`git rev-parse HEAD` before validation, or with `local`/`dev` for a developer
+checkout that is not being published. The validator accepts 7-40 hex characters
+or the exact strings `local` and `dev`; it rejects branches, tags, or arbitrary
+text.
 
 `source_commit` is provenance, not an activation key. Two commits can produce
 the same content version only if their resource data and schema are identical.

@@ -221,7 +221,12 @@ func _test_skills(registry) -> void:
 
 
 func _test_server_client_agreement(server_registry) -> void:
-	var client_result = ContentRegistryScript.load_and_validate(MANIFEST_PATH)
+	# CACHE_MODE_IGNORE forces a second, independent read from disk. This keeps
+	# the comparison meaningful instead of comparing the same cached instances.
+	var client_result = ContentRegistryScript.load_and_validate(
+		MANIFEST_PATH, ContentRegistryScript.CURRENT_PROTOCOL_VERSION,
+		ResourceLoader.CACHE_MODE_IGNORE
+	)
 	_check(client_result.is_valid(), "independent client registry validates the same pack")
 	if not client_result.is_valid():
 		return
@@ -331,7 +336,12 @@ func _test_invalid_manifests() -> void:
 	_assert_rejected(
 		"manifest with a negative cooldown and zero range",
 		path,
-		["cooldown must be >= 0", "range must be > 0"]
+		[
+			"cooldown must be >= 0",
+			"range must be > 0",
+			"dash_hit_radius must be > 0",
+			"arc_degrees must be in (0, 360]",
+		]
 	)
 
 	var invalid_set_path := _write_invalid_skill_set_resource()
@@ -387,6 +397,8 @@ func _write_invalid_skill_resource() -> String:
 	invalid.display_name = "Invalid Values"
 	invalid.cooldown = -1.0
 	invalid.range = 0.0
+	invalid.dash_hit_radius = 0.0
+	invalid.arc_degrees = 361.0
 	var error := ResourceSaver.save(invalid, TEMP_INVALID_SKILL_PATH)
 	if error != OK:
 		_check(false, "could not generate invalid skill fixture: %s" % error_string(error))

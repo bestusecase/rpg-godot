@@ -1,0 +1,209 @@
+// Package config loads and validates auth/portal service configuration.
+//
+// Online and offline modes deliberately resolve to different default database
+// paths. The two worlds must never share accounts, characters, or the dead
+// archive, even when both services run on the same machine.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Mode selects the deployment profile.
+type Mode string
+
+const (
+	// ModeOnline is the public VPS profile. It requires TLS and listens behind
+	// Caddy on loopback.
+	ModeOnline Mode = "online"
+	// ModeOffline is the local single-player profile. It listens on loopback and
+	// may use plaintext HTTP because traffic never leaves the machine.
+	ModeOffline Mode = "offline"
+)
+
+const (
+	defaultMode            = ModeOffline
+	defaultDataDir         = "data"
+	defaultOnlineAddr      = "127.0.0.1:8081"
+	defaultOfflineAddr     = "127.0.0.1:8091"
+	defaultShutdownTimeout = 10 * time.Second
+
+	envMode            = "AUTH_MODE"
+	envAddr            = "AUTH_ADDR"
+	envDataDir         = "AUTH_DATA_DIR"
+	envDBPath          = "AUTH_DB_PATH"
+	envTLSCertFile     = "AUTH_TLS_CERT_FILE"
+	envTLSKeyFile      = "AUTH_TLS_KEY_FILE"
+	envShutdownTimeout = "AUTH_SHUTDOWN_TIMEOUT"
+)
+
+// Config is the validated runtime configuration.
+type Config struct {
+	Mode            Mode
+	Address         string
+	DatabasePath    string
+	TLSCertFile     string
+	TLSKeyFile      string
+	ShutdownTimeout time.Duration
+}
+
+// Overrides lets command-line flags win over environment variables. Empty
+// values fall through to the environment and then to defaults.
+type Overrides struct {
+	Mode         string
+	Address      string
+	DatabasePath string
+	TLSCertFile  string
+	TLSKeyFile   string
+}
+
+// TLSEnabled reports whether the service should serve HTTPS.
+func (c Config) TLSEnabled() bool {
+	return c.TLSCertFile != "" && c.TLSKeyFile != ""
+}
+
+// Load resolves environment variables and flag overrides, validates them, and
+// returns a Config. It is safe to call before opening any database.
+func Load(overrides Overrides) (Config, error) {
+	mode := Mode(firstNonEmpty(overrides.Mode, os.Getenv(envMode), string(defaultMode)))
+
+	switch mode {
+	case ModeOnline, ModeOffline:
+	default:
+		return Config{}, fmt.Errorf("invalid %s %q: want %q or %q", envMode, mode, ModeOnline, ModeOffline)
+	}
+
+	address := firstNonEmpty(overrides.Address, os.Getenv(envAddr), defaultAddress(mode))
+	databasePath := firstNonEmpty(overrides.DatabasePath, os.Getenv(envDBPath), defaultDatabasePath(mode))
+	certFile := firstNonEmpty(overrides.TLSCertFile, os.Getenv(envTLSCertFile))
+	keyFile := firstNonEmpty(overrides.TLSKeyFile, os.Getenv(envTLSKeyFile))
+
+	shutdownTimeout, err := shutdownTimeout()
+	if err != nil {
+		return Config{}, err
+	}
+
+	cfg := Config{
+		Mode:            mode,
+		Address:         address,
+		DatabasePath:    filepath.Clean(databasePath),
+		TLSCertFile:     certFile,
+		TLSKeyFile:      keyFile,
+		ShutdownTimeout: shutdownTimeout,
+	}
+
+	if err := validate(cfg); err != nil {
+		return Config{}, err
+	}
+
+	return cfg, nil
+}
+
+// DefaultDatabasePath returns the database path for mode when AUTH_DB_PATH is
+// unset. It is exported so documentation and tests can share the rule.
+func DefaultDatabasePath(mode Mode, dataDir string) string {
+	if dataDir == "" {
+		dataDir = defaultDataDir
+	}
+	return filepath.Join(dataDir, string(mode), "auth.db")
+}
+
+func defaultAddress(mode Mode) string {
+	if mode == ModeOnline {
+		return defaultOnlineAddr
+	}
+	return defaultOfflineAddr
+}
+
+func defaultDatabasePath(mode Mode) string {
+	return DefaultDatabasePath(mode, os.Getenv(envDataDir))
+}
+
+func shutdownTimeout() (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(envShutdownTimeout))
+	if raw == "" {
+		return defaultShutdownTimeout, nil
+	}
+
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s %q: %w", envShutdownTimeout, raw, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("invalid %s %q: must be positive", envShutdownTimeout, raw)
+	}
+	return d, nil
+}
+
+func validate(cfg Config) error {
+	if cfg.Address == "" {
+		return errors.New("auth address must not be empty")
+	}
+
+	host, _, err := net.SplitHostPort(cfg.Address)
+	if err != nil {
+		return fmt.Errorf("invalid auth address %q: %w", cfg.Address, err)
+	}
+
+	if cfg.DatabasePath == "" || cfg.DatabasePath == "." {
+		return errors.New("database path must not be empty")
+	}
+
+	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
+		return errors.New("TLS certificate and key must be configured together")
+	}
+
+	if cfg.Mode == ModeOnline && !cfg.TLSEnabled() {
+		return fmt.Errorf("%s=%s requires %s and %s", envMode, ModeOnline, envTLSCertFile, envTLSKeyFile)
+	}
+
+	if cfg.TLSEnabled() {
+		if err := requireRegularFile(envTLSCertFile, cfg.TLSCertFile); err != nil {
+			return err
+		}
+		if err := requireRegularFile(envTLSKeyFile, cfg.TLSKeyFile); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	if !isLoopback(host) {
+		return fmt.Errorf("plaintext HTTP is only allowed on loopback; %q is not loopback (configure TLS)", cfg.Address)
+	}
+
+	return nil
+}
+
+func requireRegularFile(name, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("%s %q: %w", name, path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s %q is not a regular file", name, path)
+	}
+	return nil
+}
+
+func isLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}

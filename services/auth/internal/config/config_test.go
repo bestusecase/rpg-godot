@@ -1,0 +1,196 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bestusecase/rpg-godot/services/auth/internal/config"
+)
+
+var authEnvKeys = []string{
+	"AUTH_MODE",
+	"AUTH_ADDR",
+	"AUTH_DATA_DIR",
+	"AUTH_DB_PATH",
+	"AUTH_TLS_CERT_FILE",
+	"AUTH_TLS_KEY_FILE",
+	"AUTH_SHUTDOWN_TIMEOUT",
+}
+
+func clearAuthEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range authEnvKeys {
+		t.Setenv(key, "")
+	}
+}
+
+func writeTLSFiles(t *testing.T) (certFile, keyFile string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	certFile = filepath.Join(dir, "cert.pem")
+	keyFile = filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certFile, []byte("test-certificate"), 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyFile, []byte("test-key"), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	return certFile, keyFile
+}
+
+func TestOnlineAndOfflineSelectIsolatedDatabasePaths(t *testing.T) {
+	clearAuthEnv(t)
+	dataDir := t.TempDir()
+	t.Setenv("AUTH_DATA_DIR", dataDir)
+
+	offline, err := config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("offline Load() error = %v", err)
+	}
+	if offline.Mode != config.ModeOffline {
+		t.Fatalf("default mode = %q, want %q", offline.Mode, config.ModeOffline)
+	}
+	wantOfflinePath := filepath.Join(dataDir, "offline", "auth.db")
+	if offline.DatabasePath != wantOfflinePath {
+		t.Fatalf("offline database path = %q, want %q", offline.DatabasePath, wantOfflinePath)
+	}
+	if offline.TLSEnabled() {
+		t.Fatal("offline config unexpectedly enables TLS by default")
+	}
+
+	certFile, keyFile := writeTLSFiles(t)
+	t.Setenv("AUTH_MODE", "online")
+	t.Setenv("AUTH_TLS_CERT_FILE", certFile)
+	t.Setenv("AUTH_TLS_KEY_FILE", keyFile)
+
+	online, err := config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("online Load() error = %v", err)
+	}
+	if online.Mode != config.ModeOnline {
+		t.Fatalf("online mode = %q, want %q", online.Mode, config.ModeOnline)
+	}
+	wantOnlinePath := filepath.Join(dataDir, "online", "auth.db")
+	if online.DatabasePath != wantOnlinePath {
+		t.Fatalf("online database path = %q, want %q", online.DatabasePath, wantOnlinePath)
+	}
+	if !online.TLSEnabled() {
+		t.Fatal("online config does not enable TLS")
+	}
+	if online.DatabasePath == offline.DatabasePath {
+		t.Fatal("online and offline default database paths must be isolated")
+	}
+	if online.Address == offline.Address {
+		t.Fatal("online and offline default addresses should not collide")
+	}
+}
+
+func TestOnlineRequiresTLS(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "online")
+
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("online mode without TLS was accepted")
+	}
+
+	certFile, keyFile := writeTLSFiles(t)
+	t.Setenv("AUTH_TLS_CERT_FILE", certFile)
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("online mode with only a certificate was accepted")
+	}
+
+	t.Setenv("AUTH_TLS_KEY_FILE", keyFile)
+	if _, err := config.Load(config.Overrides{}); err != nil {
+		t.Fatalf("online mode with TLS files error = %v", err)
+	}
+}
+
+func TestOnlineRejectsMissingTLSFile(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "online")
+	t.Setenv("AUTH_TLS_CERT_FILE", filepath.Join(t.TempDir(), "missing-cert.pem"))
+	t.Setenv("AUTH_TLS_KEY_FILE", filepath.Join(t.TempDir(), "missing-key.pem"))
+
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("online mode with missing TLS files was accepted")
+	}
+}
+
+func TestOfflinePlaintextMustBeLoopback(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "offline")
+
+	t.Setenv("AUTH_ADDR", "0.0.0.0:8091")
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("plaintext public listen address was accepted")
+	}
+
+	t.Setenv("AUTH_ADDR", "[::1]:8091")
+	if _, err := config.Load(config.Overrides{}); err != nil {
+		t.Fatalf("IPv6 loopback address error = %v", err)
+	}
+
+	certFile, keyFile := writeTLSFiles(t)
+	t.Setenv("AUTH_ADDR", "0.0.0.0:8091")
+	t.Setenv("AUTH_TLS_CERT_FILE", certFile)
+	t.Setenv("AUTH_TLS_KEY_FILE", keyFile)
+	if _, err := config.Load(config.Overrides{}); err != nil {
+		t.Fatalf("public address with TLS error = %v", err)
+	}
+}
+
+func TestOverridesWinOverEnvironment(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "offline")
+	t.Setenv("AUTH_ADDR", "127.0.0.1:1111")
+	t.Setenv("AUTH_DB_PATH", "environment.db")
+
+	cfg, err := config.Load(config.Overrides{
+		Mode:         "offline",
+		Address:      "127.0.0.1:2222",
+		DatabasePath: "override.db",
+	})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Address != "127.0.0.1:2222" {
+		t.Fatalf("address = %q", cfg.Address)
+	}
+	if cfg.DatabasePath != "override.db" {
+		t.Fatalf("database path = %q", cfg.DatabasePath)
+	}
+}
+
+func TestInvalidModeIsRejected(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "staging")
+
+	_, err := config.Load(config.Overrides{})
+	if err == nil {
+		t.Fatal("invalid mode was accepted")
+	}
+	if !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("error = %v, want an invalid-mode message", err)
+	}
+}
+
+func TestInvalidShutdownTimeoutIsRejected(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_SHUTDOWN_TIMEOUT", "not-a-duration")
+
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("invalid shutdown timeout was accepted")
+	}
+}
+
+func TestDefaultDatabasePathHelper(t *testing.T) {
+	if got, want := config.DefaultDatabasePath(config.ModeOnline, "/srv/auth"), filepath.Join("/srv/auth", "online", "auth.db"); got != want {
+		t.Fatalf("online path = %q, want %q", got, want)
+	}
+	if got, want := config.DefaultDatabasePath(config.ModeOffline, "/srv/auth"), filepath.Join("/srv/auth", "offline", "auth.db"); got != want {
+		t.Fatalf("offline path = %q, want %q", got, want)
+	}
+}

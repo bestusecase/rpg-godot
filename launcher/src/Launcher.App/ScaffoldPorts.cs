@@ -1,16 +1,8 @@
 namespace Launcher.App
 {
-    // Placeholder adapters so the executable can start in headless mode before
-    // real Git/HTTP/filesystem/process adapters exist. Later tickets replace
-    // these with implementations behind the same narrow interfaces.
-    internal sealed class ScaffoldGitPort : Launcher.Core.Ports.IGitPort
-    {
-        public string Describe()
-        {
-            return "Git discovery is not wired in this scaffold build.";
-        }
-    }
-
+    // Placeholder adapters for the operations later tickets own. Git discovery
+    // is real (see GitPort); HTTP, filesystem, and process work is still wired
+    // through these placeholders behind the same narrow interfaces.
     internal sealed class ScaffoldHttpPort : Launcher.Core.Ports.IHttpPort
     {
         public string Describe()

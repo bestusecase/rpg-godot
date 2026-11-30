@@ -76,15 +76,43 @@ namespace Launcher.Core
             return BuildSnapshot();
         }
 
+        // Asks the Git port where a usable Git came from and re-derives the
+        // prerequisite state from that answer. The caller (window or headless
+        // diagnose mode) decides when to probe; construction stays offline.
+        public LauncherSnapshot DiscoverGit()
+        {
+            GitDiscoveryResult discovery = _ports.Git.Discover();
+            if (discovery == null)
+            {
+                discovery = GitDiscoveryResult.NotFound(false);
+            }
+
+            _facts.GitDiscovery = discovery;
+            _facts.PrerequisitesAvailable = discovery.Found;
+            _facts.MissingPrerequisiteReason = discovery.Found
+                ? string.Empty
+                : discovery.Summary;
+            ReassessIfStable();
+            return BuildSnapshot();
+        }
+
         // -- Transitions ----------------------------------------------------
 
         public LauncherSnapshot BeginClone()
         {
+            if (!CanStartSetup())
+            {
+                return BuildSnapshot();
+            }
             return Enter(LauncherState.Cloning);
         }
 
         public LauncherSnapshot BeginEngineInstall()
         {
+            if (!CanStartSetup())
+            {
+                return BuildSnapshot();
+            }
             return Enter(LauncherState.InstallingEngine);
         }
 
@@ -176,7 +204,13 @@ namespace Launcher.Core
                 " (process: " + (Environment.Is64BitProcess ? "x64" : "x86") + ")" + Environment.NewLine +
                 ".NET: " + Environment.Version));
 
-            sections.Add(new DiagnosticsSection("Git", _ports.Git.Describe()));
+            GitDiscoveryResult git = _facts.GitDiscovery;
+            sections.Add(new DiagnosticsSection("Git",
+                "Discovery: " + git.Summary + Environment.NewLine +
+                "Source: " + git.SourceName + Environment.NewLine +
+                "Path: " + Display(git.ExecutablePath) + Environment.NewLine +
+                "Version: " + Display(git.Version) + Environment.NewLine +
+                _ports.Git.Describe()));
 
             sections.Add(new DiagnosticsSection("Repository",
                 "Path: " + Display(_facts.RepositoryPath) + Environment.NewLine +
@@ -229,6 +263,13 @@ namespace Launcher.Core
             return BuildSnapshot();
         }
 
+        // No setup step may start until Git discovery has found a usable Git.
+        // An in-progress operation is left alone so completion can reassess it.
+        private bool CanStartSetup()
+        {
+            return _facts.PrerequisitesAvailable || StatePolicy.IsTransient(_state);
+        }
+
         private static LauncherState AssessState(LauncherFacts facts)
         {
             if (!facts.PrerequisitesAvailable)
@@ -267,10 +308,12 @@ namespace Launcher.Core
                 _facts.IsWorkingTreeClean,
                 _facts.InstalledEngineVersion,
                 _facts.RequiredEngineVersion,
-                _facts.IsGameOrEditorRunning);
+                _facts.IsGameOrEditorRunning,
+                _facts.GitDiscovery);
 
             return new LauncherSnapshot(
-                _state, policy.Reason, enabled, disabled, status, _failure, _launcherVersion);
+                _state, policy.Reason, enabled, disabled, status, _failure, _launcherVersion,
+                policy.PrerequisiteDownloadLabel, policy.PrerequisiteDownloadUrl);
         }
 
         // Update is intentionally conservative: clean main, no in-progress Git

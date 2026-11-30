@@ -45,12 +45,25 @@ states from those facts; `BeginClone`, `BeginEngineInstall`, `BeginUpdateCheck`,
 idempotent, and facts survive failures and in-progress operations.
 
 The four ports — `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort` —
-currently expose only `Describe()` for diagnostics. Later tickets add discovery,
-clone/fast-forward, verified download/extract, and process launch/tracking to
-those same interfaces without changing the facade's shape. `ScaffoldPorts` in
-the app are placeholders until then.
+all expose `Describe()` for diagnostics; `IGitPort` also exposes `Discover()`.
+Later tickets add clone/fast-forward, verified download/extract, and process
+launch/tracking to those same interfaces without changing the facade's shape.
+Only the still-unimplemented ports have `ScaffoldPorts` placeholders.
 
 `BuildDiagnostics()` returns a plain-text `DiagnosticsReport` with the sections
 `Launcher`, `Environment`, `Git`, `Repository`, `Manifest`, `Engine`, `Network`,
 `Storage`, `Processes`, `Log`. Its contents are expanded by later tickets; the
 section list is the stable packaging contract.
+
+## Git prerequisites
+
+`DiscoverGit()` asks `IGitPort.Discover()` for a `GitDiscoveryResult` and
+re-derives the prerequisite state from it. The window calls it on load; headless
+`--diagnose` calls it too, while `--self-test` keeps the offline initial state.
+The real adapter searches PATH, standard Git for Windows locations, then the
+versioned GitHub Desktop application directory, and reports the source, path,
+and version through `LauncherStatus.GitSummary`. It never bundles or installs
+Git. If no usable Git is found, the snapshot stays in `PrerequisitesMissing`,
+setup is disabled (and setup steps refuse to start), and
+`PrerequisiteDownloadLabel` / `PrerequisiteDownloadUrl` carry the GitHub Desktop
+link so the window can offer it before any download begins.

@@ -10,7 +10,8 @@ namespace Launcher.Core
             bool isWorkingTreeClean,
             string installedEngineVersion,
             string requiredEngineVersion,
-            bool isGameOrEditorRunning)
+            bool isGameOrEditorRunning,
+            GitDiscoveryResult gitDiscovery)
         {
             RepositoryPath = repositoryPath ?? string.Empty;
             Branch = branch ?? string.Empty;
@@ -18,6 +19,7 @@ namespace Launcher.Core
             InstalledEngineVersion = installedEngineVersion ?? string.Empty;
             RequiredEngineVersion = requiredEngineVersion ?? string.Empty;
             IsGameOrEditorRunning = isGameOrEditorRunning;
+            GitDiscovery = gitDiscovery ?? GitDiscoveryResult.NotFound(false);
         }
 
         public string RepositoryPath { get; private set; }
@@ -26,5 +28,12 @@ namespace Launcher.Core
         public string InstalledEngineVersion { get; private set; }
         public string RequiredEngineVersion { get; private set; }
         public bool IsGameOrEditorRunning { get; private set; }
+        public GitDiscoveryResult GitDiscovery { get; private set; }
+
+        public GitDiscoverySource GitSource { get { return GitDiscovery.Source; } }
+        public string GitExecutablePath { get { return GitDiscovery.ExecutablePath; } }
+        public string GitVersion { get { return GitDiscovery.Version; } }
+        public bool GitHubDesktopInstalled { get { return GitDiscovery.GitHubDesktopInstalled; } }
+        public string GitSummary { get { return GitDiscovery.Summary; } }
     }
 }

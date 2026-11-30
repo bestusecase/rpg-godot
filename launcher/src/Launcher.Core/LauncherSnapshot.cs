@@ -15,7 +15,9 @@ namespace Launcher.Core
             IReadOnlyDictionary<LauncherAction, string> disabledReasons,
             LauncherStatus status,
             LauncherFailure failure,
-            string launcherVersion)
+            string launcherVersion,
+            string prerequisiteDownloadLabel,
+            string prerequisiteDownloadUrl)
         {
             State = state;
             Reason = reason ?? string.Empty;
@@ -24,6 +26,8 @@ namespace Launcher.Core
             Status = status;
             Failure = failure;
             LauncherVersion = launcherVersion ?? string.Empty;
+            PrerequisiteDownloadLabel = prerequisiteDownloadLabel ?? string.Empty;
+            PrerequisiteDownloadUrl = prerequisiteDownloadUrl ?? string.Empty;
         }
 
         public LauncherState State { get; private set; }
@@ -32,6 +36,11 @@ namespace Launcher.Core
         public LauncherStatus Status { get; private set; }
         public LauncherFailure Failure { get; private set; }
         public string LauncherVersion { get; private set; }
+
+        // Only populated while a prerequisite is missing. The window renders
+        // this as a link; the core never performs the navigation itself.
+        public string PrerequisiteDownloadLabel { get; private set; }
+        public string PrerequisiteDownloadUrl { get; private set; }
 
         public bool IsEnabled(LauncherAction action)
         {

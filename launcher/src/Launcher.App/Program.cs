@@ -12,7 +12,7 @@ namespace Launcher.App
         {
             if (HasFlag(args, "--self-test") || HasFlag(args, "--diagnose"))
             {
-                return RunHeadless();
+                return RunHeadless(HasFlag(args, "--diagnose"));
             }
 
             RunGui();
@@ -38,20 +38,31 @@ namespace Launcher.App
         // Kept in its own no-inline method so the headless path never needs to
         // load WinForms. CI runs this as the packaging smoke test.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static int RunHeadless()
+        private static int RunHeadless(bool discoverGit)
         {
             LauncherCore core = new LauncherCore(CreatePorts());
+            if (discoverGit)
+            {
+                // Diagnostics reports the real Git discovery. The packaging
+                // self-test intentionally keeps the offline initial state.
+                core.DiscoverGit();
+            }
             LauncherSnapshot snapshot = core.Snapshot;
 
             Console.WriteLine("RPG Godot Launcher " + core.LauncherVersion);
-            Console.WriteLine("Initial state: " + snapshot.State);
+            Console.WriteLine("State: " + snapshot.State);
 
             bool ok = true;
-            ok &= Check("core reports a state", snapshot.State == LauncherState.PrerequisitesMissing);
+            if (!discoverGit)
+            {
+                // Self-test starts offline; diagnose probes the real machine
+                // and therefore cannot assert the missing-Git state.
+                ok &= Check("core reports a state", snapshot.State == LauncherState.PrerequisitesMissing);
+                ok &= Check("prerequisites gate offers only diagnostics",
+                    snapshot.EnabledActions.Count == 1
+                    && snapshot.IsEnabled(LauncherAction.Diagnostics));
+            }
             ok &= Check("state has a user-facing reason", !string.IsNullOrWhiteSpace(snapshot.Reason));
-            ok &= Check("prerequisites gate offers only diagnostics",
-                snapshot.EnabledActions.Count == 1
-                && snapshot.IsEnabled(LauncherAction.Diagnostics));
             ok &= Check("launcher version is embedded", !string.IsNullOrWhiteSpace(core.LauncherVersion));
 
             DiagnosticsReport report = core.BuildDiagnostics();
@@ -85,7 +96,7 @@ namespace Launcher.App
         private static LauncherPorts CreatePorts()
         {
             return new LauncherPorts(
-                new ScaffoldGitPort(),
+                new GitPort(),
                 new ScaffoldHttpPort(),
                 new ScaffoldFileSystemPort(),
                 new ScaffoldProcessPort());

@@ -5,12 +5,25 @@ namespace Launcher.Core.Internal
     internal sealed class StatePolicyEntry
     {
         public StatePolicyEntry(string reason, params LauncherAction[] enabledActions)
+            : this(reason, string.Empty, string.Empty, enabledActions)
+        {
+        }
+
+        public StatePolicyEntry(
+            string reason,
+            string prerequisiteDownloadLabel,
+            string prerequisiteDownloadUrl,
+            params LauncherAction[] enabledActions)
         {
             Reason = reason;
+            PrerequisiteDownloadLabel = prerequisiteDownloadLabel ?? string.Empty;
+            PrerequisiteDownloadUrl = prerequisiteDownloadUrl ?? string.Empty;
             EnabledActions = enabledActions;
         }
 
         public string Reason { get; private set; }
+        public string PrerequisiteDownloadLabel { get; private set; }
+        public string PrerequisiteDownloadUrl { get; private set; }
         public IReadOnlyList<LauncherAction> EnabledActions { get; private set; }
     }
 
@@ -25,7 +38,10 @@ namespace Launcher.Core.Internal
             {
                 case LauncherState.PrerequisitesMissing:
                     return new StatePolicyEntry(
-                        "Git is not available. Install Git for Windows or GitHub Desktop, then restart the launcher.",
+                        "Git is required to clone the project repository. Nothing has been downloaded yet. " +
+                        "Install Git for Windows, or use the GitHub Desktop link below; setup stays blocked until Git is found.",
+                        LauncherPrerequisites.GitHubDesktopDownloadLabel,
+                        LauncherPrerequisites.GitHubDesktopDownloadUrl,
                         LauncherAction.Diagnostics);
                 case LauncherState.SetupNeeded:
                     return new StatePolicyEntry(

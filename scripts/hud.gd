@@ -380,7 +380,7 @@ func set_skill_state(ratios: Array[float], remaining: Array[float]) -> void:
 		slot.set_state(ratio, left)
 
 
-func set_storm_aiming(active: bool) -> void:
+func set_storm_prompt_visible(active: bool) -> void:
 	if aim_prompt != null:
 		aim_prompt.visible = active
 

@@ -35,7 +35,7 @@ scene:
 | `1`–`5` | Equipped weapon's skills (see below) |
 | `X` | Swap between the greatsword and bow |
 | `R` | Reload the arena on the death / clear screen |
-| `Esc` | Cancel Arrow Storm aiming; otherwise release / recapture the mouse cursor |
+| `Esc` | Cancel Arrow Storm aiming and toggle the mouse cursor capture |
 
 ## Player
 

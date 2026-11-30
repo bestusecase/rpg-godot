@@ -46,6 +46,8 @@ enum VisualStyle {
 @export var finisher_stun: float = 0.0
 @export var finisher_knockback: float = 10.0
 @export var light_knockback: float = 2.5
+
+@export_group("Projectile")
 @export var projectile_speed: float = 45.0
 
 @export_group("Air Slash")

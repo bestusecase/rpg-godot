@@ -30,7 +30,7 @@ clear all thirteen enemies to win:
 - `1`–`5` equipped weapon skills
 - `X` swap between the greatsword and bow
 - `R` reload after death or clear
-- `Esc` cancel Arrow Storm aiming when it is active; otherwise release the mouse
+- `Esc` cancel Arrow Storm aiming and toggle mouse capture
 
 The original arena is still available directly:
 

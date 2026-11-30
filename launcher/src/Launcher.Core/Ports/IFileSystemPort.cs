@@ -1,8 +1,11 @@
+using System.Collections.Generic;
+
 namespace Launcher.Core.Ports
 {
-    // Narrow seam for filesystem work: the repository folder, per-user
-    // settings, and the rolling log. Checksum, extraction, and cache work for
-    // the engine arrive on this same interface in a later ticket.
+    // Narrow seam for filesystem work: the repository folder, per-user settings,
+    // the rolling log, and the per-version engine cache. Checksum, extraction,
+    // and atomic install stay behind this interface so the core makes safety
+    // decisions without touching the disk itself.
     public interface IFileSystemPort
     {
         string GetDefaultRepositoryFolder();
@@ -13,5 +16,21 @@ namespace Launcher.Core.Ports
         string LogPath { get; }
         void AppendLog(string message);
         string Describe();
+
+        // Engine manifest and cache. The manifest is read from the repository
+        // checkout; every cache path is under per-user application data.
+        string ReadEngineManifest(string repositoryPath);
+        string EngineInstallPath(string version);
+        string EngineExecutablePath(string version, string executableName);
+        string CreateTemporaryFile(string prefix);
+        string CreateStagingDirectory(string prefix);
+        bool FileExists(string path);
+        long FileLength(string path);
+        string ComputeSha256(string path);
+        IReadOnlyList<string> ExtractArchive(
+            string archivePath, string destination, IReadOnlyList<string> expectedEntries);
+        void CommitInstall(string stagingPath, string versionPath);
+        void DeleteFile(string path);
+        void DeleteDirectory(string path);
     }
 }

@@ -61,9 +61,28 @@ The four ports â€” `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort` â€
 all expose `Describe()` for diagnostics. `IGitPort` also exposes discovery,
 read-only repository inspection, and clone; `IFileSystemPort` also exposes the
 safe default folder, the saved choice, and the rolling log. Later tickets add
-fast-forward, verified download/extract, and process launch/tracking to those
-same interfaces without changing the facade's shape. Only the still-unimplemented
-operations have `ScaffoldPorts` placeholders.
+fast-forward and game/editor process launch/tracking to those same interfaces
+without changing the facade's shape.
+
+## Engine manifest and install (issue #56)
+
+`launcher/engine-manifest.json` is the committed source of truth for the pinned
+engine. It declares the schema version, engine version, Windows x64 HTTPS
+download URL, SHA-256, byte size, and the two executable names. The hash and
+size were taken from the official Godot 4.7.2 win64 artifact published by
+`godotengine/godot` and independently re-verified with `sha256sum`.
+
+`ReadEngineManifest()` validates the schema (a newer schema fails with an
+explicit "download a newer launcher" message), HTTPS URL and allowed host
+(`github.com`), version shape, checksum shape, byte size, and safe `.exe` file
+names. `InstallEngine(progress, token)` downloads to a temporary file, checks
+size and SHA-256 **before extracting anything**, extracts only the two declared
+entries into a staging folder, verifies the executable's `--version` output,
+and atomically publishes it into `%LOCALAPPDATA%\RPG.Godot.Launcher\engines\<version>`.
+Existing versions are reused rather than overwritten; temporary files, staging
+folders, and failed installs are discarded so retry needs no manual cleanup.
+Cancel returns to `SetupNeeded` without a failure, and success reaches `Ready`.
+Play/Editor/Update remain unwired; this ticket only completes setup.
 
 `BuildDiagnostics()` returns a plain-text `DiagnosticsReport` with the sections
 `Launcher`, `Environment`, `Git`, `Repository`, `Manifest`, `Engine`, `Network`,

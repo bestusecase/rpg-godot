@@ -18,5 +18,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Launcher.Core\Launcher.Core.csproj" />
+    <!-- The real committed manifest is exercised through the core as a scenario. -->
+    <None Include="..\..\engine-manifest.json" Link="engine-manifest.json"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

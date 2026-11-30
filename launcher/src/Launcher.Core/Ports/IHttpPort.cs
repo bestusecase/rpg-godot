@@ -1,9 +1,17 @@
+using System;
+using System.Threading;
+
 namespace Launcher.Core.Ports
 {
-    // Narrow seam for HTTPS downloads. Later tickets add verified, cancellable
-    // engine downloads here; the scaffold only needs a diagnostic description.
+    // Narrow seam for HTTPS downloads. The core supplies a temporary path and a
+    // cancellation token; the adapter streams bytes into it and reports progress.
     public interface IHttpPort
     {
         string Describe();
+        DownloadOutcome Download(
+            string url,
+            string temporaryPath,
+            IProgress<string> progress,
+            CancellationToken cancellationToken);
     }
 }

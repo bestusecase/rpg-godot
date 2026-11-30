@@ -1,10 +1,11 @@
 namespace Launcher.Core.Ports
 {
-    // Narrow seam for everything Git-related. The launcher scaffold only asks
-    // for a diagnostic description; later tickets add discovery, clone, and
-    // fast-forward operations here and fake them in tests.
+    // Narrow seam for everything Git-related. Discovery is a port operation so
+    // the facade can assess prerequisites without touching PATH or the
+    // filesystem. Clone and fast-forward come later on this same interface.
     public interface IGitPort
     {
+        GitDiscoveryResult Discover();
         string Describe();
     }
 }

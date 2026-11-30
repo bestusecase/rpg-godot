@@ -7,6 +7,7 @@ namespace Launcher.Core
     {
         public bool PrerequisitesAvailable { get; set; }
         public string MissingPrerequisiteReason { get; set; } = string.Empty;
+        public GitDiscoveryResult GitDiscovery { get; set; } = GitDiscoveryResult.NotFound(false);
 
         public bool RepositoryReady { get; set; }
         public string RepositoryPath { get; set; } = string.Empty;
@@ -29,6 +30,7 @@ namespace Launcher.Core
             LauncherFacts copy = new LauncherFacts();
             copy.PrerequisitesAvailable = PrerequisitesAvailable;
             copy.MissingPrerequisiteReason = MissingPrerequisiteReason ?? string.Empty;
+            copy.GitDiscovery = GitDiscovery ?? GitDiscoveryResult.NotFound(false);
             copy.RepositoryReady = RepositoryReady;
             copy.RepositoryPath = RepositoryPath ?? string.Empty;
             copy.ManifestValid = ManifestValid;

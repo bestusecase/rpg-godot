@@ -3,8 +3,8 @@ using Launcher.Core.Ports;
 namespace Launcher.Core.Tests
 {
     // Fakes for the four narrow ports. Later tickets add operations to these
-    // interfaces; the fakes grow with them. Today the core only asks them to
-    // describe themselves for the diagnostics report.
+    // interfaces; the fakes grow with them. The Git fake now also answers
+    // discovery so core scenarios can simulate a machine with or without Git.
     internal sealed class TestPorts
     {
         public readonly FakeGitPort Git = new FakeGitPort();
@@ -22,6 +22,14 @@ namespace Launcher.Core.Tests
     {
         public int DescribeCalls { get; private set; }
         public string Description { get; set; } = "DIAG-GIT: fake git probe";
+        public GitDiscoveryResult Discovery { get; set; } = GitDiscoveryResult.NotFound(false);
+        public int DiscoverCalls { get; private set; }
+
+        public GitDiscoveryResult Discover()
+        {
+            DiscoverCalls++;
+            return Discovery;
+        }
 
         public string Describe()
         {

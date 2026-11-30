@@ -74,7 +74,8 @@ namespace Launcher.Core.Tests
             Assert.True(request.DisableLineEndingConversion);
 
             Assert.Contains("Receiving objects", string.Join("|", progress.Messages));
-            Assert.Contains("Receiving objects", cloned.ProgressMessage);
+            Assert.Contains("Receiving objects", midClone.ProgressMessage);
+            Assert.Equal("Clone complete.", cloned.ProgressMessage);
             Assert.Equal(RepositorySource.Cloned, cloned.RepositorySource);
             Assert.Equal(ChosenFolder, cloned.Status.RepositoryPath);
             Assert.Null(cloned.Failure);

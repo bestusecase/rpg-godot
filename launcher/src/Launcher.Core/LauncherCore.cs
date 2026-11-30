@@ -227,7 +227,7 @@ namespace Launcher.Core
                 if (inspection != null && !inspection.HasCanonicalOrigin)
                 {
                     return FailSetupStep("repository-check",
-                        "The existing Git repository points at '" + Display(inspection.Origin) +
+                        "The existing Git repository has origin '" + Display(inspection.Origin) +
                         "', not the canonical project. Nothing was changed. " +
                         "Choose an empty folder or the canonical clone.");
                 }

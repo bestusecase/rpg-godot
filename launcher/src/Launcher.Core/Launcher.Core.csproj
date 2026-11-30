@@ -14,7 +14,7 @@
   <Target Name="GenerateLauncherVersionSource" BeforeTargets="CoreCompile">
     <MakeDir Directories="$(IntermediateOutputPath)" />
     <WriteLinesToFile File="$(IntermediateOutputPath)LauncherVersion.g.cs"
-                      Lines="namespace Launcher.Core { public static class LauncherVersion { public const string Value = &quot;$(LauncherVersion)&quot;; } }"
+                      Lines="namespace Launcher.Core { public static class LauncherVersion { public const string Value = &quot;$(LauncherVersion)&quot;%3B } }"
                       Overwrite="true" />
     <ItemGroup>
       <Compile Include="$(IntermediateOutputPath)LauncherVersion.g.cs" />

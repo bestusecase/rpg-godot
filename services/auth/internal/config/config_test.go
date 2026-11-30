@@ -61,10 +61,7 @@ func TestOnlineAndOfflineSelectIsolatedDatabasePaths(t *testing.T) {
 		t.Fatal("offline config unexpectedly enables TLS by default")
 	}
 
-	certFile, keyFile := writeTLSFiles(t)
 	t.Setenv("AUTH_MODE", "online")
-	t.Setenv("AUTH_TLS_CERT_FILE", certFile)
-	t.Setenv("AUTH_TLS_KEY_FILE", keyFile)
 
 	online, err := config.Load(config.Overrides{})
 	if err != nil {
@@ -77,9 +74,6 @@ func TestOnlineAndOfflineSelectIsolatedDatabasePaths(t *testing.T) {
 	if online.DatabasePath != wantOnlinePath {
 		t.Fatalf("online database path = %q, want %q", online.DatabasePath, wantOnlinePath)
 	}
-	if !online.TLSEnabled() {
-		t.Fatal("online config does not enable TLS")
-	}
 	if online.DatabasePath == offline.DatabasePath {
 		t.Fatal("online and offline default database paths must be isolated")
 	}
@@ -88,13 +82,27 @@ func TestOnlineAndOfflineSelectIsolatedDatabasePaths(t *testing.T) {
 	}
 }
 
-func TestOnlineRequiresTLS(t *testing.T) {
+func TestOnlineAllowsLoopbackBehindCaddy(t *testing.T) {
 	clearAuthEnv(t)
 	t.Setenv("AUTH_MODE", "online")
 
-	if _, err := config.Load(config.Overrides{}); err == nil {
-		t.Fatal("online mode without TLS was accepted")
+	cfg, err := config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("online loopback config error = %v", err)
 	}
+	if cfg.TLSEnabled() {
+		t.Fatal("online mode should leave TLS termination to Caddy by default")
+	}
+
+	t.Setenv("AUTH_ADDR", "0.0.0.0:8081")
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("online public plaintext address was accepted")
+	}
+}
+
+func TestTLSFilesMustBeConfiguredTogether(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "online")
 
 	certFile, keyFile := writeTLSFiles(t)
 	t.Setenv("AUTH_TLS_CERT_FILE", certFile)

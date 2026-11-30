@@ -20,9 +20,10 @@ type Server struct {
 	logger          *slog.Logger
 }
 
-// New builds a server. A non-empty certFile/keyFile pair enables TLS; callers
-// are responsible for validating that pairing (see config.Load). Online mode
-// always passes a pair.
+// New builds a server. A non-empty certFile/keyFile pair enables direct TLS;
+// callers are responsible for validating that pairing (see config.Load).
+// Online mode normally runs plaintext on loopback behind Caddy, which
+// terminates public TLS.
 func New(
 	addr string,
 	certFile string,

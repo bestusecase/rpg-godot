@@ -46,10 +46,12 @@ Flags override environment variables, which override defaults.
 Both modes use the same binary, schema, migrations, and health contract, but
 they are deliberately separate worlds:
 
-- **Online** requires `AUTH_TLS_CERT_FILE` and `AUTH_TLS_KEY_FILE`; startup
-  fails without them. It defaults to a separate database under
-  `data/online/`. On the VPS, bind the backend to loopback and let Caddy
-  terminate public TLS, or pass the certificate pair directly.
+- **Online** defaults to loopback and a separate database under `data/online/`.
+  On the VPS, bind the backend to loopback and let Caddy terminate public TLS;
+  the loopback hop is plaintext and never exposed. Passing
+  `AUTH_TLS_CERT_FILE` and `AUTH_TLS_KEY_FILE` makes the service terminate TLS
+  itself when Caddy is not in front. A non-loopback plaintext listener is
+  always rejected.
 - **Offline** defaults to `data/offline/` and may serve plaintext HTTP only on
   a loopback address. The launcher runs it locally for single-player, so no
   public traffic exists. Offline may still be given a TLS pair.

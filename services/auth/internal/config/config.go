@@ -19,8 +19,9 @@ import (
 type Mode string
 
 const (
-	// ModeOnline is the public VPS profile. It requires TLS and listens behind
-	// Caddy on loopback.
+	// ModeOnline is the public VPS profile. It listens on loopback behind Caddy,
+	// which terminates public TLS. Direct TLS is supported when a certificate
+	// pair is configured; non-loopback plaintext is always rejected.
 	ModeOnline Mode = "online"
 	// ModeOffline is the local single-player profile. It listens on loopback and
 	// may use plaintext HTTP because traffic never leaves the machine.
@@ -157,10 +158,6 @@ func validate(cfg Config) error {
 
 	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
 		return errors.New("TLS certificate and key must be configured together")
-	}
-
-	if cfg.Mode == ModeOnline && !cfg.TLSEnabled() {
-		return fmt.Errorf("%s=%s requires %s and %s", envMode, ModeOnline, envTLSCertFile, envTLSKeyFile)
 	}
 
 	if cfg.TLSEnabled() {

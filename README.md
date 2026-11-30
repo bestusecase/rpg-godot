@@ -76,7 +76,8 @@ non-default engine installs; `EXPORT_TARGETS=linux` or `windows` narrows the
 output when cross-exporting.
 
 CI (`.github/workflows/godot.yml`) pins and verifies Godot 4.7.2 and its export
-templates by SHA-256, runs both smoke scenarios, exports all three presets,
+templates by SHA-256, runs the gameplay and content smoke scenarios, exports
+all three presets,
 starts the Linux client, Linux dedicated server, and Windows client to verify
 their build identity, and uploads the artifacts. It runs on pull requests,
 pushes to `main`, and manually from the Actions tab.

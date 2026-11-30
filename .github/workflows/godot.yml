@@ -76,6 +76,16 @@ jobs:
           grep -q "SMOKE: PASS" combat-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" combat-smoke.log
 
+      - name: Content registry scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/content_registry_smoke.tscn 2>&1 | tee content-smoke.log
+          grep -q "CONTENT REGISTRY SMOKE: PASS" content-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" content-smoke.log
+
+      - name: Content manifest validation
+        run: godot --headless --path . -s res://scripts/content/validate_content_cli.gd
+
       - name: Export Linux client and dedicated server
         run: scripts/export-builds.sh
         env:
@@ -119,6 +129,7 @@ jobs:
           path: |
             town-smoke.log
             combat-smoke.log
+            content-smoke.log
           if-no-files-found: ignore
 
   windows-export:

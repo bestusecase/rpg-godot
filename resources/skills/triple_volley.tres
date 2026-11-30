@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="SkillDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/skill_def.gd" id="1_triple"]
+
+[resource]
+script = ExtResource("1_triple")
+id = &"triple_volley"
+display_name = "Triple"
+color = Color(0.98, 0.82, 0.34, 1)
+behavior = 6
+cooldown = 5.0
+damage = 8.0
+hit_kind = "burst"
+recovery_time = 0.25
+projectile_count = 3
+shot_interval = 0.1

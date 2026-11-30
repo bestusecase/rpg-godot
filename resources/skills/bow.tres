@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="WeaponSkillSet" format=3]
+
+[ext_resource type="Script" path="res://scripts/weapon_skill_set.gd" id="1_bow"]
+[ext_resource type="Script" path="res://scripts/skill_def.gd" id="2_skill"]
+[ext_resource type="Resource" path="res://resources/skills/evasive_shot.tres" id="3_evasive"]
+[ext_resource type="Resource" path="res://resources/skills/triple_volley.tres" id="4_triple"]
+[ext_resource type="Resource" path="res://resources/skills/arrow_storm.tres" id="5_storm"]
+[ext_resource type="Resource" path="res://resources/skills/concussive_shot.tres" id="6_concussive"]
+[ext_resource type="Resource" path="res://resources/skills/charged_shot.tres" id="7_charged"]
+
+[resource]
+script = ExtResource("1_bow")
+display_name = "Bow"
+skills = Array[ExtResource("2_skill")]([ExtResource("3_evasive"), ExtResource("4_triple"), ExtResource("5_storm"), ExtResource("6_concussive"), ExtResource("7_charged")])

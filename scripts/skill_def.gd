@@ -11,6 +11,10 @@ enum Behavior {
 	OVERHEAD,
 	JUMP_SLAM,
 	CHARGED_ARC,
+	SINGLE_SHOT,
+	BURST_SHOT,
+	PIERCE_SHOT,
+	STORM,
 }
 
 @export_group("Identity")
@@ -55,3 +59,20 @@ enum Behavior {
 @export var hop_up_time: float = 0.25
 @export var hop_down_time: float = 0.25
 @export var dive_speed: float = 18.0
+
+@export_group("Projectile")
+@export var projectile_count: int = 1
+@export var shot_interval: float = 0.1
+## Flat backwards distance and duration for a single-shot evasive hop. Zero
+## distance means the shot does not move the player.
+@export var launch_distance: float = 0.0
+@export var launch_duration: float = 0.25
+@export var pierce: bool = false
+
+@export_group("Storm")
+@export var storm_radius: float = 5.0
+@export var storm_duration: float = 5.0
+@export var storm_tick_interval: float = 0.5
+@export var storm_tick_damage: float = 7.0
+@export var storm_height_band: float = 1.5
+@export var storm_cast_range: float = 30.0

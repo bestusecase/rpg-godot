@@ -1,0 +1,188 @@
+// Package app implements the player-launcher command line: the screen
+// scaffold, the headless self-test, and the `run` command that starts Godot.
+package app
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"runtime"
+	"strings"
+
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/shell"
+)
+
+// Version is the shell version. Release signing and self-update are later work.
+const Version = "0.1.0"
+
+// Exit codes used by the CLI and the CI smoke test.
+const (
+	ExitOK    = 0
+	ExitError = 1
+	ExitUsage = 2
+)
+
+// Main runs the CLI with a background context. It is the seam used by tests.
+func Main(args []string, stdout, stderr io.Writer) int {
+	return MainContext(context.Background(), args, stdout, stderr)
+}
+
+// MainContext runs the CLI with a caller-provided context. The context
+// cancels a running `run` command and terminates its child process.
+func MainContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "run" {
+		return runCommand(ctx, args[1:], stdout, stderr)
+	}
+
+	flags := flag.NewFlagSet("player-launcher", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() { printUsage(stderr) }
+
+	screenName := flags.String("screen", string(shell.ScreenAccount), "account, character, online, offline, or diagnostics")
+	selfTest := flags.Bool("self-test", false, "run the headless launcher and handoff self-test")
+	showVersion := flags.Bool("version", false, "print the launcher version")
+	var actions actionList
+	flags.Var(&actions, "action", "navigation action; repeatable or comma-separated")
+
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintf(stderr, "player-launcher: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
+		printUsage(stderr)
+		return ExitUsage
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "player-launcher %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
+		return ExitOK
+	}
+	if *selfTest {
+		return runSelfTest(stdout, stderr)
+	}
+
+	screen, err := shell.ParseScreen(*screenName)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+	state, err := shell.NewAt(screen)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+	for _, rawAction := range actions {
+		action := shell.Action(rawAction)
+		if err := state.Apply(action); err != nil {
+			fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+			return ExitUsage
+		}
+		fmt.Fprintf(stdout, "Action: %s -> screen %s\n", action, state.Screen())
+	}
+
+	renderScreen(stdout, state)
+	return ExitOK
+}
+
+func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("player-launcher run", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--game <dir>] [-- <extra godot args>]")
+	}
+	godot := flags.String("godot", "godot", "path to the Godot executable")
+	gameDir := flags.String("game", ".", "path to the Godot project")
+	mode := flags.String("mode", string(shell.ModeOffline), "online or offline")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if _, err := shell.ParseMode(*mode); err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+
+	err := launcher.Run(ctx, launcher.Config{
+		Executable: *godot,
+		GameDir:    *gameDir,
+		Mode:       *mode,
+		ExtraArgs:  flags.Args(),
+		Stdout:     stdout,
+		Stderr:     stderr,
+		Log:        stderr,
+	})
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return ExitOK
+		}
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	return ExitOK
+}
+
+func renderScreen(w io.Writer, state *shell.State) {
+	fmt.Fprintf(w, "Screen: %s\n", state.Screen())
+	switch state.Screen() {
+	case shell.ScreenAccount:
+		fmt.Fprintln(w, "Account sign-in, registration, verification, and password reset arrive in a later issue.")
+	case shell.ScreenCharacter:
+		fmt.Fprintln(w, "Character selection and creation arrive in a later issue.")
+	case shell.ScreenOnline:
+		fmt.Fprintln(w, "Online play will use the auth/portal service and a local handoff to Godot.")
+	case shell.ScreenOffline:
+		fmt.Fprintln(w, "Offline play will run the same local services against an isolated database.")
+	case shell.ScreenDiagnostics:
+		fmt.Fprintf(w, "Launcher: %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
+		fmt.Fprintln(w, "Handoff: loopback-only, single-use, 60-second token lifetime")
+		fmt.Fprintln(w, "Credentials: not handled by this shell")
+	}
+	if state.Started() {
+		fmt.Fprintf(w, "Selected mode: %s\n", state.Mode())
+		fmt.Fprintf(w, "Launch with: player-launcher run --mode %s\n", state.Mode())
+	}
+	fmt.Fprintf(w, "Available actions: %s\n", shell.ActionsText(state.Actions()))
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintf(w, `Usage:
+  player-launcher [--screen <%s>] [--action <action> ...]
+  player-launcher --self-test
+  player-launcher --version
+  player-launcher run --godot <path> --mode online|offline [--game <dir>] [-- <extra godot args>]
+
+The shell is a navigation scaffold. Authentication is implemented in a later
+issue; the run command already hands a short-lived token to Godot over local IPC.
+`, strings.Join(screenNames(), "|"))
+}
+
+func screenNames() []string {
+	screens := shell.Screens()
+	names := make([]string, len(screens))
+	for i, screen := range screens {
+		names[i] = string(screen)
+	}
+	return names
+}
+
+type actionList []string
+
+func (a *actionList) String() string { return strings.Join(*a, ",") }
+
+func (a *actionList) Set(value string) error {
+	for _, part := range strings.Split(value, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return errors.New("empty navigation action")
+		}
+		*a = append(*a, part)
+	}
+	return nil
+}

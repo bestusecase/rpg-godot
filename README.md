@@ -8,6 +8,7 @@ An open-world, classless action RPG built in Godot.
 - [Coastal town level](docs/TOWN_LEVEL.md) — default level layout, districts, roster, and architecture.
 - [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and arena architecture.
 - [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.
+- [Player launcher](docs/LAUNCHER.md) — Go navigation shell, local IPC handoff, threat model, and build commands.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
 ## Play the coastal town
@@ -47,7 +48,11 @@ enemy awareness rules, skill set, and arena design.
 ```sh
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/handoff_smoke.tscn
 ```
+
+The launcher shell has its own Go tests and headless self-test; see
+[`docs/LAUNCHER.md`](docs/LAUNCHER.md).
 
 ## Getting started
 

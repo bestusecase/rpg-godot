@@ -27,6 +27,11 @@ mono_crash.*.json
 # Agent worktrees created inside the repo
 .worktrees/
 
+# Go player launcher build output
+/player-launcher/dist/
+/player-launcher/player-launcher
+/player-launcher/player-launcher.exe
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

@@ -7,5 +7,10 @@ namespace Launcher.Core
     {
         public const string GitHubDesktopDownloadLabel = "Download GitHub Desktop";
         public const string GitHubDesktopDownloadUrl = "https://desktop.github.com/download/";
+
+        // Shown before setup starts downloading. The manifest remains the
+        // source of truth for the actual artifact; this summary is the
+        // user-facing expectation for the current pin and is updated with it.
+        public const string PinnedEngineSummary = "Godot 4.7.2 (about 86 MB)";
     }
 }

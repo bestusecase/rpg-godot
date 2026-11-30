@@ -10,5 +10,6 @@
 
 [resource]
 script = ExtResource("1_bow")
+id = &"bow_skills"
 display_name = "Bow"
 skills = Array[ExtResource("2_skill")]([ExtResource("3_evasive"), ExtResource("4_triple"), ExtResource("5_storm"), ExtResource("6_concussive"), ExtResource("7_charged")])

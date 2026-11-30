@@ -10,11 +10,11 @@ extends Node3D
 ## server can tick the same world with zero players attached.
 
 signal simulation_ready
-signal player_spawned(player: Node3D)
-signal player_removed(player: Node3D)
-signal player_died(player: Node3D)
-signal enemy_spawned(enemy: Node3D)
-signal enemy_died(enemy: Node3D)
+signal player_spawned(player: PlayerCharacter)
+signal player_removed(player: PlayerCharacter)
+signal player_died(player: PlayerCharacter)
+signal enemy_spawned(enemy: EnemyCharacter)
+signal enemy_died(enemy: EnemyCharacter)
 signal enemies_changed(remaining: int)
 signal hit_landed(kind: String)
 signal player_hurt
@@ -26,28 +26,11 @@ const PLAYER_SCENE := preload("res://scenes/player.tscn")
 const ENEMY_SCENE := preload("res://scenes/enemy.tscn")
 const Blockout = preload("res://scripts/blockout_kit.gd")
 
-const BRUTE_PROFILE := {
-	"max_health": 320.0,
-	"move_speed": 2.4,
-	"damage": 40.0,
-	"attack_range": 2.4,
-	"windup_time": 0.9,
-	"active_time": 0.2,
-	"recovery_time": 1.0,
-	"attack_interval": 1.6,
-	"is_brute": true,
-	"light_stun_immune": true,
-	"body_height": 2.6,
-	"body_radius": 0.6,
-	"body_color": Color(0.38, 0.12, 0.11, 1),
-	"weapon_length": 1.2,
-}
-
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
 
-var players: Array[Node3D] = []
-var enemies: Array[Node3D] = []
+var players: Array[PlayerCharacter] = []
+var enemies: Array[EnemyCharacter] = []
 var player_slots: Dictionary = {}
 var enemy_slots: Dictionary = {}
 var enemies_alive := 0
@@ -124,12 +107,13 @@ func _layout_spawns() -> void:
 
 ## Creates one player slot. `local_control` only decides whether that body owns
 ## the camera and reads local input; the simulation owns the slot either way.
-func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := true) -> Node3D:
+func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := true) -> PlayerCharacter:
 	if player_slots.has(slot_id):
 		push_error("Player slot %d already exists" % slot_id)
 		return player_slots[slot_id]
-	var body: Node3D = PLAYER_SCENE.instantiate()
+	var body: PlayerCharacter = PLAYER_SCENE.instantiate()
 	body.name = "Player" if slot_id == 0 else "Player%d" % (slot_id + 1)
+	body.player_slot = slot_id
 	body.local_control = local_control
 	add_child(body)
 	body.global_position = spawn_position
@@ -145,7 +129,7 @@ func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := t
 func despawn_player_slot(slot_id: int) -> void:
 	if not player_slots.has(slot_id):
 		return
-	var body: Node3D = player_slots[slot_id]
+	var body: PlayerCharacter = player_slots[slot_id]
 	player_slots.erase(slot_id)
 	players.erase(body)
 	_remove_actor(body)
@@ -154,15 +138,14 @@ func despawn_player_slot(slot_id: int) -> void:
 
 ## Creates one enemy slot from the shared enemy scene. Brutes use the same
 ## archetype profile the scene files used to carry inline.
-func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> Node3D:
+func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> EnemyCharacter:
 	if enemy_slots.has(node_name):
 		push_error("Enemy slot %s already exists" % node_name)
 		return enemy_slots[node_name]
-	var body: Node3D = ENEMY_SCENE.instantiate()
+	var body: EnemyCharacter = ENEMY_SCENE.instantiate()
 	body.name = node_name
 	if brute:
-		for property in BRUTE_PROFILE:
-			body.set(property, BRUTE_PROFILE[property])
+		_apply_brute_profile(body)
 	add_child(body)
 	body.global_position = spawn_position
 	enemy_slots[node_name] = body
@@ -200,12 +183,12 @@ func reset() -> void:
 	run_reset.emit()
 
 
-func get_local_player() -> Node3D:
+func get_local_player() -> PlayerCharacter:
 	return players[0] if not players.is_empty() else null
 
 
-func get_living_players() -> Array[Node3D]:
-	var living: Array[Node3D] = []
+func get_living_players() -> Array[PlayerCharacter]:
+	var living: Array[PlayerCharacter] = []
 	for body in players:
 		if is_instance_valid(body) and body.is_alive():
 			living.append(body)
@@ -214,6 +197,23 @@ func get_living_players() -> Array[Node3D]:
 
 func is_cleared() -> bool:
 	return run_outcome == "clear"
+
+
+func _apply_brute_profile(body: EnemyCharacter) -> void:
+	body.max_health = 320.0
+	body.move_speed = 2.4
+	body.damage = 40.0
+	body.attack_range = 2.4
+	body.windup_time = 0.9
+	body.active_time = 0.2
+	body.recovery_time = 1.0
+	body.attack_interval = 1.6
+	body.is_brute = true
+	body.light_stun_immune = true
+	body.body_height = 2.6
+	body.body_radius = 0.6
+	body.body_color = Color(0.38, 0.12, 0.11, 1)
+	body.weapon_length = 1.2
 
 
 func _remove_actor(actor: Node3D) -> void:
@@ -252,8 +252,13 @@ func _build_navmesh() -> void:
 	region.bake_navigation_mesh(false)
 
 
-func _on_player_died(player: Node3D) -> void:
+func _on_player_died(player: PlayerCharacter) -> void:
+	# A dead body leaves the active slot arrays immediately but stays in the
+	# scene for its presentation until reset or the future character menu.
+	player_slots.erase(player.player_slot)
+	players.erase(player)
 	player_died.emit(player)
+	player_removed.emit(player)
 	# The run ends when the last local body dies. Future co-op slots keep the
 	# world running while another player is still alive.
 	if get_living_players().is_empty():
@@ -268,7 +273,7 @@ func _on_player_hurt() -> void:
 	player_hurt.emit()
 
 
-func _on_enemy_died(enemy: Node3D) -> void:
+func _on_enemy_died(enemy: EnemyCharacter) -> void:
 	# The enemy frees itself after a short death tween. Drop it from the active
 	# slot immediately so world ticks never touch a freed instance.
 	enemies.erase(enemy)

@@ -1,3 +1,4 @@
+class_name Hud
 extends CanvasLayer
 
 ## Minimal testing HUD: player health, a five-slot skill hotbar, centre

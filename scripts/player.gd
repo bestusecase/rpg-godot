@@ -1,3 +1,4 @@
+class_name PlayerCharacter
 extends CharacterBody3D
 
 ## Over-the-shoulder classless prototype. The equipped weapon decides the
@@ -110,6 +111,9 @@ var finisher_stun := 0.0
 ## When false the body is a simulation-owned actor (a future server slot) and
 ## must not capture the mouse or consume local input.
 var local_control := true
+
+## Stable slot id assigned by the simulation; -1 for a standalone body.
+var player_slot := -1
 
 ## Compatibility accessor for the existing HUD/arena contract. Assigning a set
 ## overrides the active weapon for this player without mutating the shared
@@ -449,7 +453,7 @@ func _physics_process(delta: float) -> void:
 	_emit_skill_state()
 	_tick_regen(delta)
 
-	if Input.is_action_just_pressed("swap_weapon"):
+	if _action_just_pressed("swap_weapon"):
 		_try_swap_weapon()
 
 	if is_on_floor():
@@ -663,12 +667,12 @@ func _skill_at(slot: int) -> SkillDef:
 func _handle_actions() -> void:
 	var move_dir := _input_dir()
 
-	if Input.is_action_just_pressed("jump") and _jump_input_allowed():
+	if _action_just_pressed("jump") and _jump_input_allowed():
 		_jump_buffer = jump_buffer_time
 	if _try_jump():
 		return
 
-	if Input.is_action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
 		if not (_attack_active and _attack_phase == AttackPhase.ACTIVE):
 			_start_dodge(move_dir)
 			return
@@ -676,7 +680,7 @@ func _handle_actions() -> void:
 	if _try_start_skill():
 		return
 
-	if Input.is_action_just_pressed("attack"):
+	if _action_just_pressed("attack"):
 		if _attack_active:
 			_attack_buffer = input_buffer_time
 		elif is_on_floor() or _continues_combo_in_air():
@@ -786,7 +790,7 @@ func _try_start_skill() -> bool:
 		return false
 
 	for slot in range(mini(_skill_cooldowns.size(), 5)):
-		if not Input.is_action_just_pressed("skill_%d" % (slot + 1)):
+		if not _action_just_pressed("skill_%d" % (slot + 1)):
 			continue
 		if _skill_cooldowns[slot] > 0.0:
 			continue
@@ -882,22 +886,22 @@ func _refresh_storm_target() -> void:
 
 
 func _process_storm_aim(delta: float) -> void:
-	if Input.is_action_just_pressed("ui_cancel"):
+	if _action_just_pressed("ui_cancel"):
 		_cancel_storm_aim()
 		return
 
 	if _storm_skill_slot >= 0 and _storm_skill_slot < 5 \
-		and Input.is_action_just_pressed("skill_%d" % (_storm_skill_slot + 1)):
+		and _action_just_pressed("skill_%d" % (_storm_skill_slot + 1)):
 		_cancel_storm_aim()
 		return
 
-	if Input.is_action_just_pressed("jump"):
+	if _action_just_pressed("jump"):
 		_cancel_storm_aim()
 		_jump_buffer = jump_buffer_time
 		_try_jump()
 		return
 
-	if Input.is_action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
 		_cancel_storm_aim()
 		_start_dodge(_input_dir())
 		return
@@ -905,7 +909,7 @@ func _process_storm_aim(delta: float) -> void:
 	if _try_start_skill():
 		return
 
-	if Input.is_action_just_pressed("attack"):
+	if _action_just_pressed("attack"):
 		if _storm_target_valid:
 			_place_arrow_storm()
 		return
@@ -1013,7 +1017,7 @@ func _start_skill(slot: int, skill: SkillDef) -> void:
 
 
 func _process_skill(delta: float) -> void:
-	if Input.is_action_just_pressed("jump") \
+	if _action_just_pressed("jump") \
 		and _skill_cancelable() \
 		and _active_skill.behavior != SkillDef.Behavior.DASH:
 		_cancel_skill()
@@ -1022,7 +1026,7 @@ func _process_skill(delta: float) -> void:
 		_try_jump()
 		return
 
-	if Input.is_action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
 		if _skill_cancelable():
 			_start_dodge(_input_dir())
 			return
@@ -1710,7 +1714,7 @@ func _move(delta: float) -> void:
 
 	if not is_on_floor():
 		target_speed = maxf(walk_speed * air_control, minf(current_horizontal, sprint_speed))
-	elif not _storm_aiming and Input.is_action_pressed("dodge") and input.length_squared() > 0.001:
+	elif not _storm_aiming and _action_pressed("dodge") and input.length_squared() > 0.001:
 		target_speed = sprint_speed
 
 	if _storm_aiming:
@@ -1746,6 +1750,26 @@ func _move(delta: float) -> void:
 	move_and_slide()
 
 
+# Local input is a presentation capability. A server-owned slot still ticks
+# movement, cooldowns, and collisions but never reads this machine's keyboard or
+# mouse. Per-client input commands replace this in a later netcode issue.
+func _action_just_pressed(action: StringName) -> bool:
+	return local_control and Input.is_action_just_pressed(action)
+
+
+func _action_pressed(action: StringName) -> bool:
+	return local_control and Input.is_action_pressed(action)
+
+
+func _local_vector(
+	negative_x: StringName, positive_x: StringName,
+	negative_y: StringName, positive_y: StringName
+) -> Vector2:
+	if not local_control:
+		return Vector2.ZERO
+	return Input.get_vector(negative_x, positive_x, negative_y, positive_y)
+
+
 func _input_dir() -> Vector3:
 	var forward := -camera_yaw.global_transform.basis.z
 	var right := camera_yaw.global_transform.basis.x
@@ -1754,7 +1778,7 @@ func _input_dir() -> Vector3:
 	forward = forward.normalized()
 	right = right.normalized()
 
-	var raw := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	var raw := _local_vector("move_left", "move_right", "move_forward", "move_back")
 	var dir := right * raw.x + forward * -raw.y
 	dir.y = 0.0
 	if dir.length_squared() > 1.0:

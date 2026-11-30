@@ -11,15 +11,15 @@ extends Node
 @export var hud_path: NodePath = ^"../HUD"
 
 var simulation: LevelSimulation
-var hud: CanvasLayer
-var player: Node3D
+var hud: Hud
+var player: PlayerCharacter
 
 var _hitstop_id := 0
 
 
 func _ready() -> void:
 	simulation = get_parent() as LevelSimulation
-	hud = get_node_or_null(hud_path)
+	hud = get_node_or_null(hud_path) as Hud
 	if simulation == null:
 		push_error("LocalPresentation must be a child of a LevelSimulation")
 		return
@@ -32,7 +32,7 @@ func _ready() -> void:
 		_on_player_spawned(simulation.players[0])
 
 
-func _on_player_spawned(new_player: Node3D) -> void:
+func _on_player_spawned(new_player: PlayerCharacter) -> void:
 	player = new_player
 	if hud == null:
 		return
@@ -41,6 +41,12 @@ func _on_player_spawned(new_player: Node3D) -> void:
 	player.dodge_state_changed.connect(hud.set_dodge_state)
 	player.skill_set_changed.connect(_on_skill_set_changed)
 	player.storm_target_changed.connect(hud.set_storm_prompt_visible)
+	_seed_hud()
+
+
+func _seed_hud() -> void:
+	if hud == null or player == null:
+		return
 	hud.set_health(player.health, player.max_health)
 	hud.setup_skills(player.skill_set)
 	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())
@@ -59,6 +65,10 @@ func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:
 
 
 func _on_run_ended(_outcome: String, title: String, color: Color) -> void:
+	# A lethal hit can arrive during hitstop. Cancel it here so the world keeps
+	# running at normal speed while the end overlay is visible.
+	_hitstop_id += 1
+	Engine.time_scale = 1.0
 	if hud != null:
 		hud.show_end(title, color)
 	if DisplayServer.get_name() != "headless":
@@ -72,32 +82,25 @@ func _on_run_reset() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
+const HITSTOP_DURATIONS := {
+	"light": 0.035,
+	"finisher": 0.09,
+	"dash": 0.06,
+	"spin": 0.06,
+	"overhead": 0.07,
+	"slam": 0.09,
+	"charged": 0.11,
+	"arrow": 0.035,
+	"burst": 0.03,
+	"knockback": 0.06,
+}
+
+
 func _on_hit_landed(kind: String) -> void:
 	if simulation == null or simulation.ended:
 		return
-	match kind:
-		"light":
-			_hitstop(0.035)
-		"finisher":
-			_hitstop(0.09)
-		"dash":
-			_hitstop(0.06)
-		"spin":
-			_hitstop(0.06)
-		"overhead":
-			_hitstop(0.07)
-		"slam":
-			_hitstop(0.09)
-		"charged":
-			_hitstop(0.11)
-		"arrow":
-			_hitstop(0.035)
-		"burst":
-			_hitstop(0.03)
-		"knockback":
-			_hitstop(0.06)
-		"storm":
-			pass
+	if HITSTOP_DURATIONS.has(kind):
+		_hitstop(HITSTOP_DURATIONS[kind])
 
 
 func _on_player_hurt() -> void:

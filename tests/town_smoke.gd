@@ -168,11 +168,15 @@ func _test_navmesh_paths() -> void:
 
 
 func _test_clear_flow() -> void:
+	town.hit_landed.emit("finisher")
+	await _wait(0.01)
+	_check(Engine.time_scale < 1.0, "hitstop slows the local presentation")
 	for enemy in get_tree().get_nodes_in_group("enemies"):
 		enemy.set_physics_process(false)
 		enemy.apply_hit(999.0, 1.0, Vector3.ZERO, "finisher")
 	await _wait(0.3)
 	_check(town.ended, "clear ends the run")
+	_check(is_equal_approx(Engine.time_scale, 1.0), "clear cancels an active hitstop")
 	_check(town.run_outcome == "clear", "clear records the shared run outcome")
 	_check(not get_tree().paused, "clear does not pause the shared simulation")
 	_check(town.simulation_ticks > 0, "the simulation keeps ticking after clear")
@@ -245,9 +249,15 @@ func _test_zero_player_simulation() -> void:
 
 	for enemy in sim.enemies:
 		enemy.set_physics_process(false)
-	var first: Node3D = sim.spawn_player_slot(0, sim.PLAYER_SPAWN, false)
-	var second: Node3D = sim.spawn_player_slot(1, sim.PLAYER_SPAWN + Vector3(2.0, 0.0, 0.0), false)
+	var first: PlayerCharacter = sim.spawn_player_slot(0, sim.PLAYER_SPAWN, false)
+	var second: PlayerCharacter = sim.spawn_player_slot(1, sim.PLAYER_SPAWN + Vector3(2.0, 0.0, 0.0), false)
 	_check(sim.players.size() == 2, "headless town owns multiple player slots")
+	var start_xz := Vector2(first.global_position.x, first.global_position.z)
+	Input.action_press("move_right")
+	await _wait(0.3)
+	Input.action_release("move_right")
+	var moved := Vector2(first.global_position.x, first.global_position.z).distance_to(start_xz)
+	_check(moved < 0.05, "server-owned player slots ignore local input")
 	first.take_damage(999.0, Vector3.ZERO)
 	await _wait(0.05)
 	_check(not sim.ended, "one player death does not end a shared run")

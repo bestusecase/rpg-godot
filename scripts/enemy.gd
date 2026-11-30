@@ -1,3 +1,4 @@
+class_name EnemyCharacter
 extends CharacterBody3D
 
 ## Shared melee enemy for the combat prototype. Stats are overridden per

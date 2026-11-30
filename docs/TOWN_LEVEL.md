@@ -53,7 +53,8 @@ carry rules. Each enemy is leashed to the position where it spawned.
   simulation. It owns environment construction and tuning, geometry and spawn
   hooks, player and enemy slots, post capture, runtime navmesh baking,
   enemy-clear tracking, deaths, and world ticking. It has no HUD, hitstop, or
-  input dependency.
+  local-input dependency; server-owned player slots disable the body's local
+  camera/input rig.
 - `scripts/client/local_presentation.gd` is the local client adapter. It wires
   the HUD, shows end overlays, applies client-local hitstop, owns mouse capture,
   and turns `R` into an in-place simulation reset.

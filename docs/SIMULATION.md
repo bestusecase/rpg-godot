@@ -1,8 +1,11 @@
 # Simulation and presentation
 
 The town and arena share one authoritative simulation. Local play and the
-planned dedicated server run the same world code; only the presentation adapter
-differs.
+planned dedicated server run the same world rules and actor slots. Local play
+adds the presentation adapter. The player body still carries its local camera
+and input rig for now; `local_control = false` disables every local input read
+for server-owned slots, and issue #82 replaces that rig with per-client input
+commands.
 
 ## Seam
 
@@ -20,15 +23,17 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
 ## Actor slots
 
 - `spawn_player_slot(slot_id, position, local_control)` creates a player body.
-  A headless server sets `local_control` to false and keeps the slot in the
-  simulation.
+  A headless server sets `local_control` to false: camera capture, mouse
+  actions, movement, jump, dodge, attack, and skill inputs are all disabled.
+  The body still ticks gravity, collisions, cooldowns, and regeneration.
 - `spawn_enemy(name, position, brute)` creates a grunt or brute from the shared
-  scene and the archetype profile.
-- Brute stats no longer live as inline scene overrides; the profile is in
-  `LevelSimulation.BRUTE_PROFILE` so a server-only scene can spawn the same
-  roster.
+  scene and the typed brute profile. Brute stats no longer live as inline scene
+  overrides. Issue #101 moves them into live content.
 - Enemy death removes the enemy from the active slot array immediately, even
   while the corpse finishes its short visual tween.
+- Player death removes the body from the active player slots and run logic, but
+  leaves the corpse node in the scene for the presentation layer until reset or
+  the future character menu.
 
 ## Headless zero-player workflow
 
@@ -50,7 +55,9 @@ sim.reset()          # replaces actors in place; no HUD or camera required
 
 - Clearing every enemy sets `run_outcome = "clear"` and emits `run_ended`.
 - The last living player dying sets `run_outcome = "death"` and emits
-  `run_ended`. A co-op world will keep running while another slot is alive.
+  `run_ended`. A co-op world keeps running while another slot is alive.
+- Death or clear during an in-flight hitstop cancels that hitstop; the visible
+  world keeps running at normal speed.
 - The world keeps ticking after both outcomes. Only the client overlays change.
 - `R` while the run is ended calls `reset()`: actors are freed and respawned,
   geometry and navmesh stay, and the HUD rebinds to the new player.

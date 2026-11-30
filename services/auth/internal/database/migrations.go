@@ -146,14 +146,26 @@ func (d *DB) CurrentVersion(ctx context.Context) (int, error) {
 	return version, nil
 }
 
+// ErrSchemaIncomplete means the migration table has a gap (for example 1 and
+// 3 applied with 2 missing). MAX(version) alone would hide that corruption.
+var ErrSchemaIncomplete = errors.New("schema migrations are incomplete")
+
 // SchemaStatus returns the applied version and the newest embedded version.
-// The health endpoint reports "behind" when they differ.
+// The health endpoint reports "behind" when they differ and treats a gap as an
+// unavailable schema rather than reporting a healthy version.
 func (d *DB) SchemaStatus(ctx context.Context) (current, latest int, err error) {
-	current, err = d.CurrentVersion(ctx)
+	latest = LatestVersion()
+	var count, minimum int
+	err = d.DB.QueryRowContext(ctx, `
+SELECT COALESCE(MAX(version), 0), COUNT(*), COALESCE(MIN(version), 0)
+FROM schema_migrations`).Scan(&current, &count, &minimum)
 	if err != nil {
-		return 0, LatestVersion(), err
+		return 0, latest, fmt.Errorf("read schema version: %w", err)
 	}
-	return current, LatestVersion(), nil
+	if current > 0 && (count != current || minimum != 1) {
+		return current, latest, fmt.Errorf("%w: applied versions 1..%d contain %d rows", ErrSchemaIncomplete, current, count)
+	}
+	return current, latest, nil
 }
 
 func (d *DB) ensureMigrationTable(ctx context.Context) error {

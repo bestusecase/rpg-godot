@@ -127,7 +127,7 @@ func TestOnlineRejectsMissingTLSFile(t *testing.T) {
 	}
 }
 
-func TestOfflinePlaintextMustBeLoopback(t *testing.T) {
+func TestListenersMustBeLoopback(t *testing.T) {
 	clearAuthEnv(t)
 	t.Setenv("AUTH_MODE", "offline")
 
@@ -145,8 +145,8 @@ func TestOfflinePlaintextMustBeLoopback(t *testing.T) {
 	t.Setenv("AUTH_ADDR", "0.0.0.0:8091")
 	t.Setenv("AUTH_TLS_CERT_FILE", certFile)
 	t.Setenv("AUTH_TLS_KEY_FILE", keyFile)
-	if _, err := config.Load(config.Overrides{}); err != nil {
-		t.Fatalf("public address with TLS error = %v", err)
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("public TLS address was accepted; Caddy must be the public entry point")
 	}
 }
 

@@ -141,6 +141,26 @@ func TestHealthReportsSchemaBehind(t *testing.T) {
 	}
 }
 
+func TestHealthReportsSchemaGap(t *testing.T) {
+	db := migratedDB(t)
+	handler := health.NewHandler(db, health.Service{Name: "auth-portal", Version: "test"}, nil)
+
+	if _, err := db.ExecContext(context.Background(),
+		`DELETE FROM schema_migrations WHERE version = 2`,
+	); err != nil {
+		t.Fatalf("simulate schema gap: %v", err)
+	}
+
+	response, body := getHealth(t, handler)
+
+	if response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusServiceUnavailable)
+	}
+	if body.Schema.Status != "unavailable" {
+		t.Errorf("schema status = %q, want unavailable", body.Schema.Status)
+	}
+}
+
 func TestHealthRejectsOtherMethods(t *testing.T) {
 	db := migratedDB(t)
 	handler := health.NewHandler(db, health.Service{Name: "auth-portal", Version: "test"}, nil)

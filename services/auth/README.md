@@ -49,9 +49,9 @@ they are deliberately separate worlds:
 - **Online** defaults to loopback and a separate database under `data/online/`.
   On the VPS, bind the backend to loopback and let Caddy terminate public TLS;
   the loopback hop is plaintext and never exposed. Passing
-  `AUTH_TLS_CERT_FILE` and `AUTH_TLS_KEY_FILE` makes the service terminate TLS
-  itself when Caddy is not in front. A non-loopback plaintext listener is
-  always rejected.
+  `AUTH_TLS_CERT_FILE` and `AUTH_TLS_KEY_FILE` makes the loopback listener speak
+  TLS as well, but the service never binds a non-loopback address. Caddy is the
+  only public entry point.
 - **Offline** defaults to `data/offline/` and may serve plaintext HTTP only on
   a loopback address. The launcher runs it locally for single-player, so no
   public traffic exists. Offline may still be given a TLS pair.
@@ -149,7 +149,7 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 | --- | --- |
 | `accounts` | Case-insensitive unique email, password hash, verification time |
 | `email_tokens` | Hashed, single-use verification/reset tokens with expiry |
-| `sessions` | Hashed opaque tokens, 24-hour lifetime, one unrevoked session per account |
+| `sessions` | Hashed opaque tokens, expiry enforced by the session handler (initial policy 24 hours), one unrevoked session per account |
 | `living_characters` | Up to three per account, case-insensitive unique name, saved state |
 | `dead_characters` | Public archive of name and death time, capped at 50 |
 | `world_state` | Transactional key/value state such as the town respawn deadline |
@@ -158,8 +158,10 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 
 Uniqueness, foreign keys, character limits, session limits, and the 50-record
 archive cap are enforced by the schema (indexes, checks, and triggers) as well
-as by the future service handlers. A 51st dead-archive insert deletes the
-oldest record in the same statement.
+as by the future service handlers. A new session insert first revokes any
+expired unrevoked session for that account, so an expired login does not block
+a fresh one. A 51st dead-archive insert deletes the oldest record in the same
+statement.
 
 ## Tests
 

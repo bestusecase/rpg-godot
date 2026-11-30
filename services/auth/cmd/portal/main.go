@@ -26,16 +26,17 @@ import (
 var version = "dev"
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if err := run(os.Args[1:], logger); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
-		slog.Error("auth portal failed", "error", err)
+		logger.Error("auth portal failed", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+func run(args []string, logger *slog.Logger) error {
 	flags := flag.NewFlagSet("portal", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 
@@ -55,8 +56,6 @@ func run(args []string) error {
 		fmt.Println(version)
 		return nil
 	}
-
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	cfg, err := config.Load(config.Overrides{
 		Mode:         *mode,

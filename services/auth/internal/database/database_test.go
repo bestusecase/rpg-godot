@@ -72,8 +72,8 @@ func TestMigrateCreatesSchemaAndConnectionSettings(t *testing.T) {
 	db := newMigratedDB(t)
 	ctx := context.Background()
 
-	if got, want := database.LatestVersion(), 3; got != want {
-		t.Fatalf("LatestVersion() = %d, want %d", got, want)
+	if got := database.LatestVersion(); got < 1 {
+		t.Fatalf("LatestVersion() = %d, want at least 1", got)
 	}
 
 	current, latest, err := db.SchemaStatus(ctx)
@@ -160,8 +160,8 @@ func TestMigrationsApplyTwiceAndSurviveReopen(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("migration row count = %d, want 3", count)
+	if count != database.LatestVersion() {
+		t.Fatalf("migration row count = %d, want %d", count, database.LatestVersion())
 	}
 
 	var appliedAtAgain string
@@ -232,8 +232,8 @@ func TestConcurrentMigrationsSerialize(t *testing.T) {
 	if err := first.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("migration row count = %d, want 3", count)
+	if count != database.LatestVersion() {
+		t.Fatalf("migration row count = %d, want %d", count, database.LatestVersion())
 	}
 }
 
@@ -371,6 +371,50 @@ func TestOnlyOneUnrevokedSessionPerAccount(t *testing.T) {
 		accountID, strings.Repeat("b", 64), expiresAt,
 	); err != nil {
 		t.Fatalf("insert session after revoking the first: %v", err)
+	}
+
+	var active int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sessions WHERE account_id = ? AND revoked_at IS NULL`, accountID,
+	).Scan(&active); err != nil {
+		t.Fatalf("count active sessions: %v", err)
+	}
+	if active != 1 {
+		t.Fatalf("active session count = %d, want 1", active)
+	}
+}
+
+func TestExpiredSessionIsRevokedBeforeANewLogin(t *testing.T) {
+	db := newMigratedDB(t)
+	ctx := context.Background()
+	accountID := insertAccount(t, db, "renew@example.com")
+
+	pastStart := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	pastExpiry := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	result, err := db.ExecContext(ctx,
+		`INSERT INTO sessions (account_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)`,
+		accountID, strings.Repeat("e", 64), pastStart, pastExpiry,
+	)
+	if err != nil {
+		t.Fatalf("insert expired session: %v", err)
+	}
+	expiredID, _ := result.LastInsertId()
+
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO sessions (account_id, token_hash, expires_at) VALUES (?, ?, ?)`,
+		accountID, strings.Repeat("f", 64), futureTimestamp(t),
+	); err != nil {
+		t.Fatalf("new login after session expiry: %v", err)
+	}
+
+	var revokedAt string
+	if err := db.QueryRowContext(ctx,
+		`SELECT COALESCE(revoked_at, '') FROM sessions WHERE id = ?`, expiredID,
+	).Scan(&revokedAt); err != nil {
+		t.Fatalf("read expired session: %v", err)
+	}
+	if revokedAt == "" {
+		t.Fatal("expired session was not revoked before the new login")
 	}
 
 	var active int

@@ -167,11 +167,12 @@ func validate(cfg Config) error {
 		if err := requireRegularFile(envTLSKeyFile, cfg.TLSKeyFile); err != nil {
 			return err
 		}
-		return nil
 	}
 
+	// Public TLS is Caddy's job. Every backend listener stays on loopback so a
+	// misconfiguration cannot expose the service directly.
 	if !isLoopback(host) {
-		return fmt.Errorf("plaintext HTTP is only allowed on loopback; %q is not loopback (configure TLS)", cfg.Address)
+		return fmt.Errorf("auth address %q must be loopback; Caddy is the public entry point", cfg.Address)
 	}
 
 	return nil
@@ -198,8 +199,8 @@ func isLoopback(host string) bool {
 
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
 		}
 	}
 	return ""

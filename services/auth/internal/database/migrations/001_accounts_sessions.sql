@@ -58,3 +58,24 @@ CREATE UNIQUE INDEX sessions_one_active_per_account
 CREATE INDEX sessions_expiry_idx
     ON sessions(expires_at)
     WHERE revoked_at IS NULL;
+
+-- An expired session no longer blocks a new login. The login handler still
+-- checks expiry and sets revoked_at for logout; this trigger is the database
+-- backstop for the "one active session" invariant when the old row has simply
+-- aged out.
+CREATE TRIGGER sessions_revoke_expired_before_insert
+BEFORE INSERT ON sessions
+WHEN EXISTS (
+    SELECT 1
+    FROM sessions
+    WHERE account_id = NEW.account_id
+      AND revoked_at IS NULL
+      AND expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+)
+BEGIN
+    UPDATE sessions
+    SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE account_id = NEW.account_id
+      AND revoked_at IS NULL
+      AND expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+END;

@@ -11,5 +11,9 @@ namespace Launcher.Core.Ports
         string ReadEngineVersion(string executablePath);
         GameProcessHandle LaunchGame(GameLaunchRequest request);
         GameProcessStatus GetGameProcessStatus(GameProcessHandle handle);
+
+        // Opens a folder in the OS file explorer. The core decides whether the
+        // action is allowed; the adapter owns the platform-specific launch.
+        void OpenFolder(string path);
     }
 }

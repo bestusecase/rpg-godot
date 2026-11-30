@@ -162,6 +162,33 @@ namespace Launcher.App
             }
         }
 
+        public IReadOnlyList<string> ReadRecentLogLines(int count)
+        {
+            List<string> recent = new List<string>();
+            if (count <= 0)
+            {
+                return recent;
+            }
+            try
+            {
+                string path = LogPath;
+                if (!File.Exists(path))
+                {
+                    return recent;
+                }
+                string[] lines = File.ReadAllLines(path);
+                for (int i = System.Math.Max(0, lines.Length - count); i < lines.Length; i++)
+                {
+                    recent.Add(lines[i]);
+                }
+            }
+            catch
+            {
+                // A missing or unreadable log must not break diagnostics.
+            }
+            return recent;
+        }
+
         // -- Engine manifest and per-version cache ---------------------------
 
         public string ReadEngineManifest(string repositoryPath)

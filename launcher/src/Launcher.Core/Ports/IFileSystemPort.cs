@@ -15,6 +15,12 @@ namespace Launcher.Core.Ports
         bool IsDirectoryEmpty(string path);
         string LogPath { get; }
         void AppendLog(string message);
+
+        // The last `count` lines of the rolling log, oldest first. Diagnostics
+        // includes these so a report sent by the co-developer carries context
+        // about the failed step; the core bounds the request and redacts them.
+        IReadOnlyList<string> ReadRecentLogLines(int count);
+
         string Describe();
 
         // Play reads the configured main scene from the checkout and asks for a

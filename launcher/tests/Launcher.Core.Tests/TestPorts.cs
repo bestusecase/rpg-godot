@@ -22,6 +22,7 @@ namespace Launcher.Core.Tests
         {
             // All fakes write to one ordered trace so tests can assert safety
             // order across ports (for example: hash before extract).
+            Git.Operations = Operations;
             Http.Operations = Operations;
             FileSystem.Operations = Operations;
             Processes.Operations = Operations;
@@ -35,6 +36,7 @@ namespace Launcher.Core.Tests
 
     internal sealed class FakeGitPort : IGitPort
     {
+        public List<string> Operations { get; set; } = new List<string>();
         public int DescribeCalls { get; private set; }
         public string Description { get; set; } = "DIAG-GIT: fake git probe";
         public GitDiscoveryResult Discovery { get; set; } = GitDiscoveryResult.NotFound(false);
@@ -57,6 +59,7 @@ namespace Launcher.Core.Tests
 
         public RepositoryInspection InspectRepository(string path)
         {
+            Operations.Add("repository-inspect");
             InspectCalls++;
             LastInspectedPath = path;
             return Inspection;
@@ -212,6 +215,26 @@ namespace Launcher.Core.Tests
 
         public string LogPath { get { return LogFilePath; } }
 
+        public int ReadRecentLogLinesCalls { get; private set; }
+        public int LastRecentLogLineCount { get; private set; }
+        public bool ReadRecentLogLinesThrows { get; set; }
+
+        public IReadOnlyList<string> ReadRecentLogLines(int count)
+        {
+            ReadRecentLogLinesCalls++;
+            LastRecentLogLineCount = count;
+            if (ReadRecentLogLinesThrows)
+            {
+                throw new IOException("corrupt log");
+            }
+            List<string> recent = new List<string>();
+            for (int i = System.Math.Max(0, LogLines.Count - count); i < LogLines.Count; i++)
+            {
+                recent.Add(LogLines[i]);
+            }
+            return recent;
+        }
+
         public void AppendLog(string line)
         {
             LogLines.Add(line);
@@ -337,6 +360,20 @@ namespace Launcher.Core.Tests
         public int StatusChecks { get; private set; }
         public bool GameHasExited { get; set; }
         public int GameExitCode { get; set; }
+        public int OpenFolderCalls { get; private set; }
+        public string LastOpenedFolder { get; private set; }
+        public bool OpenFolderThrows { get; set; }
+
+        public void OpenFolder(string path)
+        {
+            Operations.Add("open-folder");
+            OpenFolderCalls++;
+            LastOpenedFolder = path;
+            if (OpenFolderThrows)
+            {
+                throw new InvalidOperationException("simulated explorer failure");
+            }
+        }
 
         public string ReadEngineVersion(string executablePath)
         {

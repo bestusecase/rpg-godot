@@ -108,6 +108,63 @@ namespace Launcher.Core
             return BuildSnapshot();
         }
 
+        // -- Live status and Open Folder ------------------------------------
+
+        // Called when the window is activated. Re-reads the checkout so a
+        // branch switch, commit, or dirty tree made in GitHub Desktop shows up
+        // without restarting. This is read-only: engine and manifest facts stay
+        // as they were, and an in-progress operation or failure is preserved.
+        public LauncherSnapshot RefreshStatus()
+        {
+            string path = _facts.RepositoryPath;
+            if (!_facts.PrerequisitesAvailable || !IsUsableFolderPath(path))
+            {
+                return BuildSnapshot();
+            }
+
+            RepositoryInspection inspection;
+            try
+            {
+                inspection = _ports.Git.InspectRepository(path);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("status-refresh: " + ex.Message);
+                return BuildSnapshot();
+            }
+
+            if (inspection == null || !inspection.IsRepository)
+            {
+                return BuildSnapshot();
+            }
+
+            ApplyInspectionFacts(inspection);
+            return BuildSnapshot();
+        }
+
+        // Opens the repository in the OS file explorer. The gate lives here so
+        // the window never needs to know when the action is allowed; a blocked
+        // or invalid path is a no-op, and a failed launch names its step.
+        public LauncherSnapshot OpenFolder()
+        {
+            LauncherSnapshot snapshot = BuildSnapshot();
+            string path = _facts.RepositoryPath;
+            if (!snapshot.IsEnabled(LauncherAction.OpenFolder) || !IsUsableFolderPath(path))
+            {
+                return snapshot;
+            }
+
+            try
+            {
+                _ports.Processes.OpenFolder(path.Trim());
+            }
+            catch (Exception ex)
+            {
+                return ReportFailure("open-folder", "Could not open the repository folder: " + ex.Message);
+            }
+            return snapshot;
+        }
+
         // -- Transitions ----------------------------------------------------
 
         public LauncherSnapshot BeginClone()
@@ -241,12 +298,7 @@ namespace Launcher.Core
 
                 if (inspection != null)
                 {
-                    _facts.RepositoryReady = true;
-                    _facts.Branch = inspection.Branch;
-                    _facts.IsMainBranch = string.Equals(
-                        inspection.Branch, "main", StringComparison.OrdinalIgnoreCase);
-                    _facts.IsWorkingTreeClean = inspection.IsWorkingTreeClean;
-                    _facts.IsOperationInProgress = inspection.IsOperationInProgress;
+                    ApplyInspectionFacts(inspection);
                     _repositorySource = RepositorySource.Reused;
                     _progressMessage = "Using the existing clone at " + folder;
                     AppendLog("clone: reused canonical clone at " + folder);
@@ -364,6 +416,20 @@ namespace Launcher.Core
                 return false;
             }
             return path[1] == ':' || path[0] == '\\' || path[0] == '/';
+        }
+
+        // One mapping from a read-only Git inspection to facts, shared by the
+        // reuse path in setup and by the status refresh on window activation.
+        private void ApplyInspectionFacts(RepositoryInspection inspection)
+        {
+            _facts.RepositoryReady = true;
+            _facts.Branch = inspection.Branch;
+            _facts.IsMainBranch = string.Equals(
+                inspection.Branch, "main", StringComparison.OrdinalIgnoreCase);
+            _facts.IsWorkingTreeClean = inspection.IsWorkingTreeClean;
+            _facts.IsOperationInProgress = inspection.IsOperationInProgress;
+            _facts.AheadBy = inspection.AheadBy;
+            _facts.BehindBy = inspection.BehindBy;
         }
 
         // Forwards an adapter's progress to the window and into the rolling log
@@ -933,50 +999,83 @@ namespace Launcher.Core
 
         // -- Diagnostics ----------------------------------------------------
 
+        // The headless diagnose mode and the in-window Copy/Open-log affordance
+        // both render this same report. Every section body passes through the
+        // redactor, so neither path can leak a credential from an adapter or
+        // from the rolling log.
         public DiagnosticsReport BuildDiagnostics()
         {
             List<DiagnosticsSection> sections = new List<DiagnosticsSection>();
 
-            sections.Add(new DiagnosticsSection("Launcher",
+            AddSection(sections, "Launcher",
                 "Version: " + _launcherVersion + Environment.NewLine +
-                "State: " + _state));
+                "State: " + _state);
 
-            sections.Add(new DiagnosticsSection("Environment",
+            AddSection(sections, "Environment",
                 "OS: " + Environment.OSVersion + Environment.NewLine +
                 "Architecture: " + (Environment.Is64BitOperatingSystem ? "x64" : "x86") +
                 " (process: " + (Environment.Is64BitProcess ? "x64" : "x86") + ")" + Environment.NewLine +
-                ".NET: " + Environment.Version));
+                ".NET: " + Environment.Version);
 
             GitDiscoveryResult git = _facts.GitDiscovery;
-            sections.Add(new DiagnosticsSection("Git",
+            AddSection(sections, "Git",
                 "Discovery: " + git.Summary + Environment.NewLine +
                 "Source: " + git.SourceName + Environment.NewLine +
                 "Path: " + Display(git.ExecutablePath) + Environment.NewLine +
                 "Version: " + Display(git.Version) + Environment.NewLine +
-                _ports.Git.Describe()));
+                _ports.Git.Describe());
 
-            sections.Add(new DiagnosticsSection("Repository",
+            AddSection(sections, "Repository",
                 "Path: " + Display(_facts.RepositoryPath) + Environment.NewLine +
                 "Branch: " + Display(_facts.Branch) + Environment.NewLine +
-                "Working tree: " + (_facts.IsWorkingTreeClean ? "clean" : "dirty")));
+                "Working tree: " + (_facts.IsWorkingTreeClean ? "clean" : "dirty"));
 
-            sections.Add(new DiagnosticsSection("Manifest",
+            AddSection(sections, "Manifest",
                 "Status: " + (_facts.ManifestValid ? "valid" : "not validated in this build") + Environment.NewLine +
-                "Required engine: " + Display(_facts.RequiredEngineVersion)));
+                "Required engine: " + Display(_facts.RequiredEngineVersion));
 
-            sections.Add(new DiagnosticsSection("Engine",
+            AddSection(sections, "Engine",
                 "Installed version: " + Display(_facts.InstalledEngineVersion) + Environment.NewLine +
-                "Matches manifest: " + (_facts.EngineMatchesRequired ? "yes" : "no")));
+                "Matches manifest: " + (_facts.EngineMatchesRequired ? "yes" : "no"));
 
-            sections.Add(new DiagnosticsSection("Network", _ports.Http.Describe()));
-            sections.Add(new DiagnosticsSection("Storage", _ports.FileSystem.Describe()));
-            sections.Add(new DiagnosticsSection("Processes", _ports.Processes.Describe()));
+            AddSection(sections, "Network", _ports.Http.Describe());
+            AddSection(sections, "Storage", _ports.FileSystem.Describe());
+            AddSection(sections, "Processes", _ports.Processes.Describe());
 
-            sections.Add(new DiagnosticsSection("Log",
+            AddSection(sections, "Log",
                 "Log path: " + Display(LogPath) + Environment.NewLine +
-                "Setup progress and failures are appended there."));
+                "Recent lines:" + Environment.NewLine +
+                ReadRecentLogLines());
 
             return new DiagnosticsReport(sections);
+        }
+
+        private const int RecentLogLineCount = 20;
+
+        // A bounded read keeps a pasted report small; an unreadable rolling log
+        // is a documented condition, not a reason to fail diagnostics.
+        private string ReadRecentLogLines()
+        {
+            try
+            {
+                IReadOnlyList<string> lines = _ports.FileSystem.ReadRecentLogLines(RecentLogLineCount);
+                if (lines == null || lines.Count == 0)
+                {
+                    return "(no log lines yet)";
+                }
+                return string.Join(Environment.NewLine, lines);
+            }
+            catch
+            {
+                return "(log unavailable)";
+            }
+        }
+
+        private static void AddSection(
+            List<DiagnosticsSection> sections, string title, string body)
+        {
+            sections.Add(new DiagnosticsSection(
+                title, DiagnosticsRedactor.Redact(body ?? string.Empty)));
         }
 
         // -- Internals ------------------------------------------------------
@@ -984,6 +1083,21 @@ namespace Launcher.Core
         private static string Display(string value)
         {
             return string.IsNullOrWhiteSpace(value) ? "unknown" : value;
+        }
+
+        private static string ActionLabel(LauncherAction action)
+        {
+            switch (action)
+            {
+                case LauncherAction.ChooseFolder: return "Change folder";
+                case LauncherAction.Setup: return "Setup";
+                case LauncherAction.Play: return "Play";
+                case LauncherAction.OpenEditor: return "Open Editor";
+                case LauncherAction.Update: return "Update";
+                case LauncherAction.OpenFolder: return "Open Folder";
+                case LauncherAction.Diagnostics: return "Diagnostics";
+                default: return action.ToString();
+            }
         }
 
         private void ReassessIfStable()
@@ -1041,6 +1155,17 @@ namespace Launcher.Core
             List<LauncherAction> enabled = new List<LauncherAction>(policy.EnabledActions);
             Dictionary<LauncherAction, string> disabled = new Dictionary<LauncherAction, string>();
 
+            // Every action that is not offered still owes the co-developer a
+            // sentence explaining why. Update replaces this generic reason with
+            // a specific one (branch, dirty tree, operation, running process).
+            foreach (LauncherAction action in Enum.GetValues(typeof(LauncherAction)))
+            {
+                if (!enabled.Contains(action))
+                {
+                    disabled[action] = ActionLabel(action) + " is disabled. " + policy.Reason;
+                }
+            }
+
             if (_state == LauncherState.Ready)
             {
                 ApplyUpdateGuard(enabled, disabled);
@@ -1056,7 +1181,9 @@ namespace Launcher.Core
                 _facts.GitDiscovery,
                 _gameCommand,
                 _gameLogPath,
-                _gameExitCode);
+                _gameExitCode,
+                _facts.AheadBy,
+                _facts.BehindBy);
 
             return new LauncherSnapshot(
                 _state, policy.Reason, enabled, disabled, status, _failure, _launcherVersion,

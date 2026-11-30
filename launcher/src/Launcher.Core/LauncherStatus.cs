@@ -14,7 +14,9 @@ namespace Launcher.Core
             GitDiscoveryResult gitDiscovery,
             string gameCommand = null,
             string gameLogPath = null,
-            int? gameExitCode = null)
+            int? gameExitCode = null,
+            int? aheadBy = null,
+            int? behindBy = null)
         {
             RepositoryPath = repositoryPath ?? string.Empty;
             Branch = branch ?? string.Empty;
@@ -26,6 +28,8 @@ namespace Launcher.Core
             GameCommand = gameCommand ?? string.Empty;
             GameLogPath = gameLogPath ?? string.Empty;
             GameExitCode = gameExitCode;
+            AheadBy = aheadBy;
+            BehindBy = behindBy;
         }
 
         public string RepositoryPath { get; private set; }
@@ -42,6 +46,12 @@ namespace Launcher.Core
         public string GameCommand { get; private set; }
         public string GameLogPath { get; private set; }
         public int? GameExitCode { get; private set; }
+
+        // Optional tracking counts: null means Git could not report an upstream
+        // on the last inspection. Both counts arrive together or not at all.
+        public int? AheadBy { get; private set; }
+        public int? BehindBy { get; private set; }
+        public bool HasAheadBehind { get { return AheadBy.HasValue && BehindBy.HasValue; } }
 
         public GitDiscoverySource GitSource { get { return GitDiscovery.Source; } }
         public string GitExecutablePath { get { return GitDiscovery.ExecutablePath; } }

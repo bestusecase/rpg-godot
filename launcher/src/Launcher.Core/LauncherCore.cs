@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Launcher.Core.Internal;
@@ -113,17 +114,68 @@ namespace Launcher.Core
         // Called when the window is activated. Re-reads the checkout so a
         // branch switch, commit, or dirty tree made in GitHub Desktop shows up
         // without restarting, and re-observes the game/editor the launcher
-        // started so an exit re-enables the actions immediately. This is
-        // read-only: engine and manifest facts stay as they were, and an
-        // in-progress operation or failure is preserved.
+        // started so an exit re-enables the actions immediately. It also
+        // re-reads the committed manifest, so pulling a branch that changes the
+        // engine pin surfaces EngineUpgradeRequired without another Setup. An
+        // existing failure is preserved until Retry, and this path never
+        // downloads anything.
         public LauncherSnapshot RefreshStatus()
         {
             PollTrackedProcess();
 
+            if (!TryInspectCanonicalCheckout("status-refresh"))
+            {
+                return BuildSnapshot();
+            }
+
+            // A manifest that disappeared or became invalid is a real failure:
+            // Setup cannot trust the checkout. Do not run this over an
+            // unrelated failure the co-developer has not retried yet, and never
+            // turn a running game/editor into Failed from a background refresh.
+            if (_state != LauncherState.Failed && !StatePolicy.IsTransient(_state))
+            {
+                LauncherSnapshot reading = ReadEngineManifest();
+                if (reading.State == LauncherState.Failed)
+                {
+                    return reading;
+                }
+            }
+            return BuildSnapshot();
+        }
+
+        // Cold start: restore the saved checkout, manifest, and verified engine
+        // cache from disk. Without this a finished setup reopens as SetupNeeded
+        // and makes the co-developer run Setup again. Read-only; it never
+        // downloads, installs, or discards anything.
+        public LauncherSnapshot Rehydrate()
+        {
+            PollTrackedProcess();
+
+            if (!TryInspectCanonicalCheckout("rehydrate"))
+            {
+                return BuildSnapshot();
+            }
+
+            LauncherSnapshot reading = ReadEngineManifest();
+            if (reading.State == LauncherState.Failed)
+            {
+                return reading;
+            }
+            RefreshInstalledEngineFacts();
+            ReassessIfStable();
+            return BuildSnapshot();
+        }
+
+        // Shared read-only inspection for activation refresh and cold start.
+        // Returns true only when a canonical checkout was found and its facts
+        // were applied. A folder that is not the canonical checkout is left
+        // alone rather than made Ready.
+        private bool TryInspectCanonicalCheckout(string logPrefix)
+        {
             string path = _facts.RepositoryPath;
             if (!_facts.PrerequisitesAvailable || !IsUsableFolderPath(path))
             {
-                return BuildSnapshot();
+                return false;
             }
 
             RepositoryInspection inspection;
@@ -133,17 +185,96 @@ namespace Launcher.Core
             }
             catch (Exception ex)
             {
-                AppendLog("status-refresh: " + ex.Message);
-                return BuildSnapshot();
+                AppendLog(logPrefix + ": " + ex.Message);
+                return false;
             }
 
             if (inspection == null || !inspection.IsRepository)
             {
-                return BuildSnapshot();
+                return false;
+            }
+            if (!inspection.HasCanonicalOrigin)
+            {
+                AppendLog(logPrefix + ": checkout at " + path + " is not the canonical project");
+                return false;
             }
 
             ApplyInspectionFacts(inspection);
-            return BuildSnapshot();
+            return true;
+        }
+
+        // Re-derives the installed-engine facts from the per-version cache.
+        // Cold start has no prior facts, so an existing verified engine must be
+        // discovered here. A corrupt cache stays untouched on this read-only
+        // path; a later Setup discards and replaces it.
+        private void RefreshInstalledEngineFacts()
+        {
+            if (_manifest == null || !_facts.ManifestValid)
+            {
+                return;
+            }
+
+            string version = _manifest.EngineVersion;
+            string versionPath;
+            string editorPath;
+            try
+            {
+                versionPath = _ports.FileSystem.EngineInstallPath(version);
+                editorPath = _ports.FileSystem.EngineExecutablePath(
+                    versionPath, _manifest.EditorExecutable);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("engine-cache: could not locate the cache: " + ex.Message);
+                return;
+            }
+
+            if (!_ports.FileSystem.DirectoryExists(versionPath)
+                || !_ports.FileSystem.FileExists(editorPath))
+            {
+                if (string.Equals(
+                    _facts.InstalledEngineVersion, version, StringComparison.Ordinal))
+                {
+                    _facts.EngineInstalled = false;
+                    _facts.InstalledEngineVersion = string.Empty;
+                }
+                _facts.EngineMatchesRequired = false;
+                return;
+            }
+
+            string reported;
+            try
+            {
+                reported = _ports.Processes.ReadEngineVersion(editorPath);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("engine-cache: could not verify " + editorPath + ": " + ex.Message);
+                _facts.EngineInstalled = false;
+                _facts.EngineMatchesRequired = false;
+                return;
+            }
+
+            if (IsExpectedEngineVersion(reported, version))
+            {
+                AcceptInstalledEngine(version);
+                AppendLog("engine-cache: verified cached engine " + version);
+                return;
+            }
+
+            AppendLog("engine-cache: cached " + version + " reports '" +
+                Display(reported) + "'");
+            if (string.IsNullOrWhiteSpace(reported))
+            {
+                _facts.EngineInstalled = false;
+                _facts.InstalledEngineVersion = string.Empty;
+            }
+            else
+            {
+                _facts.EngineInstalled = true;
+                _facts.InstalledEngineVersion = reported;
+            }
+            _facts.EngineMatchesRequired = false;
         }
 
         // Opens the repository in the OS file explorer. The gate lives here so
@@ -302,6 +433,30 @@ namespace Launcher.Core
 
                 if (inspection != null)
                 {
+                    // A killed clone can leave a valid-looking .git directory
+                    // without the rest of the checkout. Requiring the committed
+                    // manifest before reuse keeps that partial tree from being
+                    // accepted and then failing later with a confusing error.
+                    string manifest;
+                    try
+                    {
+                        manifest = _ports.FileSystem.ReadEngineManifest(folder);
+                    }
+                    catch (Exception ex)
+                    {
+                        return FailSetupStep("repository-check",
+                            "Could not check the existing clone for the engine manifest: " + ex.Message);
+                    }
+                    if (string.IsNullOrWhiteSpace(manifest))
+                    {
+                        return FailSetupStep("repository-check",
+                            "The existing canonical clone at '" + folder +
+                            "' is incomplete or checked out to a branch without " +
+                            "launcher/engine-manifest.json. Nothing was changed. " +
+                            "Switch to main in GitHub Desktop, choose an empty folder, " +
+                            "or choose a complete clone.");
+                    }
+
                     ApplyInspectionFacts(inspection);
                     _repositorySource = RepositorySource.Reused;
                     _progressMessage = "Using the existing clone at " + folder;
@@ -329,37 +484,79 @@ namespace Launcher.Core
                 return CompleteTransient();
             }
 
-            GitCloneRequest request = new GitCloneRequest(LauncherProject.CanonicalOriginUrl, folder);
-            CloneOutcome outcome = _ports.Git.Clone(
-                request, new ProgressForwarder(this, progress), cancellationToken);
+            // The destination was checked to be empty before this method runs.
+            // If the clone does not finish, remove what Git left behind so a
+            // retry starts clean instead of reusing a partial .git directory.
+            bool mayHavePartialClone = false;
+            try
+            {
+                GitCloneRequest request = new GitCloneRequest(
+                    LauncherProject.CanonicalOriginUrl, folder);
+                mayHavePartialClone = true;
+                CloneOutcome outcome = _ports.Git.Clone(
+                    request, new ProgressForwarder(this, progress), cancellationToken);
 
-            if (outcome == null)
-            {
-                return FailSetupStep("clone", "Git returned no result.");
-            }
-            if (outcome.Canceled || cancellationToken.IsCancellationRequested)
-            {
-                _progressMessage = "Clone canceled. You can retry when you are ready.";
-                AppendLog("clone: canceled");
+                if (outcome == null)
+                {
+                    DiscardPartialClone(folder);
+                    return FailSetupStep("clone", "Git returned no result.");
+                }
+                if (outcome.Canceled || cancellationToken.IsCancellationRequested)
+                {
+                    DiscardPartialClone(folder);
+                    _progressMessage = "Clone canceled. You can retry when you are ready.";
+                    AppendLog("clone: canceled");
+                    return CompleteTransient();
+                }
+                if (!outcome.Succeeded)
+                {
+                    DiscardPartialClone(folder);
+                    return FailSetupStep("clone", outcome.Message);
+                }
+                mayHavePartialClone = false;
+
+                _facts.RepositoryReady = true;
+                _facts.RepositoryPath = folder;
+                // The canonical repository's default branch is main. A later ticket
+                // refines this from the checkout when it collects branch facts.
+                _facts.Branch = "main";
+                _facts.IsMainBranch = true;
+                _facts.IsWorkingTreeClean = true;
+                _facts.IsOperationInProgress = false;
+                _repositorySource = RepositorySource.Cloned;
+                _progressMessage = "Clone complete.";
+                AppendLog("clone: succeeded at " + folder);
                 return CompleteTransient();
             }
-            if (!outcome.Succeeded)
+            catch (Exception ex)
             {
-                return FailSetupStep("clone", outcome.Message);
+                if (mayHavePartialClone)
+                {
+                    DiscardPartialClone(folder);
+                }
+                return FailSetupStep("clone", ex.Message);
             }
+        }
 
-            _facts.RepositoryReady = true;
-            _facts.RepositoryPath = folder;
-            // The canonical repository's default branch is main. A later ticket
-            // refines this from the checkout when it collects branch facts.
-            _facts.Branch = "main";
-            _facts.IsMainBranch = true;
-            _facts.IsWorkingTreeClean = true;
-            _facts.IsOperationInProgress = false;
-            _repositorySource = RepositorySource.Cloned;
-            _progressMessage = "Clone complete.";
-            AppendLog("clone: succeeded at " + folder);
-            return CompleteTransient();
+        // Only reached for a destination that was empty before the clone began,
+        // so removing it cannot discard co-developer work. The cleanup is best
+        // effort: the original failure is reported even if deletion is blocked.
+        private void DiscardPartialClone(string folder)
+        {
+            try
+            {
+                _ports.FileSystem.DeleteDirectory(folder);
+                if (_ports.FileSystem.DirectoryExists(folder))
+                {
+                    AppendLog("clone: partial clone could not be removed from " + folder);
+                    return;
+                }
+                AppendLog("clone: removed partial clone at " + folder);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("clone: could not remove partial clone at " + folder + ": " + ex.Message);
+            }
         }
 
         // A failed step always names itself and points at the rolling log.
@@ -564,25 +761,35 @@ namespace Launcher.Core
 
                 // Cache versions rather than overwriting: a complete cached
                 // version is reused after its executable proves its version.
-                if (_ports.FileSystem.DirectoryExists(versionPath)
-                    && _ports.FileSystem.FileExists(editorPath))
+                // A corrupt or partial cache at the expected version path is
+                // discarded, so Retry can recover without manual cleanup.
+                if (_ports.FileSystem.DirectoryExists(versionPath))
                 {
                     if (cancellationToken.IsCancellationRequested)
                     {
                         return CancelEngineInstall();
                     }
-                    string cached = _ports.Processes.ReadEngineVersion(editorPath);
-                    if (!IsExpectedEngineVersion(cached, version))
+                    string cached = _ports.FileSystem.FileExists(editorPath)
+                        ? _ports.Processes.ReadEngineVersion(editorPath)
+                        : string.Empty;
+                    if (IsExpectedEngineVersion(cached, version))
+                    {
+                        AcceptInstalledEngine(version);
+                        _progressMessage = "Using the verified cached engine " + version + ".";
+                        AppendLog("engine-install: reused cached engine at " + versionPath);
+                        return CompleteTransient();
+                    }
+
+                    AppendLog("engine-install: discarding invalid cached engine at " +
+                        versionPath + " (reported '" + Display(cached) + "')");
+                    _ports.FileSystem.DeleteDirectory(versionPath);
+                    if (_ports.FileSystem.DirectoryExists(versionPath))
                     {
                         return FailSetupStep("engine-install",
                             "The cached engine at '" + versionPath +
-                            "' reports version '" + Display(cached) + "' instead of " + version +
-                            ". It was left untouched; install the required version instead.");
+                            "' did not verify and could not be removed. " +
+                            "Close any running Godot process and retry.");
                     }
-                    AcceptInstalledEngine(version);
-                    _progressMessage = "Using the verified cached engine " + version + ".";
-                    AppendLog("engine-install: reused cached engine at " + versionPath);
-                    return CompleteTransient();
                 }
 
                 if (cancellationToken.IsCancellationRequested)
@@ -1200,7 +1407,7 @@ namespace Launcher.Core
                 "OS: " + Environment.OSVersion + Environment.NewLine +
                 "Architecture: " + (Environment.Is64BitOperatingSystem ? "x64" : "x86") +
                 " (process: " + (Environment.Is64BitProcess ? "x64" : "x86") + ")" + Environment.NewLine +
-                ".NET: " + Environment.Version);
+                ".NET: " + DotNetFrameworkDescription());
 
             GitDiscoveryResult git = _facts.GitDiscovery;
             AddSection(sections, "Git",
@@ -1263,6 +1470,40 @@ namespace Launcher.Core
                 title, DiagnosticsRedactor.Redact(body ?? string.Empty)));
         }
 
+        // On .NET Framework Environment.Version is the CLR 4.0.30319 build, not
+        // the 4.8 runtime the launcher targets. Report the assembly's target
+        // framework and keep the CLR build in parentheses for troubleshooting.
+        private static string DotNetFrameworkDescription()
+        {
+            string target = null;
+            try
+            {
+                object[] attributes = typeof(LauncherCore).Assembly.GetCustomAttributes(
+                    typeof(TargetFrameworkAttribute), false);
+                if (attributes.Length > 0)
+                {
+                    target = ((TargetFrameworkAttribute)attributes[0]).FrameworkName;
+                }
+            }
+            catch
+            {
+                target = null;
+            }
+
+            string clr = Environment.Version.ToString();
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                return "CLR " + clr;
+            }
+
+            const string Marker = "Version=v";
+            int index = target.IndexOf(Marker, StringComparison.Ordinal);
+            string framework = index >= 0
+                ? target.Substring(index + Marker.Length)
+                : target;
+            return framework + " (CLR " + clr + ")";
+        }
+
         // -- Internals ------------------------------------------------------
 
         private static string Display(string value)
@@ -1319,11 +1560,7 @@ namespace Launcher.Core
             {
                 return LauncherState.PrerequisitesMissing;
             }
-            if (!facts.RepositoryReady || !facts.ManifestValid)
-            {
-                return LauncherState.SetupNeeded;
-            }
-            if (!facts.EngineInstalled)
+            if (!facts.RepositoryReady || !facts.ManifestValid || !facts.EngineInstalled)
             {
                 return LauncherState.SetupNeeded;
             }
@@ -1349,6 +1586,17 @@ namespace Launcher.Core
                 {
                     disabled[action] = ActionLabel(action) + " is disabled. " + policy.Reason;
                 }
+            }
+
+            // Open Folder is useful while setup is broken, but only once there
+            // is a checkout to show. Policy enables it for setup/failed states;
+            // this check keeps it disabled before the first clone.
+            if (!_facts.RepositoryReady
+                && enabled.Remove(LauncherAction.OpenFolder))
+            {
+                disabled[LauncherAction.OpenFolder] =
+                    "Open Folder is disabled until the repository checkout is available. " +
+                    policy.Reason;
             }
 
             // A process the launcher started owns the checkout: no second game
@@ -1405,8 +1653,12 @@ namespace Launcher.Core
                 return;
             }
             enabled.Remove(action);
+            string suffix = action == LauncherAction.Update
+                ? " Wait for it to exit before updating; branches and commits stay in GitHub Desktop."
+                : string.Empty;
             disabled[action] = label +
-                " is disabled while the game or editor the launcher started is still running.";
+                " is disabled while the game or editor the launcher started is still running." +
+                suffix;
         }
 
         // Update is intentionally conservative: clean main, no in-progress Git
@@ -1424,7 +1676,8 @@ namespace Launcher.Core
             }
             else if (_facts.IsOperationInProgress)
             {
-                reason = "Update is disabled while a Git operation is in progress.";
+                reason = "Update is disabled while a Git operation is in progress. " +
+                    "Finish or abort it in GitHub Desktop first.";
             }
             else if (_facts.IsGameOrEditorRunning)
             {

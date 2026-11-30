@@ -39,14 +39,20 @@ namespace Launcher.Core.Internal
                 case LauncherState.PrerequisitesMissing:
                     return new StatePolicyEntry(
                         "Git is required to clone the project repository. Nothing has been downloaded yet. " +
-                        "Install Git for Windows, or use the GitHub Desktop link below; setup stays blocked until Git is found.",
+                        "Install Git for Windows, or use the GitHub Desktop link below; setup stays blocked until Git is found. " +
+                        "After Git is installed, Setup clones the repository and downloads the pinned engine, " +
+                        LauncherPrerequisites.PinnedEngineSummary + ".",
                         LauncherPrerequisites.GitHubDesktopDownloadLabel,
                         LauncherPrerequisites.GitHubDesktopDownloadUrl,
                         LauncherAction.Diagnostics);
                 case LauncherState.SetupNeeded:
                     return new StatePolicyEntry(
-                        "Choose where the project lives if you have not already, then run Setup to clone or reuse the repository. Setup is still required before the engine is ready.",
-                        LauncherAction.ChooseFolder, LauncherAction.Setup, LauncherAction.Diagnostics);
+                        "Choose where the project lives if you have not already, then run Setup to clone or reuse the repository. " +
+                        "Setup then downloads and verifies the pinned engine, " +
+                        LauncherPrerequisites.PinnedEngineSummary + ", before Play is available. " +
+                        "Open Folder is available whenever a checkout already exists.",
+                        LauncherAction.ChooseFolder, LauncherAction.Setup,
+                        LauncherAction.OpenFolder, LauncherAction.Diagnostics);
                 case LauncherState.Cloning:
                     return new StatePolicyEntry(
                         "Cloning the project repository...",
@@ -67,19 +73,21 @@ namespace Launcher.Core.Internal
                 case LauncherState.EngineUpgradeRequired:
                     return new StatePolicyEntry(
                         "The engine manifest requires a newer Godot version. Run Setup before playing.",
-                        LauncherAction.Setup, LauncherAction.Diagnostics);
+                        LauncherAction.Setup, LauncherAction.OpenFolder, LauncherAction.Diagnostics);
                 case LauncherState.Launching:
                     return new StatePolicyEntry(
                         "Starting the pinned Godot engine...",
                         LauncherAction.Diagnostics);
                 case LauncherState.Running:
                     return new StatePolicyEntry(
-                        "The game or editor is running. Update stays disabled until it exits.",
+                        "The game or editor is running. Update stays disabled until it exits; " +
+                        "branches and commits stay in GitHub Desktop.",
                         LauncherAction.Diagnostics);
                 case LauncherState.Failed:
                     return new StatePolicyEntry(
                         "A step failed. Retry it, change the folder, or open diagnostics for details.",
-                        LauncherAction.ChooseFolder, LauncherAction.Setup, LauncherAction.Diagnostics);
+                        LauncherAction.ChooseFolder, LauncherAction.Setup,
+                        LauncherAction.OpenFolder, LauncherAction.Diagnostics);
                 default:
                     return new StatePolicyEntry(
                         "The launcher is in an unknown state. Open diagnostics for details.",

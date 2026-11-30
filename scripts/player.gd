@@ -25,6 +25,10 @@ const CARRY_GEOMETRY_LIFT := 0.02
 const CARRY_RAISE_LIMIT := 1.25
 const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 const SLAM_BOX_HEIGHT := 3.0
+const CHEST_HEIGHT := 1.0
+const AIR_SLASH_CHEST_HEIGHT := 1.1
+const LIGHT_MIN_DOT := 0.1
+const FINISHER_MIN_DOT := -0.1
 
 @export_group("Health")
 @export var max_health: float = 100.0
@@ -112,6 +116,7 @@ const SLAM_BOX_HEIGHT := 3.0
 @export var air_slash_active: float = 0.10
 @export var air_slash_recovery: float = 0.25
 
+@onready var hit_zone: HitZone = $HitZone
 @onready var visual: Node3D = $Visual
 @onready var body_mesh: MeshInstance3D = $Visual/Body
 @onready var facing_mesh: MeshInstance3D = $Visual/Facing
@@ -163,6 +168,7 @@ var _skill_target: Node3D
 var _skill_hit_ids := {}
 var _skill_carried: Array = []
 
+var _hit_zone_kind := ""
 var _swing_tween: Tween
 var _body_mat: StandardMaterial3D
 var _base_body_color := Color(0.30, 0.45, 0.72)
@@ -250,6 +256,7 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_sync_hit_zone()
 	if state == State.DEAD:
 		return
 
@@ -286,6 +293,111 @@ func _physics_process(delta: float) -> void:
 	_update_attack(delta)
 	_update_air_slash(delta)
 	_move(delta)
+
+
+## Visibility and shape are derived from the live phase every physics tick so
+## cancels, stuns, carries, death, and overlapping attack windows can never leave
+## a stale or mismatched volume behind.
+func _sync_hit_zone() -> void:
+	var kind := _active_hit_zone_kind()
+	if kind == "":
+		_hit_zone_kind = ""
+		hit_zone.hide_zone()
+		return
+	if kind != _hit_zone_kind:
+		_hit_zone_kind = kind
+		_configure_hit_zone(kind)
+	hit_zone.visible = true
+
+
+## One volume per actor means an overlapping air slash and ground combo must
+## agree on which active window owns the visual. The ground attack wins because
+## it can only begin after the air slash has started.
+func _active_hit_zone_kind() -> String:
+	if state == State.DEAD:
+		return ""
+	if _attack_active and _attack_phase == AttackPhase.ACTIVE:
+		return "attack_finisher" if _attack_index == 2 else "attack_light"
+	if _air_slash_active and _air_slash_phase == AttackPhase.ACTIVE:
+		return "air_slash"
+	if state == State.SKILL and _active_skill != null:
+		match _active_skill.behavior:
+			SkillDef.Behavior.JUMP_SLAM:
+				return "slam" if _skill_phase == SkillPhase.IMPACT else ""
+			_:
+				return "skill" if _skill_phase == SkillPhase.ACTIVE else ""
+	return ""
+
+
+func _configure_hit_zone(kind: String) -> void:
+	match kind:
+		"attack_light":
+			hit_zone.show_sphere(
+				light_range,
+				CHEST_HEIGHT,
+				rad_to_deg(acos(LIGHT_MIN_DOT)) * 2.0,
+				_attack_forward(),
+				vertical_hit_band
+			)
+		"attack_finisher":
+			hit_zone.show_sphere(
+				finisher_range,
+				CHEST_HEIGHT,
+				rad_to_deg(acos(FINISHER_MIN_DOT)) * 2.0,
+				_attack_forward(),
+				vertical_hit_band
+			)
+		"air_slash":
+			hit_zone.show_cone(
+				air_slash_range,
+				AIR_SLASH_CHEST_HEIGHT,
+				air_slash_arc_degrees,
+				_air_slash_dir
+			)
+		"slam":
+			hit_zone.show_box(
+				_active_skill.line_width,
+				SLAM_BOX_HEIGHT,
+				_active_skill.line_length,
+				_active_skill.line_offset,
+				_skill_dir,
+				vertical_hit_band,
+				CHEST_HEIGHT
+			)
+		"skill":
+			match _active_skill.behavior:
+				SkillDef.Behavior.DASH:
+					hit_zone.show_sphere(
+						_active_skill.dash_hit_radius,
+						CHEST_HEIGHT,
+						180.0,
+						_skill_dir,
+						vertical_hit_band
+					)
+				SkillDef.Behavior.RADIAL:
+					hit_zone.show_sphere(
+						_active_skill.radius,
+						CHEST_HEIGHT,
+						360.0,
+						_skill_dir,
+						vertical_hit_band
+					)
+				SkillDef.Behavior.OVERHEAD:
+					hit_zone.show_sphere(
+						_active_skill.range,
+						CHEST_HEIGHT,
+						360.0,
+						_skill_dir,
+						vertical_hit_band
+					)
+				SkillDef.Behavior.CHARGED_ARC:
+					hit_zone.show_sphere(
+						_active_skill.range,
+						CHEST_HEIGHT,
+						_active_skill.arc_degrees,
+						_skill_dir,
+						vertical_hit_band
+					)
 
 
 func _tick_skill_cooldowns(delta: float) -> void:
@@ -428,10 +540,12 @@ func _update_air_slash(delta: float) -> void:
 		AttackPhase.WINDUP:
 			_air_slash_phase = AttackPhase.ACTIVE
 			_air_slash_timer = air_slash_active
+			_sync_hit_zone()
 			_perform_air_slash_hit()
 		AttackPhase.ACTIVE:
 			_air_slash_phase = AttackPhase.RECOVERY
 			_air_slash_timer = air_slash_recovery
+			_sync_hit_zone()
 		AttackPhase.RECOVERY:
 			_air_slash_active = false
 
@@ -441,6 +555,7 @@ func _cancel_air_slash() -> void:
 		return
 	_air_slash_active = false
 	_air_slash_timer = 0.0
+	_sync_hit_zone()
 	_reset_sword()
 
 
@@ -503,6 +618,7 @@ func _start_skill(slot: int, skill: SkillDef) -> void:
 
 	if skill.behavior != SkillDef.Behavior.DASH:
 		_play_skill_swing(skill)
+	_sync_hit_zone()
 
 
 func _process_skill(delta: float) -> void:
@@ -559,10 +675,12 @@ func _process_timed_skill(delta: float) -> void:
 				_skill_phase = SkillPhase.ACTIVE
 				_skill_timer = _active_skill.active_time
 				visual.rotation.y = _yaw_for_dir(_skill_dir)
+				_sync_hit_zone()
 				_perform_skill_hit()
 			SkillPhase.ACTIVE:
 				_skill_phase = SkillPhase.RECOVERY
 				_skill_timer = _active_skill.recovery_time
+				_sync_hit_zone()
 			SkillPhase.RECOVERY:
 				_finish_skill()
 				return
@@ -721,6 +839,7 @@ func _process_jump_slam(delta: float) -> void:
 			if _skill_timer <= 0.0:
 				_skill_phase = SkillPhase.RECOVERY
 				_skill_timer = skill.recovery_time
+				_sync_hit_zone()
 		SkillPhase.RECOVERY:
 			_skill_timer -= delta
 			_plant_and_fall(delta)
@@ -732,6 +851,7 @@ func _enter_slam_impact() -> void:
 	_skill_phase = SkillPhase.IMPACT
 	_skill_timer = _active_skill.active_time
 	velocity = Vector3.ZERO
+	_sync_hit_zone()
 	_perform_slam_hit()
 
 
@@ -807,7 +927,7 @@ func _perform_skill_hit() -> void:
 
 
 func _perform_air_slash_hit() -> void:
-	var chest := global_position + Vector3.UP * 1.1
+	var chest := global_position + Vector3.UP * AIR_SLASH_CHEST_HEIGHT
 	var aim := _air_slash_dir
 	var min_dot := cos(deg_to_rad(air_slash_arc_degrees * 0.5))
 	var hit_any := false
@@ -853,11 +973,13 @@ func _finish_skill() -> void:
 	state = State.NORMAL
 	velocity = Vector3.ZERO
 	_clear_skill_state()
+	_sync_hit_zone()
 
 
 func _cancel_skill() -> void:
 	_release_carried()
 	_clear_skill_state()
+	_sync_hit_zone()
 
 
 func _clear_skill_state() -> void:
@@ -902,10 +1024,12 @@ func _update_attack(delta: float) -> void:
 		AttackPhase.WINDUP:
 			_attack_phase = AttackPhase.ACTIVE
 			_attack_timer = finisher_active if _attack_index == 2 else light_active
+			_sync_hit_zone()
 			_perform_hit()
 		AttackPhase.ACTIVE:
 			_attack_phase = AttackPhase.RECOVERY
 			_attack_timer = finisher_recovery if _attack_index == 2 else light_recovery
+			_sync_hit_zone()
 		AttackPhase.RECOVERY:
 			_attack_active = false
 			_combo_grace = combo_window
@@ -916,7 +1040,10 @@ func _update_attack(delta: float) -> void:
 
 
 func _perform_hit() -> void:
-	var enemies := _enemies_in_range(finisher_range if _attack_index == 2 else light_range, -0.1 if _attack_index == 2 else 0.1)
+	var enemies := _enemies_in_range(
+		finisher_range if _attack_index == 2 else light_range,
+		FINISHER_MIN_DOT if _attack_index == 2 else LIGHT_MIN_DOT
+	)
 
 	if _attack_index < 2:
 		var nearest := _best_aim_target(enemies)
@@ -965,6 +1092,7 @@ func _cancel_attack() -> void:
 	_attack_index = 0
 	_attack_buffer = 0.0
 	_combo_grace = 0.0
+	_sync_hit_zone()
 	_reset_sword()
 
 
@@ -1180,7 +1308,7 @@ func _aim_perpendicular(point: Vector3, origin: Vector3, dir: Vector3) -> float:
 
 
 func _shape_query(radius: float) -> Array:
-	return _shape_query_at(global_position + Vector3.UP * 1.0, radius)
+	return _shape_query_at(global_position + Vector3.UP * CHEST_HEIGHT, radius)
 
 
 func _shape_query_at(center: Vector3, radius: float) -> Array:
@@ -1330,7 +1458,7 @@ func is_airborne() -> bool:
 
 
 func get_aim_point() -> Vector3:
-	return global_position + Vector3.UP * 1.0
+	return global_position + Vector3.UP * CHEST_HEIGHT
 
 
 func _die() -> void:
@@ -1340,6 +1468,7 @@ func _die() -> void:
 	_cancel_skill()
 	_cancel_air_slash()
 	_cancel_attack()
+	hit_zone.hide_zone()
 	velocity = Vector3.ZERO
 	collision_layer = 0
 	collision_mask = 0

@@ -11,6 +11,8 @@ signal aggro_changed(active: bool)
 enum State { CHASE, WINDUP, ACTIVE, RECOVER, STUN, CARRIED, DEAD, IDLE, RETURN }
 
 const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
+## The small buffer between attack_range and the actual swing reach.
+const REACH_PADDING := 0.45
 
 @export_group("Stats")
 @export var max_health: float = 80.0
@@ -42,6 +44,7 @@ const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
 @export var weapon_length: float = 0.7
 @export var carried_release_stun: float = 0.8
 
+@onready var hit_zone: HitZone = $HitZone
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D
 @onready var visual: Node3D = $Visual
 @onready var body_mesh: MeshInstance3D = $Visual/Body
@@ -199,6 +202,7 @@ func apply_weakness(duration: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_sync_hit_zone()
 	_tick_weakness(delta)
 	if state == State.DEAD or state == State.CARRIED:
 		return
@@ -284,6 +288,7 @@ func _begin_return() -> void:
 	_lost_sight_time = 0.0
 	velocity.x = 0.0
 	velocity.z = 0.0
+	hit_zone.hide_zone()
 	_set_telegraph(false)
 	_reset_weapon()
 	_apply_body_color()
@@ -296,6 +301,7 @@ func _enter_idle() -> void:
 	_lost_sight_time = 0.0
 	velocity.x = 0.0
 	velocity.z = 0.0
+	hit_zone.hide_zone()
 	_set_telegraph(false)
 	_reset_weapon()
 
@@ -325,7 +331,7 @@ func _tick_chase(delta: float) -> void:
 	var flat_distance := _flat_distance_to_target()
 	var vertical_gap := absf(target.global_position.y - global_position.y)
 	var move_dir := _path_dir_to(target.global_position)
-	var can_reach := flat_distance <= attack_range + 0.45 \
+	var can_reach := flat_distance <= attack_range + REACH_PADDING \
 		and vertical_gap <= vertical_hit_band \
 		and _has_line_of_sight()
 
@@ -356,6 +362,7 @@ func _tick_windup(delta: float) -> void:
 	if state_timer <= 0.0:
 		state = State.ACTIVE
 		state_timer = active_time
+		hit_zone.show_half_cylinder(attack_range + REACH_PADDING, vertical_hit_band, _facing_dir())
 		_strike()
 		_swing_weapon()
 		_set_telegraph(false)
@@ -368,6 +375,7 @@ func _tick_active(delta: float) -> void:
 	if state_timer <= 0.0:
 		state = State.RECOVER
 		state_timer = recovery_time
+		hit_zone.hide_zone()
 
 
 func _tick_recover(delta: float) -> void:
@@ -405,12 +413,10 @@ func _strike() -> void:
 		return
 	var dir := _flat_dir_to_target()
 	var distance := _flat_distance_to_target()
-	var facing := -visual.global_transform.basis.z
-	facing.y = 0.0
-	facing = facing.normalized()
+	var facing := _facing_dir()
 	var vertical_gap := absf(target.global_position.y - global_position.y)
 
-	if distance <= attack_range + 0.45 \
+	if distance <= attack_range + REACH_PADDING \
 		and facing.dot(dir) >= 0.0 \
 		and vertical_gap <= vertical_hit_band \
 		and _has_line_of_sight():
@@ -438,6 +444,19 @@ func _target_is_alive() -> bool:
 	if target.has_method("is_alive"):
 		return target.is_alive()
 	return true
+
+
+## The flat facing used by both the swing hit test and its visual zone.
+func _facing_dir() -> Vector3:
+	var facing := -visual.global_transform.basis.z
+	facing.y = 0.0
+	if facing.length_squared() < 0.0001:
+		return Vector3.FORWARD
+	return facing.normalized()
+
+
+func _sync_hit_zone() -> void:
+	hit_zone.visible = not _dead and state == State.ACTIVE
 
 
 func _flat_dir_to_target() -> Vector3:
@@ -558,6 +577,7 @@ func _enter_stun(duration: float, impulse: Vector3) -> void:
 	state = State.STUN
 	state_timer = maxf(previous, duration)
 	knockback = Vector3(impulse.x, 0.0, impulse.z)
+	hit_zone.hide_zone()
 	_set_telegraph(false)
 	_reset_weapon()
 	_apply_body_color()
@@ -573,6 +593,7 @@ func begin_carry(_carrier: Node3D) -> bool:
 	collision_mask = 0
 	velocity = Vector3.ZERO
 	knockback = Vector3.ZERO
+	hit_zone.hide_zone()
 	_set_telegraph(false)
 	_reset_weapon()
 	_apply_body_color()
@@ -590,6 +611,7 @@ func release_from_carry(direction: Vector3, stun_time: float = -1.0) -> void:
 	collision_mask = 1
 	state = State.STUN
 	state_timer = carried_release_stun if stun_time < 0.0 else stun_time
+	hit_zone.hide_zone()
 	_apply_body_color()
 
 
@@ -664,6 +686,7 @@ func _die() -> void:
 	health = 0.0
 	collision_layer = 0
 	collision_mask = 0
+	hit_zone.hide_zone()
 	_set_telegraph(false)
 	_reset_weapon()
 	if _health_bar != null:

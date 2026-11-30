@@ -82,15 +82,18 @@ const SLAM_BOX_HEIGHT := 3.0
 @export var light_strafe_multiplier: float = 0.6
 @export var combo_window: float = 0.6
 @export var input_buffer_time: float = 0.3
-@export var light_stun: float = 0.5
-@export var finisher_stun: float = 1.0
+## Basic attacks deal damage and knockback but never stun. Weapon skills are
+## the only attacks that interrupt enemy actions.
+@export var light_stun: float = 0.0
+@export var finisher_stun: float = 0.0
 @export var finisher_knockback: float = 10.0
 ## Player melee attacks only reach targets within this vertical gap.
 @export var vertical_hit_band: float = 1.2
 
 @export_group("Air Slash")
 @export var air_slash_damage: float = 12.0
-@export var air_slash_stun: float = 0.5
+## The air slash is part of the basic LMB kit, so it never stuns.
+@export var air_slash_stun: float = 0.0
 @export var air_slash_knockback: float = 2.5
 @export var air_slash_range: float = 2.8
 @export var air_slash_arc_degrees: float = 130.0

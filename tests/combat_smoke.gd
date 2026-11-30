@@ -133,18 +133,19 @@ func _test_combo() -> void:
 	player.camera_yaw.rotation.y = 0.0
 	player.visual.rotation.y = 0.0
 	await _wait(0.1)
+	_check(player.light_stun == 0.0 and player.finisher_stun == 0.0, "basic attacks are configured without stun")
 
 	grunt1.global_position = Vector3(0.0, 0.05, -1.1)
 	await _press("attack")
 	await _wait(0.2)
-	_check(grunt1.health == 28.0, "first light deals 12 (got %.1f)" % grunt1.health)
-	_check(grunt1.is_stunned(), "first light stuns the grunt")
-	_check(grunt2.health == 40.0, "first light is single-target")
+	_check(grunt1.health == 68.0, "first light deals 12 (got %.1f)" % grunt1.health)
+	_check(not grunt1.is_stunned(), "first light does not stun the grunt")
+	_check(grunt2.health == 80.0, "first light is single-target")
 
 	await _wait_until_attack_idle()
 	await _press("attack")
 	await _wait(0.2)
-	_check(grunt1.health == 14.0, "second light deals 14 (got %.1f)" % grunt1.health)
+	_check(grunt1.health == 54.0, "second light deals 14 (got %.1f)" % grunt1.health)
 
 	await _wait_until_attack_idle()
 	_park_all_except([grunt1, grunt2, grunt3])
@@ -153,10 +154,11 @@ func _test_combo() -> void:
 	grunt3.global_position = Vector3(-1.2, 0.05, -1.8)
 	await _press("attack")
 	await _wait(0.3)
-	_check(not grunt1.is_alive(), "finisher kills the damaged grunt")
-	_check(grunt2.health == 5.0, "finisher hits grunt 2 in the arc (got %.1f)" % grunt2.health)
-	_check(grunt3.health == 5.0, "finisher hits grunt 3 in the arc (got %.1f)" % grunt3.health)
-	_check(brute.health == 160.0, "parked brute was not hit")
+	_check(grunt1.health == 19.0, "finisher leaves the damaged grunt at 19 (got %.1f)" % grunt1.health)
+	_check(grunt2.health == 45.0, "finisher hits grunt 2 in the arc (got %.1f)" % grunt2.health)
+	_check(grunt3.health == 45.0, "finisher hits grunt 3 in the arc (got %.1f)" % grunt3.health)
+	_check(not grunt2.is_stunned(), "finisher does not stun the grunts")
+	_check(brute.health == 320.0, "parked brute was not hit")
 
 
 func _test_camera_framing() -> void:
@@ -210,8 +212,8 @@ func _test_reticle_targeting() -> void:
 	var near: Node = _enemy("Grunt3")
 	far.global_position = Vector3(0.75, 0.05, -2.2)
 	near.global_position = Vector3(0.0, 0.05, -1.2)
-	far.health = 40.0
-	near.health = 40.0
+	far.health = 80.0
+	near.health = 80.0
 	far.state = 0
 	near.state = 0
 
@@ -230,8 +232,8 @@ func _test_reticle_targeting() -> void:
 
 	await _press("attack")
 	await _wait(0.35)
-	_check(far.health == 28.0, "light hits the reticle target at range (got %.1f)" % far.health)
-	_check(near.health == 40.0, "light ignores the closer enemy that is off the reticle")
+	_check(far.health == 68.0, "light hits the reticle target at range (got %.1f)" % far.health)
+	_check(near.health == 80.0, "light ignores the closer enemy that is off the reticle")
 
 	player._cancel_attack()
 	player._combo_grace = 0.0
@@ -244,15 +246,15 @@ func _test_brute_stun_rules() -> void:
 	var brute: Node = _enemy("Brute")
 	_park_all_except([brute])
 	brute.global_position = Vector3(0.0, 0.05, -2.0)
-	brute.health = 160.0
+	brute.health = 320.0
 
 	brute.apply_hit(12.0, 0.5, Vector3.ZERO, "light")
-	_check(brute.health == 148.0, "light damages the brute")
+	_check(brute.health == 308.0, "light damages the brute")
 	_check(not brute.is_stunned(), "brute ignores light-hit stun")
 
-	brute.apply_hit(35.0, 1.0, Vector3.ZERO, "finisher")
-	_check(brute.is_stunned(), "finisher stuns the brute")
-	_check(brute.knockback.length() < 0.01, "brute finisher has no knockback")
+	brute.apply_hit(35.0, 1.0, Vector3.ZERO, "charged")
+	_check(brute.is_stunned(), "weapon skills stun the brute")
+	_check(brute.knockback.length() < 0.01, "brute skills have no knockback")
 
 	brute.apply_hit(25.0, 0.5, Vector3.RIGHT, "dash")
 	_check(brute.is_stunned(), "dash briefly stuns the brute")
@@ -263,7 +265,7 @@ func _test_dash_carry() -> void:
 	var grunt: Node = _enemy("Grunt2")
 	var brute: Node = _enemy("Brute")
 	_park_all_except([grunt])
-	grunt.health = 40.0
+	grunt.health = 80.0
 	grunt.global_position = Vector3(0.0, 0.05, -3.0)
 	brute.global_position = Vector3(12.0, 0.05, 12.0)
 
@@ -275,7 +277,7 @@ func _test_dash_carry() -> void:
 	await _press("skill_1")
 	await _wait(0.7)
 
-	_check(grunt.health == 15.0, "dash damages the carried grunt (got %.1f)" % grunt.health)
+	_check(grunt.health == 55.0, "dash damages the carried grunt (got %.1f)" % grunt.health)
 	_check(grunt.is_stunned(), "grunt is released stunned")
 	_check(not player.is_carrying_enemies(), "carried list clears at the endpoint")
 	_check(
@@ -295,7 +297,7 @@ func _test_dash_down_aim() -> void:
 	await _wait_until_attack_idle()
 	var grunt: Node = _enemy("Grunt3")
 	_park_all_except([grunt])
-	grunt.health = 40.0
+	grunt.health = 80.0
 	grunt.state = 0
 	grunt.global_position = Vector3(0.0, 0.05, -3.0)
 
@@ -311,7 +313,7 @@ func _test_dash_down_aim() -> void:
 	await _wait(0.7)
 
 	_check(player.global_position.z < -5.0, "dash still travels while aiming down (z=%.2f)" % player.global_position.z)
-	_check(grunt.health == 15.0, "downward-aimed dash damages the enemy in its path (got %.1f)" % grunt.health)
+	_check(grunt.health == 55.0, "downward-aimed dash damages the enemy in its path (got %.1f)" % grunt.health)
 	_check(not player.is_carrying_enemies(), "downward-aimed dash releases its carry at the endpoint")
 
 	player._pitch = 0.0
@@ -325,7 +327,7 @@ func _test_dash_brute_exclusion() -> void:
 	_park_all_except([brute])
 	grunt.global_position = Vector3(12.0, 0.05, -12.0)
 	brute.global_position = Vector3(0.0, 0.05, -3.0)
-	brute.health = 100.0
+	brute.health = 320.0
 
 	player.global_position = Vector3(0.0, 0.05, 0.0)
 	player.camera_yaw.rotation.y = 0.0
@@ -335,7 +337,7 @@ func _test_dash_brute_exclusion() -> void:
 	await _press("skill_1")
 	await _wait(0.7)
 
-	_check(brute.health == 75.0, "dash damages the brute (got %.1f)" % brute.health)
+	_check(brute.health == 295.0, "dash damages the brute (got %.1f)" % brute.health)
 	_check(brute.state != 5, "brute is never carried")
 
 
@@ -365,7 +367,7 @@ func _test_enemy_attack() -> void:
 	player.health = 100.0
 	player._invuln_timer = 0.0
 	grunt.global_position = Vector3(0.0, 0.05, 0.9)
-	grunt.health = 40.0
+	grunt.health = 80.0
 	grunt.state = 0
 	grunt.attack_cd = 0.0
 	grunt.set_physics_process(true)
@@ -375,6 +377,7 @@ func _test_enemy_attack() -> void:
 	var before: float = player.health
 	await _wait(0.6)
 	_check(player.health < before, "grunt attack damages the player (%.1f -> %.1f)" % [before, player.health])
+	_check(player.health == 84.0, "grunt attack deals 16 (got %.1f)" % player.health)
 	grunt.set_physics_process(false)
 	player.health = 100.0
 
@@ -384,17 +387,17 @@ func _test_repulse() -> void:
 	var near: Node = _enemy("Grunt2")
 	var far: Node = _enemy("Grunt3")
 	var out_of_range: Node = _enemy("Brute")
-	_arm_enemy(near, Vector3(0.0, 0.05, -1.5), 40.0, true)
-	_arm_enemy(far, Vector3(0.0, 0.05, 3.0), 40.0, true)
-	_arm_enemy(out_of_range, Vector3(3.5, 0.05, 0.0), 160.0, false)
+	_arm_enemy(near, Vector3(0.0, 0.05, -1.5), 80.0, true)
+	_arm_enemy(far, Vector3(0.0, 0.05, 3.0), 80.0, true)
+	_arm_enemy(out_of_range, Vector3(3.5, 0.05, 0.0), 320.0, false)
 	await _wait(0.1)
 
 	await _press("skill_2")
 	await _wait(0.5)
 
-	_check(near.health == 16.0, "repulse hits the enemy at 1.5 m for 24 (got %.1f)" % near.health)
-	_check(far.health == 16.0, "repulse hits the enemy at 3.0 m for 24 (got %.1f)" % far.health)
-	_check(out_of_range.health == 160.0, "repulse misses the enemy at 3.5 m")
+	_check(near.health == 56.0, "repulse hits the enemy at 1.5 m for 24 (got %.1f)" % near.health)
+	_check(far.health == 56.0, "repulse hits the enemy at 3.0 m for 24 (got %.1f)" % far.health)
+	_check(out_of_range.health == 320.0, "repulse misses the enemy at 3.5 m")
 	_check(near.is_stunned(), "repulse stuns the nearby enemy")
 	_check(far.is_stunned(), "repulse stuns the enemy behind")
 	_check(near.global_position.z < -1.6, "repulse pushes the nearby enemy away (z=%.2f)" % near.global_position.z)
@@ -409,16 +412,16 @@ func _test_repulse() -> void:
 	await _reset_all()
 	var target: Node = _enemy("Grunt2")
 	var brute: Node = _enemy("Brute")
-	_arm_enemy(target, Vector3(0.0, 0.05, -2.0), 40.0, false)
-	_arm_enemy(brute, Vector3(0.0, 0.05, 3.0), 160.0, false)
+	_arm_enemy(target, Vector3(0.0, 0.05, -2.0), 80.0, false)
+	_arm_enemy(brute, Vector3(0.0, 0.05, 3.0), 320.0, false)
 	var brute_before: Vector3 = brute.global_position
 	await _wait(0.1)
 
 	await _press("skill_2")
 	await _wait(0.45)
 
-	_check(target.health == 16.0, "repulse damages the grounded target (got %.1f)" % target.health)
-	_check(brute.health == 136.0, "repulse damages the brute for 24 (got %.1f)" % brute.health)
+	_check(target.health == 56.0, "repulse damages the grounded target (got %.1f)" % target.health)
+	_check(brute.health == 296.0, "repulse damages the brute for 24 (got %.1f)" % brute.health)
 	_check(brute.is_stunned(), "repulse stuns the brute")
 	_check(brute.global_position.distance_to(brute_before) < 0.05, "repulse does not move the brute")
 
@@ -427,29 +430,29 @@ func _test_overhead_weakness() -> void:
 	await _reset_all()
 	var target: Node = _enemy("Grunt2")
 	var decoy: Node = _enemy("Grunt3")
-	_arm_enemy(target, Vector3(0.0, 0.05, -2.2), 40.0, false)
-	_arm_enemy(decoy, Vector3(1.8, 0.05, -2.0), 40.0, false)
+	_arm_enemy(target, Vector3(0.0, 0.05, -2.2), 80.0, false)
+	_arm_enemy(decoy, Vector3(1.8, 0.05, -2.0), 80.0, false)
 	_aim_at(target)
 	await _wait(0.1)
 
 	await _press("skill_3")
 	await _wait(0.55)
 
-	_check(target.health == 20.0, "overhead deals 20 to the reticle target (got %.1f)" % target.health)
-	_check(decoy.health == 40.0, "overhead ignores the off-reticle enemy")
+	_check(target.health == 60.0, "overhead deals 20 to the reticle target (got %.1f)" % target.health)
+	_check(decoy.health == 80.0, "overhead ignores the off-reticle enemy")
 	_check(target.weakness_time > 5.4, "overhead applies 6 s of weakness (got %.2f)" % target.weakness_time)
 	_check(target._weak_label.visible, "WEAK label is visible")
 	_check(target._weak_label.text.begins_with("WEAK "), "WEAK label shows a timer")
 
-	target.health = 40.0
+	target.health = 80.0
 	await _wait(0.2)
 	await _press("attack")
 	await _wait(0.35)
-	_check(target.health == 16.0, "weakness doubles a follow-up light (got %.1f)" % target.health)
+	_check(target.health == 56.0, "weakness doubles a follow-up light (got %.1f)" % target.health)
 
 	await _reset_all()
 	var brute: Node = _enemy("Brute")
-	_arm_enemy(brute, Vector3(0.0, 0.05, -2.2), 300.0, false)
+	_arm_enemy(brute, Vector3(0.0, 0.05, -2.2), 320.0, false)
 	_aim_at(brute)
 	brute.apply_weakness(4.0)
 	await _wait(0.1)
@@ -457,23 +460,23 @@ func _test_overhead_weakness() -> void:
 	await _press("skill_3")
 	await _wait(0.55)
 	_check(brute.weakness_time > 9.5 and brute.weakness_time < 10.5, "overhead adds 6 s to existing weakness (got %.2f)" % brute.weakness_time)
-	_check(brute.health == 260.0, "weakness doubles the overhead against the brute (got %.1f)" % brute.health)
+	_check(brute.health == 280.0, "weakness doubles the overhead against the brute (got %.1f)" % brute.health)
 
 	await _reset_all()
 	var far: Node = _enemy("Grunt2")
-	_arm_enemy(far, Vector3(0.0, 0.05, -4.0), 40.0, false)
+	_arm_enemy(far, Vector3(0.0, 0.05, -4.0), 80.0, false)
 	_aim_at(far)
 	await _wait(0.1)
 
 	await _press("skill_3")
 	await _wait(0.55)
-	_check(far.health == 40.0, "out-of-range overhead whiffs")
+	_check(far.health == 80.0, "out-of-range overhead whiffs")
 	_check(player._skill_cooldowns[2] > 4.0, "whiffed overhead consumes its cooldown")
 	_check(far.weakness_time == 0.0, "whiffed overhead applies no weakness")
 
 	await _reset_all()
 	var stunned: Node = _enemy("Grunt2")
-	_arm_enemy(stunned, Vector3(0.0, 0.05, -3.0), 40.0, true)
+	_arm_enemy(stunned, Vector3(0.0, 0.05, -3.0), 80.0, true)
 	stunned.apply_weakness(6.0)
 	stunned.state = 4
 	stunned.state_timer = 10.0
@@ -492,8 +495,8 @@ func _test_jump_slam() -> void:
 	await _reset_all()
 	var in_line: Node = _enemy("Grunt2")
 	var off_line: Node = _enemy("Grunt3")
-	_arm_enemy(in_line, Vector3(0.0, 0.05, -2.5), 40.0, false)
-	_arm_enemy(off_line, Vector3(2.5, 0.05, -2.5), 40.0, false)
+	_arm_enemy(in_line, Vector3(0.0, 0.05, -2.5), 80.0, false)
+	_arm_enemy(off_line, Vector3(2.5, 0.05, -2.5), 80.0, false)
 	await _wait(0.1)
 
 	var start: Vector3 = player.global_position
@@ -502,8 +505,8 @@ func _test_jump_slam() -> void:
 
 	var drift := Vector2(player.global_position.x - start.x, player.global_position.z - start.z).length()
 	_check(drift < 0.2, "ground slam keeps x/z planted (drift %.2f)" % drift)
-	_check(in_line.health == 10.0, "ground slam hits the line for 30 (got %.1f)" % in_line.health)
-	_check(off_line.health == 40.0, "ground slam misses the off-line enemy")
+	_check(in_line.health == 50.0, "ground slam hits the line for 30 (got %.1f)" % in_line.health)
+	_check(off_line.health == 80.0, "ground slam misses the off-line enemy")
 	_check(player.is_on_floor(), "ground slam returns to the floor")
 	_check(player._skill_cooldowns[3] > 3.0, "slam cooldown starts on press")
 	var rest_height: float = player.global_position.y
@@ -514,8 +517,8 @@ func _test_jump_slam() -> void:
 	await _reset_all()
 	in_line = _enemy("Grunt2")
 	off_line = _enemy("Grunt3")
-	_arm_enemy(in_line, Vector3(0.0, 0.05, -2.5), 40.0, false)
-	_arm_enemy(off_line, Vector3(2.5, 0.05, -2.5), 40.0, false)
+	_arm_enemy(in_line, Vector3(0.0, 0.05, -2.5), 80.0, false)
+	_arm_enemy(off_line, Vector3(2.5, 0.05, -2.5), 80.0, false)
 	player.global_position = Vector3(0.0, 3.0, 0.0)
 	player.velocity = Vector3.ZERO
 	await _wait(0.05)
@@ -529,17 +532,17 @@ func _test_jump_slam() -> void:
 	await _wait(0.4)
 	_check(player.is_on_floor(), "air slam lands")
 	await _wait(0.3)
-	_check(in_line.health == 10.0, "air slam hits the line on landing (got %.1f)" % in_line.health)
-	_check(off_line.health == 40.0, "air slam misses the off-line enemy")
+	_check(in_line.health == 50.0, "air slam hits the line on landing (got %.1f)" % in_line.health)
+	_check(off_line.health == 80.0, "air slam misses the off-line enemy")
 
 	await _reset_all()
 	var brute: Node = _enemy("Brute")
-	_arm_enemy(brute, Vector3(0.0, 0.05, -2.5), 160.0, false)
+	_arm_enemy(brute, Vector3(0.0, 0.05, -2.5), 320.0, false)
 	var brute_before: Vector3 = brute.global_position
 	await _wait(0.1)
 	await _press("skill_4")
 	await _wait(1.2)
-	_check(brute.health == 130.0, "ground slam damages the brute for 30 (got %.1f)" % brute.health)
+	_check(brute.health == 290.0, "ground slam damages the brute for 30 (got %.1f)" % brute.health)
 	_check(brute.is_stunned(), "ground slam stuns the brute")
 	_check(brute.global_position.distance_to(brute_before) < 0.05, "ground slam does not knock the brute back")
 
@@ -548,19 +551,19 @@ func _test_charged_sweep() -> void:
 	await _reset_all()
 	var brute: Node = _enemy("Brute")
 	var behind: Node = _enemy("Grunt2")
-	_arm_enemy(brute, Vector3(0.0, 0.05, -2.5), 160.0, false)
-	_arm_enemy(behind, Vector3(0.0, 0.05, 2.5), 40.0, false)
+	_arm_enemy(brute, Vector3(0.0, 0.05, -2.5), 320.0, false)
+	_arm_enemy(behind, Vector3(0.0, 0.05, 2.5), 80.0, false)
 	var brute_before: Vector3 = brute.global_position
 	await _wait(0.1)
 
 	await _press("skill_5")
 	await _wait(0.5)
-	_check(brute.health == 160.0, "charged sweep deals no damage during the charge")
+	_check(brute.health == 320.0, "charged sweep deals no damage during the charge")
 	_check(player._skill_cooldowns[4] > 4.0, "charged sweep cooldown runs during the charge")
 
 	await _wait(0.55)
-	_check(brute.health == 115.0, "charged sweep hits the front target for 45 (got %.1f)" % brute.health)
-	_check(behind.health == 40.0, "charged sweep misses the target behind")
+	_check(brute.health == 275.0, "charged sweep hits the front target for 45 (got %.1f)" % brute.health)
+	_check(behind.health == 80.0, "charged sweep misses the target behind")
 	_check(brute.is_stunned(), "charged sweep stuns the brute")
 	_check(brute.global_position.distance_to(brute_before) < 0.05, "charged sweep does not knock the brute back")
 
@@ -863,7 +866,7 @@ func _test_dash_directions() -> void:
 	player._skill_cooldowns[0] = 0.0
 	await _press("skill_1")
 	await _wait(0.5)
-	_check(grunt.health == 15.0, "upward dash damages the enemy (hp=%.1f)" % grunt.health)
+	_check(grunt.health == 55.0, "upward dash damages the enemy (hp=%.1f)" % grunt.health)
 	_check(grunt.state != EnemyScript.State.CARRIED, "upward dash does not carry the enemy")
 	_check(not player.is_carrying_enemies(), "upward dash leaves no carried enemies")
 	await _reset_all()
@@ -905,7 +908,7 @@ func _test_vertical_hit_bands() -> void:
 	await _wait(0.05)
 	await _press("attack")
 	await _wait(0.35)
-	_check(high.health == 40.0, "grounded light cannot hit an enemy a tier above")
+	_check(high.health == 80.0, "grounded light cannot hit an enemy a tier above")
 	_check(not player.is_on_floor() or player.global_position.y < 0.2, "grounded attack stays on the floor")
 
 	await _reset_all()
@@ -916,7 +919,7 @@ func _test_vertical_hit_bands() -> void:
 	_aim_at(high)
 	await _tap("attack")
 	await _wait(0.4)
-	_check(high.health == 28.0, "air slash reaches the enemy above (hp=%.1f)" % high.health)
+	_check(high.health == 68.0, "air slash reaches the enemy above (hp=%.1f)" % high.health)
 	await _wait(0.8)
 
 
@@ -930,7 +933,7 @@ func _test_air_slash() -> void:
 	_aim_at(grunt)
 	await _tap("attack")
 	await _wait(0.35)
-	_check(grunt.health == 28.0, "air slash deals 12 damage (hp=%.1f)" % grunt.health)
+	_check(grunt.health == 68.0, "air slash deals 12 damage (hp=%.1f)" % grunt.health)
 	_check(not player.is_air_slash_available(), "air slash is spent for this airtime")
 	_check(not player.is_on_floor(), "player is still airborne after the first air slash")
 
@@ -949,8 +952,8 @@ func _test_air_slash() -> void:
 	_aim_at(grunt)
 	await _tap("attack")
 	await _wait(0.4)
-	_check(grunt.health == 28.0, "air slash is available again after landing (hp=%.1f)" % grunt.health)
-	_check(grunt.is_stunned(), "air slash stuns the target")
+	_check(grunt.health == 68.0, "air slash is available again after landing (hp=%.1f)" % grunt.health)
+	_check(not grunt.is_stunned(), "air slash does not stun the target")
 	await _wait(0.8)
 
 	# The same slash aims down at a target below the airborne player.
@@ -963,7 +966,7 @@ func _test_air_slash() -> void:
 	_aim_at(grunt)
 	await _tap("attack")
 	await _wait(0.4)
-	_check(grunt.health == 28.0, "air slash aims down at an enemy below (hp=%.1f)" % grunt.health)
+	_check(grunt.health == 68.0, "air slash aims down at an enemy below (hp=%.1f)" % grunt.health)
 	await _wait(0.8)
 
 
@@ -1175,7 +1178,7 @@ func _test_attack_cover() -> void:
 	await _wait(0.05)
 	await _press("attack")
 	await _wait(0.4)
-	_check(grunt.health == 40.0, "a pillar blocks the ground light")
+	_check(grunt.health == 80.0, "a pillar blocks the ground light")
 
 	player._cancel_attack()
 	player._combo_grace = 0.0
@@ -1185,7 +1188,7 @@ func _test_attack_cover() -> void:
 	await _wait(0.05)
 	await _press("attack")
 	await _wait(0.4)
-	_check(grunt.health == 28.0, "the same light hits with clear line of sight (hp=%.1f)" % grunt.health)
+	_check(grunt.health == 68.0, "the same light hits with clear line of sight (hp=%.1f)" % grunt.health)
 
 
 func _test_enemy_vertical_band() -> void:

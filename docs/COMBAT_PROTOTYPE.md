@@ -39,7 +39,7 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
 | Light 1 / 2 | 12 / 14 damage, 0.12 / 0.10 / 0.25 s windup / active / recovery |
 | Finisher | 35 damage, 0.35 / 0.12 / 0.45 s, 180° arc at 3.2 m, 4 m knockback |
 | Dash attack | 25 damage, 8 m over 0.3 s, 1.2 m hit radius, 3 s cooldown |
-| Air slash | 12 damage, 0.5 s stun, 2.5 knockback, one per airtime |
+| Air slash | 12 damage, 2.5 knockback, one per airtime |
 | Repulse | 24 damage, 3.2 m radial, 0.18 / 0.12 / 0.30 s |
 | Weakening overhead | 20 damage, one target within 2.8 m, +6 s weakness |
 | Jump slam | 30 damage, 5.0 × 2.4 m line, 0.25 s up / 0.25 s down |
@@ -59,6 +59,8 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
   reticle instead of drifting across the screen while turning.
 - The player has **no post-hit invulnerability**; every connected enemy swing
   deals damage.
+- Basic LMB attacks deal damage and knockback but **never stun**. Weapon skills
+  are the only attacks that interrupt enemy actions.
 
 ### Jump and air slash
 
@@ -73,8 +75,8 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
   Jump is unavailable during a dash. Sprinting horizontal momentum carries into
   the jump.
 - LMB while airborne performs a single air slash per airtime. It aims with the
-  full 3D camera direction and uses light-attack damage, stun, and knockback.
-  It resets on landing and applies normal gravity; there is no hover.
+  full 3D camera direction and uses light-attack damage and knockback, but no
+  stun. It resets on landing and applies normal gravity; there is no hover.
 - Grounded lights and the finisher stay horizontal. The air slash is the tool
   that reaches enemies above or below the player.
 
@@ -155,12 +157,12 @@ time. Weakness affects the brute normally; the player never gains it.
 
 | Stat | Grunt ×6 | Brute ×1 |
 |---|---|---|
-| Health | 40 | 160 |
+| Health | 80 | 320 |
 | Move speed | 3.6 | 2.4 |
-| Damage | 8 | 20 |
+| Damage | 16 | 40 |
 | Attack range | 1.8 | 2.4 |
 | Windup / active / recovery | 0.45 / 0.12 / 0.60 s | 0.90 / 0.20 / 1.00 s |
-| Stun | every hit | lights ignored, every other hit stuns |
+| Stun | weapon skills only | weapon skills only; dash capped at 0.5 s |
 | Carried by dash | yes | no |
 
 All enemies telegraph attacks with a yellow flash and raised weapon, act on
@@ -231,14 +233,18 @@ godot --headless --path . res://tests/combat_smoke.tscn
 
 The scene-level smoke test loads a flat fixture for movement and combat
 mechanics, then the real vertical arena for integration. It covers combo
-targeting, the finisher arc, brute stun rules, dash damage/carry/release,
-grounded and airborne dash direction, collide-and-slide, dash cooldown gating,
-jump height, double-jump reset rules, coyote time, jump buffering, jump cancels,
-sprint momentum, air-slash 3D aim and one-per-airtime gating, vertical hit
-bands, cover LOS, dodge i-frames, both end screens, every weapon skill, the
-five-slot hotbar, all twelve stair routes, navmesh baking and cross-tier
-pathing, enemy chase across tiers, 10 m LOS aggro, 3 s give-up, 15 m leash,
-return-to-post, re-aggro, spawn distribution, and the seven-enemy clear flow.
+targeting, no-stun basic attacks, the finisher arc, brute stun rules, dash
+damage/carry/release, grounded and airborne dash direction, collide-and-slide,
+dash cooldown gating, jump height, double-jump reset rules, coyote time, jump
+buffering, jump cancels, sprint momentum, air-slash 3D aim and one-per-airtime
+gating, vertical hit bands, cover LOS, camera framing across yaw angles,
+reticle-based light targeting, dodge i-frames, both end screens, every weapon
+skill (radial range/stun/push, reticle overhead and weakness, ground and air
+slam corridors, charged sweep delay/auto-fire/aim lock), skill priority and
+dodge cancels, the five-slot hotbar, all twelve stair routes, navmesh baking and
+cross-tier pathing, enemy chase across tiers, 10 m LOS aggro, 3 s give-up, 15 m
+leash, return-to-post, re-aggro, spawn distribution, and the seven-enemy clear
+flow.
 
 ## Deferred
 

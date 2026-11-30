@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>Launcher.Core</AssemblyName>
+    <RootNamespace>Launcher.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Embed the build version as a plain constant so the headless report can
+       print it without reading assembly metadata or any UI type. -->
+  <Target Name="GenerateLauncherVersionSource" BeforeTargets="CoreCompile">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)LauncherVersion.g.cs"
+                      Lines="namespace Launcher.Core { public static class LauncherVersion { public const string Value = &quot;$(LauncherVersion)&quot;; } }"
+                      Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)LauncherVersion.g.cs" />
+    </ItemGroup>
+  </Target>
+</Project>

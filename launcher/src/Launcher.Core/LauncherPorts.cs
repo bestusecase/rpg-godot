@@ -1,0 +1,28 @@
+using System;
+using Launcher.Core.Ports;
+
+namespace Launcher.Core
+{
+    // Aggregates the narrow dependencies so the facade has one constructor
+    // dependency and later tickets can swap in real adapters as a unit.
+    public sealed class LauncherPorts
+    {
+        public LauncherPorts(IGitPort git, IHttpPort http, IFileSystemPort fileSystem, IProcessPort processes)
+        {
+            if (git == null) throw new ArgumentNullException("git");
+            if (http == null) throw new ArgumentNullException("http");
+            if (fileSystem == null) throw new ArgumentNullException("fileSystem");
+            if (processes == null) throw new ArgumentNullException("processes");
+
+            Git = git;
+            Http = http;
+            FileSystem = fileSystem;
+            Processes = processes;
+        }
+
+        public IGitPort Git { get; private set; }
+        public IHttpPort Http { get; private set; }
+        public IFileSystemPort FileSystem { get; private set; }
+        public IProcessPort Processes { get; private set; }
+    }
+}

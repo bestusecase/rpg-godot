@@ -100,7 +100,10 @@ scene:
   forward progress. It ends at its normal travel distance.
 - Horizontal dashes scoop light enemies and carry them to the endpoint. Upward
   dashes damage enemies without lifting them, so aerial movement cannot build
-  floating enemy stacks. The brute is never carried.
+  floating enemy stacks. The brute is never carried. Carried enemies are kept
+  out of arena geometry: when a wall, pillar, or stair blocks the carry spot,
+  the enemy holds its last valid position until the dash moves clear, so the
+  endpoint release can never shove it through a wall.
 
 ### Vertical combat
 

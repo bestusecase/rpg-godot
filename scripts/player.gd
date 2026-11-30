@@ -18,6 +18,7 @@ enum SkillPhase { WINDUP, CHARGE, ACTIVE, RECOVERY, HOP_UP, DROP, DIVE, IMPACT }
 
 const ENEMY_LAYER := 4
 const WORLD_LAYER := 1
+const CARRY_GEOMETRY_LIFT := 0.02
 const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 const SLAM_BOX_HEIGHT := 3.0
 
@@ -604,7 +605,62 @@ func _update_carried() -> void:
 			continue
 		var side := camera_yaw.global_transform.basis.x
 		var lateral := side * ((float(i) - (float(count) - 1.0) * 0.5) * 0.55)
-		enemy.global_position = global_position + _skill_dir * (1.0 + float(i) * 0.25) + lateral
+		var desired := global_position + _skill_dir * (1.0 + float(i) * 0.25) + lateral
+		var spot := _snap_carry_to_floor(enemy, desired)
+		# A carried enemy is teleported, so it must never be placed inside
+		# arena geometry. If a wall, pillar, or stair blocks the carry spot,
+		# the enemy stays at its last valid position until the dash moves it
+		# clear. Releasing from a valid spot then cannot eject it through
+		# geometry, which is what used to push enemies out the far side of
+		# pillars and walls.
+		if _carry_spot_blocked(enemy, spot):
+			continue
+		enemy.global_position = spot
+
+
+## Drops the carry spot down onto the floor beneath it so carries over stairs
+## and tier edges stay grounded instead of clipping into the ramp. The floor is
+## probed at the spot's centre and at the capsule's leading edge along the dash
+## direction, and the higher surface wins: on a rising ramp the leading edge
+## rests on the slope while the back floats slightly, and near a tier edge the
+## centre probe keeps the enemy on the tier instead of snapping to the drop.
+## When no floor is within range (dash over a ledge) the spot keeps the player
+## height.
+func _snap_carry_to_floor(enemy: Node, spot: Vector3) -> Vector3:
+	var forward := Vector3(_skill_dir.x, 0.0, _skill_dir.z)
+	if forward.length_squared() < 0.0001:
+		forward = Vector3.FORWARD
+	else:
+		forward = forward.normalized()
+	var floor_y := -INF
+	for probe_xz in [spot, spot + forward * enemy.body_radius]:
+		var query := PhysicsRayQueryParameters3D.create(
+			probe_xz + Vector3.UP * 2.0,
+			probe_xz + Vector3.DOWN * 2.5,
+			WORLD_LAYER
+		)
+		query.exclude = [get_rid(), enemy.get_rid()]
+		var hit := get_world_3d().direct_space_state.intersect_ray(query)
+		if not hit.is_empty():
+			floor_y = maxf(floor_y, hit.position.y)
+	if floor_y > -INF:
+		spot.y = floor_y
+	return spot
+
+
+## True when the enemy's capsule at the given spot overlaps world geometry.
+## The test capsule is lifted a hair so resting exactly on the floor counts
+## as clear, while any wall, pillar, or stair overlap still blocks the spot.
+func _carry_spot_blocked(enemy: Node, spot: Vector3) -> bool:
+	var params := PhysicsShapeQueryParameters3D.new()
+	params.shape = enemy.collision_shape.shape
+	params.transform = Transform3D(
+		Basis.IDENTITY,
+		spot + enemy.collision_shape.position + Vector3.UP * CARRY_GEOMETRY_LIFT
+	)
+	params.collision_mask = WORLD_LAYER
+	params.exclude = [get_rid(), enemy.get_rid()]
+	return not get_world_3d().direct_space_state.intersect_shape(params, 1).is_empty()
 
 
 func _process_jump_slam(delta: float) -> void:

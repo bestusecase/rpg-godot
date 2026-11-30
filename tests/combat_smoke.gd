@@ -42,6 +42,7 @@ func _run() -> void:
 	await _test_priority_rules()
 	await _test_hotbar()
 	await _test_dodge_iframes()
+	await _test_health_regen()
 	await _test_enemy_attack()
 	await _test_jump()
 	await _test_double_jump_reset()
@@ -357,6 +358,50 @@ func _test_dodge_iframes() -> void:
 	await _wait(0.4)
 	player.take_damage(10.0, Vector3.ZERO)
 	_check(player.health == 90.0, "damage lands after i-frames expire")
+
+
+func _test_health_regen() -> void:
+	await _reset_all()
+	player.health = 50.0
+	player._combat_timer = 0.0
+	await _wait(1.0)
+	_check(player.health == 50.0, "no regen during the out-of-combat delay")
+
+	player._combat_timer = 10.0
+	await _wait(0.5)
+	_check(
+		player.health > 54.0 and player.health < 57.0,
+		"health regenerates at 10 HP/s after the delay (%.1f)" % player.health
+	)
+
+	await _wait(5.0)
+	_check(player.health == 100.0, "regen stops at max health (%.1f)" % player.health)
+
+	# Damage taken resets the out-of-combat timer.
+	player.health = 80.0
+	player._combat_timer = 10.0
+	player.take_damage(10.0, Vector3.ZERO)
+	_check(player.health == 70.0, "damage still applies during the regen window")
+	await _wait(1.0)
+	_check(player.health == 70.0, "taking damage restarts the out-of-combat delay")
+
+	# Damage dealt resets the timer too. Only the brief window between the
+	# timer expiring and the hit landing regenerates.
+	var grunt: Node = _enemy("Grunt2")
+	_arm_enemy(grunt, Vector3(0.0, 0.05, -1.1), 80.0, false)
+	var before: float = player.health
+	player._combat_timer = 10.0
+	await _press("attack")
+	await _wait(0.35)
+	var after_hit: float = player.health
+	_check(player._combat_timer < 1.0, "landing a hit restarts the out-of-combat delay (%.2f)" % player._combat_timer)
+	_check(
+		after_hit > before and after_hit < before + 3.0,
+		"regen ran only before the hit landed (%.1f -> %.1f)" % [before, after_hit]
+	)
+	await _wait(0.6)
+	_check(player.health == after_hit, "regen stays paused after dealing damage")
+	player._cancel_attack()
 
 
 func _test_enemy_attack() -> void:

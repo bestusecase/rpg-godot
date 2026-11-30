@@ -30,6 +30,7 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
 | Stat | Value |
 |---|---|
 | Health | 100 |
+| Out-of-combat regen | 10 HP/s after 10 s without dealing or taking damage |
 | Walk / sprint | 5.5 / 8.0 m/s |
 | Ground jump | ~1.5 m apex |
 | Air jump | one per airtime, ~1.2 m additional apex |
@@ -59,6 +60,9 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
   reticle instead of drifting across the screen while turning.
 - The player has **no post-hit invulnerability**; every connected enemy swing
   deals damage.
+- After **10 seconds** without dealing or taking damage, health regenerates at
+  **10 HP/s** until full. Any landed hit — given or received — restarts the
+  delay.
 - Basic LMB attacks deal damage and knockback but **never stun**. Weapon skills
   are the only attacks that interrupt enemy actions.
 
@@ -238,7 +242,8 @@ damage/carry/release, grounded and airborne dash direction, collide-and-slide,
 dash cooldown gating, jump height, double-jump reset rules, coyote time, jump
 buffering, jump cancels, sprint momentum, air-slash 3D aim and one-per-airtime
 gating, vertical hit bands, cover LOS, camera framing across yaw angles,
-reticle-based light targeting, dodge i-frames, both end screens, every weapon
+reticle-based light targeting, dodge i-frames, out-of-combat health regen,
+both end screens, every weapon
 skill (radial range/stun/push, reticle overhead and weakness, ground and air
 slam corridors, charged sweep delay/auto-fire/aim lock), skill priority and
 dodge cancels, the five-slot hotbar, all twelve stair routes, navmesh baking and

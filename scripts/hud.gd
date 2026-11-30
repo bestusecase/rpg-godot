@@ -1,19 +1,180 @@
 extends CanvasLayer
 
-## Minimal testing HUD: player health, dash cooldown, centre reticle, and the
-## death/clear overlay. Built in code so it is easy to replace later.
+## Minimal testing HUD: player health, a five-slot skill hotbar, centre
+## reticle, and the death/clear overlay. Built in code so it is easy to
+## replace later.
+
+const SLOT_SIZE := 64.0
+const SLOT_GAP := 8.0
+const SLOT_COUNT := 5
+const SLOT_TOTAL_HEIGHT := 84.0
+const BAR_BOTTOM_MARGIN := 24.0
 
 var health_bar: ProgressBar
 var health_label: Label
 var health_fill_style: StyleBoxFlat
-var dash_bar: ProgressBar
-var dash_label: Label
-var dash_fill_style: StyleBoxFlat
+var hotbar: HBoxContainer
+var skill_slots: Array = []
 var overlay: Control
 var title_label: Label
 var subtitle_label: Label
 var crosshair: ColorRect
 var controls_label: Label
+
+var _root: Control
+
+
+class SkillSlot extends Control:
+	const SIZE := 64.0
+	const TOTAL_HEIGHT := 84.0
+
+	var skill: SkillDef
+	var key_label: Label
+	var name_label: Label
+	var cooldown_label: Label
+	var ratio := 1.0
+	var remaining := 0.0
+
+	func _init(index: int, definition: SkillDef) -> void:
+		skill = definition
+		custom_minimum_size = Vector2(SIZE, TOTAL_HEIGHT)
+		size = custom_minimum_size
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+		key_label = Label.new()
+		key_label.text = str(index + 1)
+		key_label.position = Vector2(6.0, 2.0)
+		key_label.add_theme_font_size_override("font_size", 13)
+		key_label.add_theme_color_override("font_color", Color(0.92, 0.94, 0.98, 0.9))
+		key_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(key_label)
+
+		name_label = Label.new()
+		name_label.text = skill.display_name if skill != null else ""
+		name_label.position = Vector2(0.0, SIZE + 2.0)
+		name_label.size = Vector2(SIZE, 16.0)
+		name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		name_label.add_theme_font_size_override("font_size", 11)
+		name_label.add_theme_color_override("font_color", Color(0.78, 0.81, 0.88, 0.85))
+		name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(name_label)
+
+		cooldown_label = Label.new()
+		cooldown_label.text = ""
+		cooldown_label.position = Vector2(0.0, 0.0)
+		cooldown_label.size = Vector2(SIZE, SIZE)
+		cooldown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cooldown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		cooldown_label.add_theme_font_size_override("font_size", 19)
+		cooldown_label.add_theme_constant_override("outline_size", 4)
+		cooldown_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
+		cooldown_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cooldown_label.visible = false
+		add_child(cooldown_label)
+
+	func set_state(new_ratio: float, new_remaining: float) -> void:
+		ratio = clampf(new_ratio, 0.0, 1.0)
+		remaining = new_remaining
+		var cooling := skill != null and ratio < 0.999
+		cooldown_label.visible = cooling
+		if cooling:
+			cooldown_label.text = "%.1f" % remaining
+		else:
+			cooldown_label.text = ""
+		queue_redraw()
+
+	func _draw() -> void:
+		var square := Rect2(0.0, 0.0, SIZE, SIZE)
+		draw_rect(square, Color(0.03, 0.04, 0.06, 0.92))
+
+		if skill == null:
+			draw_rect(square, Color(0.22, 0.24, 0.28, 0.95), false, 2.0)
+			return
+
+		var cooling := ratio < 0.999
+		if cooling:
+			var fill_height := SIZE * (1.0 - ratio)
+			draw_rect(
+				Rect2(0.0, SIZE - fill_height, SIZE, fill_height),
+				Color(0.0, 0.0, 0.0, 0.55)
+			)
+
+		var border := Color(0.36, 0.38, 0.43) if cooling else skill.color
+		draw_rect(square, border, false, 2.0)
+		var glyph_color := skill.color.darkened(0.45) if cooling else skill.color
+		_draw_glyph(glyph_color)
+
+	func _draw_glyph(color: Color) -> void:
+		var c := Vector2(SIZE * 0.5, SIZE * 0.52)
+		match skill.behavior:
+			SkillDef.Behavior.DASH:
+				_chevron(Vector2(c.x - 14.0, c.y), color)
+				_chevron(Vector2(c.x - 3.0, c.y), color)
+			SkillDef.Behavior.RADIAL:
+				draw_arc(c, 10.0, 0.0, TAU, 28, color, 2.5, true)
+				for angle in [0.0, PI * 0.5, PI, PI * 1.5]:
+					var from := c + Vector2(cos(angle), sin(angle)) * 13.0
+					var to := c + Vector2(cos(angle), sin(angle)) * 19.0
+					draw_line(from, to, color, 2.5, true)
+			SkillDef.Behavior.OVERHEAD:
+				_draw_down_arrow(c + Vector2(0.0, -4.0), color)
+				var font := ThemeDB.fallback_font
+				draw_string(
+					font,
+					c + Vector2(5.0, 18.0),
+					"×2",
+					HORIZONTAL_ALIGNMENT_LEFT,
+					-1.0,
+					10,
+					color
+				)
+			SkillDef.Behavior.JUMP_SLAM:
+				_draw_down_arrow(c + Vector2(0.0, -7.0), color)
+				draw_line(
+					c + Vector2(-14.0, 11.0),
+					c + Vector2(14.0, 11.0),
+					color,
+					2.5,
+					true
+				)
+			SkillDef.Behavior.CHARGED_ARC:
+				draw_arc(c + Vector2(0.0, 5.0), 13.0, PI * 1.12, PI * 1.88, 24, color, 3.0, true)
+				var tip := c + Vector2(13.0, 9.0)
+				draw_polyline(
+					PackedVector2Array([
+						tip + Vector2(-5.0, -6.0),
+						tip,
+						tip + Vector2(2.0, -8.0),
+					]),
+					color,
+					3.0,
+					true
+				)
+
+	func _chevron(origin: Vector2, color: Color) -> void:
+		draw_polyline(
+			PackedVector2Array([
+				origin + Vector2(-5.0, -11.0),
+				origin + Vector2(6.0, 0.0),
+				origin + Vector2(-5.0, 11.0),
+			]),
+			color,
+			3.0,
+			true
+		)
+
+	func _draw_down_arrow(origin: Vector2, color: Color) -> void:
+		draw_line(origin + Vector2(0.0, -10.0), origin + Vector2(0.0, 9.0), color, 3.0, true)
+		draw_polyline(
+			PackedVector2Array([
+				origin + Vector2(-7.0, 1.0),
+				origin + Vector2(0.0, 10.0),
+				origin + Vector2(7.0, 1.0),
+			]),
+			color,
+			3.0,
+			true
+		)
 
 
 func _ready() -> void:
@@ -22,18 +183,18 @@ func _ready() -> void:
 
 
 func _build() -> void:
-	var root := Control.new()
-	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(root)
+	_root = Control.new()
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
 
 	controls_label = Label.new()
-	controls_label.text = "LMB  combo      SHIFT  dodge / hold to sprint      1  dash attack      ESC  free cursor"
+	controls_label.text = "LMB  combo      SHIFT  dodge / hold to sprint      1-5  skills      ESC  free cursor"
 	controls_label.position = Vector2(24, 18)
 	controls_label.add_theme_font_size_override("font_size", 15)
 	controls_label.add_theme_color_override("font_color", Color(0.78, 0.81, 0.88, 0.85))
 	controls_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(controls_label)
+	_root.add_child(controls_label)
 
 	health_label = Label.new()
 	health_label.text = "HP 100 / 100"
@@ -48,7 +209,7 @@ func _build() -> void:
 	health_label.add_theme_font_size_override("font_size", 18)
 	health_label.add_theme_color_override("font_color", Color(0.92, 0.94, 0.98))
 	health_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(health_label)
+	_root.add_child(health_label)
 
 	health_bar = ProgressBar.new()
 	health_bar.max_value = 100.0
@@ -77,52 +238,7 @@ func _build() -> void:
 	health_fill_style.corner_radius_bottom_right = 3
 	health_bar.add_theme_stylebox_override("background", health_bg)
 	health_bar.add_theme_stylebox_override("fill", health_fill_style)
-	root.add_child(health_bar)
-
-	dash_label = Label.new()
-	dash_label.text = "DASH ATTACK — READY"
-	dash_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	dash_label.anchor_left = 1.0
-	dash_label.anchor_top = 1.0
-	dash_label.anchor_right = 1.0
-	dash_label.anchor_bottom = 1.0
-	dash_label.offset_left = -344.0
-	dash_label.offset_top = -92.0
-	dash_label.offset_right = -24.0
-	dash_label.offset_bottom = -68.0
-	dash_label.add_theme_font_size_override("font_size", 16)
-	dash_label.add_theme_color_override("font_color", Color(0.75, 0.88, 0.95))
-	dash_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(dash_label)
-
-	dash_bar = ProgressBar.new()
-	dash_bar.max_value = 100.0
-	dash_bar.value = 100.0
-	dash_bar.show_percentage = false
-	dash_bar.anchor_left = 1.0
-	dash_bar.anchor_top = 1.0
-	dash_bar.anchor_right = 1.0
-	dash_bar.anchor_bottom = 1.0
-	dash_bar.offset_left = -264.0
-	dash_bar.offset_top = -64.0
-	dash_bar.offset_right = -24.0
-	dash_bar.offset_bottom = -36.0
-	dash_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var dash_bg := StyleBoxFlat.new()
-	dash_bg.bg_color = Color(0.03, 0.04, 0.06, 0.9)
-	dash_bg.corner_radius_top_left = 3
-	dash_bg.corner_radius_top_right = 3
-	dash_bg.corner_radius_bottom_left = 3
-	dash_bg.corner_radius_bottom_right = 3
-	dash_fill_style = StyleBoxFlat.new()
-	dash_fill_style.bg_color = Color(0.30, 0.72, 0.85)
-	dash_fill_style.corner_radius_top_left = 3
-	dash_fill_style.corner_radius_top_right = 3
-	dash_fill_style.corner_radius_bottom_left = 3
-	dash_fill_style.corner_radius_bottom_right = 3
-	dash_bar.add_theme_stylebox_override("background", dash_bg)
-	dash_bar.add_theme_stylebox_override("fill", dash_fill_style)
-	root.add_child(dash_bar)
+	_root.add_child(health_bar)
 
 	crosshair = ColorRect.new()
 	crosshair.color = Color(0.95, 0.97, 1.0, 0.7)
@@ -132,13 +248,13 @@ func _build() -> void:
 	crosshair.offset_right = 2.0
 	crosshair.offset_bottom = 2.0
 	crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(crosshair)
+	_root.add_child(crosshair)
 
 	overlay = Control.new()
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	overlay.visible = false
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(overlay)
+	_root.add_child(overlay)
 
 	var dim := ColorRect.new()
 	dim.color = Color(0.0, 0.0, 0.0, 0.68)
@@ -175,6 +291,46 @@ func _build() -> void:
 	box.add_child(subtitle_label)
 
 
+func setup_skills(skill_set: WeaponSkillSet) -> void:
+	if hotbar != null:
+		hotbar.queue_free()
+		hotbar = null
+	skill_slots.clear()
+
+	var bar_width := SLOT_COUNT * SLOT_SIZE + (SLOT_COUNT - 1) * SLOT_GAP
+	hotbar = HBoxContainer.new()
+	hotbar.add_theme_constant_override("separation", int(SLOT_GAP))
+	hotbar.anchor_left = 0.5
+	hotbar.anchor_right = 0.5
+	hotbar.anchor_top = 1.0
+	hotbar.anchor_bottom = 1.0
+	hotbar.offset_left = -bar_width * 0.5
+	hotbar.offset_right = bar_width * 0.5
+	hotbar.offset_top = -(SLOT_TOTAL_HEIGHT + BAR_BOTTOM_MARGIN)
+	hotbar.offset_bottom = -BAR_BOTTOM_MARGIN
+	hotbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(hotbar)
+
+	for i in range(SLOT_COUNT):
+		var definition: SkillDef = null
+		if skill_set != null and i < skill_set.skills.size():
+			definition = skill_set.skills[i]
+		var slot := SkillSlot.new(i, definition)
+		hotbar.add_child(slot)
+		skill_slots.append(slot)
+
+	# The end overlay is built first; keep it above the hotbar when shown.
+	overlay.move_to_front()
+
+
+func set_skill_state(ratios: Array[float], remaining: Array[float]) -> void:
+	for i in range(skill_slots.size()):
+		var slot: SkillSlot = skill_slots[i]
+		var ratio := ratios[i] if i < ratios.size() else 1.0
+		var left := remaining[i] if i < remaining.size() else 0.0
+		slot.set_state(ratio, left)
+
+
 func set_health(current: float, maximum: float) -> void:
 	if health_bar == null:
 		return
@@ -188,18 +344,6 @@ func set_health(current: float, maximum: float) -> void:
 		health_fill_style.bg_color = Color(0.86, 0.60, 0.18)
 	else:
 		health_fill_style.bg_color = Color(0.80, 0.18, 0.18)
-
-
-func set_dash_state(ratio: float, remaining: float) -> void:
-	if dash_bar == null:
-		return
-	dash_bar.value = clampf(ratio, 0.0, 1.0) * 100.0
-	if ratio >= 0.999:
-		dash_label.text = "DASH ATTACK — READY"
-		dash_fill_style.bg_color = Color(0.30, 0.72, 0.85)
-	else:
-		dash_label.text = "DASH ATTACK — %.1fs" % remaining
-		dash_fill_style.bg_color = Color(0.32, 0.38, 0.46)
 
 
 func show_end(title: String, color: Color) -> void:

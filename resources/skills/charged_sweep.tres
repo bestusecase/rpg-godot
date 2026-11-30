@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="SkillDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/skill_def.gd" id="1_rcj56"]
+
+[resource]
+script = ExtResource("1_rcj56")
+id = &"charged_sweep"
+display_name = "Charge"
+color = Color(0.96, 0.78, 0.3, 1)
+behavior = 4
+damage = 45.0
+hit_kind = "charged"
+stun_time = 1.0
+knockback_speed = 10.0
+range = 4.0
+active_time = 0.12
+recovery_time = 0.45
+charge_time = 0.75

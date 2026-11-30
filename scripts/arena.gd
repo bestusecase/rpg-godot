@@ -110,7 +110,8 @@ func _checker_material() -> StandardMaterial3D:
 
 func _connect_gameplay() -> void:
 	player.health_changed.connect(hud.set_health)
-	player.dash_state_changed.connect(hud.set_dash_state)
+	player.skill_state_changed.connect(hud.set_skill_state)
+	player.skill_set_changed.connect(_on_skill_set_changed)
 	player.hit_landed.connect(_on_hit_landed)
 	player.hurt.connect(_on_player_hurt)
 	player.died.connect(_on_player_died)
@@ -121,7 +122,13 @@ func _connect_gameplay() -> void:
 			enemies_alive += 1
 
 	hud.set_health(player.health, player.max_health)
-	hud.set_dash_state(1.0, 0.0)
+	hud.setup_skills(player.skill_set)
+	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())
+
+
+func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:
+	hud.setup_skills(new_set)
+	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())
 
 
 func _on_hit_landed(kind: String) -> void:
@@ -132,6 +139,14 @@ func _on_hit_landed(kind: String) -> void:
 			_hitstop(0.09)
 		"dash":
 			_hitstop(0.06)
+		"spin":
+			_hitstop(0.06)
+		"overhead":
+			_hitstop(0.07)
+		"slam":
+			_hitstop(0.09)
+		"charged":
+			_hitstop(0.11)
 
 
 func _on_player_hurt() -> void:

@@ -25,6 +25,7 @@ func _ready() -> void:
 
 func _run() -> void:
 	await _spawn_arena()
+	await _test_skill_resources()
 	await _test_combo()
 	await _test_camera_framing()
 	await _test_reticle_targeting()
@@ -32,6 +33,12 @@ func _run() -> void:
 	await _test_dash_carry()
 	await _test_dash_down_aim()
 	await _test_dash_brute_exclusion()
+	await _test_repulse()
+	await _test_overhead_weakness()
+	await _test_jump_slam()
+	await _test_charged_sweep()
+	await _test_priority_rules()
+	await _test_hotbar()
 	await _test_dodge_iframes()
 	await _test_enemy_attack()
 	await _test_death_flow()
@@ -47,10 +54,28 @@ func _spawn_arena() -> void:
 	for enemy in get_tree().get_nodes_in_group("enemies"):
 		enemy.set_physics_process(false)
 	_check(InputMap.has_action("attack"), "attack action registered")
-	_check(InputMap.has_action("dash_attack"), "dash action registered")
+	_check(InputMap.has_action("skill_1"), "skill 1 action registered")
 	_check(InputMap.has_action("dodge"), "dodge action registered")
 	_check(player.health == 100.0, "player starts at 100 HP")
 	_check(get_tree().get_nodes_in_group("enemies").size() == 4, "four enemies spawned")
+
+
+func _test_skill_resources() -> void:
+	_check(player.skill_set != null, "player exports a weapon skill set")
+	if player.skill_set == null:
+		return
+	_check(player.skill_set.skills.size() == 5, "skill set has five ordered definitions")
+	for i in range(player.skill_set.skills.size()):
+		var skill = player.skill_set.skills[i]
+		_check(skill != null, "slot %d has a definition" % (i + 1))
+		if skill != null:
+			_check(is_equal_approx(skill.cooldown, 5.0), "slot %d has a 5 s cooldown" % (i + 1))
+	for i in range(1, 6):
+		_check(InputMap.has_action("skill_%d" % i), "skill_%d action registered" % i)
+	_check(not InputMap.has_action("dash_attack"), "old dash_attack action removed")
+	_check(hud.skill_slots.size() == 5, "hotbar builds five slots")
+	for i in range(hud.skill_slots.size()):
+		_check(hud.skill_slots[i].key_label.text == str(i + 1), "hotbar slot %d shows its key" % (i + 1))
 
 
 func _test_combo() -> void:
@@ -201,20 +226,20 @@ func _test_dash_carry() -> void:
 	player.global_position = Vector3(0.0, 0.05, 0.0)
 	player.camera_yaw.rotation.y = 0.0
 	player.camera_pitch.rotation.x = 0.0
-	player._dash_cooldown = 0.0
+	player._skill_cooldowns[0] = 0.0
 	await _wait(0.1)
-	await _press("dash_attack")
+	await _press("skill_1")
 	await _wait(0.7)
 
 	_check(grunt.health == 15.0, "dash damages the carried grunt (got %.1f)" % grunt.health)
 	_check(grunt.is_stunned(), "grunt is released stunned")
-	_check(player._dash_carried.is_empty(), "carried list clears at the endpoint")
+	_check(player._skill_carried.is_empty(), "carried list clears at the endpoint")
 	_check(player.global_position.z < -6.0, "dash travels toward the aim (z=%.2f)" % player.global_position.z)
 	_check(grunt.global_position.distance_to(player.global_position) < 3.0, "grunt ended near the dash endpoint")
-	_check(player._dash_cooldown > 1.0, "dash cooldown is running")
+	_check(player._skill_cooldowns[0] > 1.0, "dash cooldown is running")
 
 	var before: Vector3 = player.global_position
-	await _press("dash_attack")
+	await _press("skill_1")
 	await _wait(0.15)
 	_check(player.global_position.distance_to(before) < 0.5, "dash cannot fire during cooldown")
 
@@ -232,15 +257,15 @@ func _test_dash_down_aim() -> void:
 	player.camera_yaw.rotation.y = 0.0
 	player._pitch = deg_to_rad(-25.0)
 	player.camera_pitch.rotation.x = player._pitch
-	player._dash_cooldown = 0.0
+	player._skill_cooldowns[0] = 0.0
 	await _wait(0.1)
 
-	await _press("dash_attack")
+	await _press("skill_1")
 	await _wait(0.7)
 
 	_check(player.global_position.z < -5.0, "dash still travels while aiming down (z=%.2f)" % player.global_position.z)
 	_check(grunt.health == 15.0, "downward-aimed dash damages the enemy in its path (got %.1f)" % grunt.health)
-	_check(player._dash_carried.is_empty(), "downward-aimed dash releases its carry at the endpoint")
+	_check(player._skill_carried.is_empty(), "downward-aimed dash releases its carry at the endpoint")
 
 	player._pitch = 0.0
 	player.camera_pitch.rotation.x = 0.0
@@ -258,9 +283,9 @@ func _test_dash_brute_exclusion() -> void:
 	player.global_position = Vector3(0.0, 0.05, 0.0)
 	player.camera_yaw.rotation.y = 0.0
 	player.camera_pitch.rotation.x = 0.0
-	player._dash_cooldown = 0.0
+	player._skill_cooldowns[0] = 0.0
 	await _wait(0.1)
-	await _press("dash_attack")
+	await _press("skill_1")
 	await _wait(0.7)
 
 	_check(brute.health == 75.0, "dash damages the brute (got %.1f)" % brute.health)
@@ -268,7 +293,7 @@ func _test_dash_brute_exclusion() -> void:
 
 
 func _test_dodge_iframes() -> void:
-	_park_all_except([])
+	await _reset_all()
 	player.global_position = Vector3(0.0, 0.05, 2.0)
 	player.health = 100.0
 	player._invuln_timer = 0.0
@@ -308,9 +333,14 @@ func _test_enemy_attack() -> void:
 
 
 func _test_death_flow() -> void:
+	await _reset_all()
+	await _tap("skill_5")
+	await _wait(0.1)
 	player._invuln_timer = 0.0
 	player.take_damage(999.0, Vector3.ZERO)
 	await _wait(0.1)
+	_check(player._active_skill_slot == -1, "death cancels the active skill")
+	_check(player._skill_carried.is_empty(), "death releases carried enemies")
 	_check(arena.ended, "death ends the run")
 	_check(get_tree().paused, "death pauses the game")
 	_check(hud.overlay.visible, "death overlay is visible")
@@ -340,6 +370,392 @@ func _test_clear_flow() -> void:
 	_check(hud.title_label.text == "AREA CLEARED", "clear title is AREA CLEARED")
 	get_tree().paused = false
 	Engine.time_scale = 1.0
+
+
+func _test_repulse() -> void:
+	await _reset_all()
+	var near: Node = _enemy("Grunt2")
+	var far: Node = _enemy("Grunt3")
+	var out_of_range: Node = _enemy("Brute")
+	_arm_enemy(near, Vector3(0.0, 0.05, -1.5), 40.0, true)
+	_arm_enemy(far, Vector3(0.0, 0.05, 3.0), 40.0, true)
+	_arm_enemy(out_of_range, Vector3(3.5, 0.05, 0.0), 160.0, false)
+	await _wait(0.1)
+
+	await _press("skill_2")
+	await _wait(0.5)
+
+	_check(near.health == 16.0, "repulse hits the enemy at 1.5 m for 24 (got %.1f)" % near.health)
+	_check(far.health == 16.0, "repulse hits the enemy at 3.0 m for 24 (got %.1f)" % far.health)
+	_check(out_of_range.health == 160.0, "repulse misses the enemy at 3.5 m")
+	_check(near.is_stunned(), "repulse stuns the nearby enemy")
+	_check(far.is_stunned(), "repulse stuns the enemy behind")
+	_check(near.global_position.z < -1.6, "repulse pushes the nearby enemy away (z=%.2f)" % near.global_position.z)
+	_check(far.global_position.z > 3.0, "repulse pushes the enemy behind away (z=%.2f)" % far.global_position.z)
+	_check(player._skill_cooldowns[1] > 4.0, "repulse cooldown starts on press")
+
+	var before: float = near.health
+	await _press("skill_2")
+	await _wait(0.25)
+	_check(near.health == before, "repulse cannot fire during cooldown")
+
+	await _reset_all()
+	var target: Node = _enemy("Grunt2")
+	var brute: Node = _enemy("Brute")
+	_arm_enemy(target, Vector3(0.0, 0.05, -2.0), 40.0, false)
+	_arm_enemy(brute, Vector3(0.0, 0.05, 3.0), 160.0, false)
+	var brute_before: Vector3 = brute.global_position
+	await _wait(0.1)
+
+	await _press("skill_2")
+	await _wait(0.45)
+
+	_check(target.health == 16.0, "repulse damages the grounded target (got %.1f)" % target.health)
+	_check(brute.health == 136.0, "repulse damages the brute for 24 (got %.1f)" % brute.health)
+	_check(brute.is_stunned(), "repulse stuns the brute")
+	_check(brute.global_position.distance_to(brute_before) < 0.05, "repulse does not move the brute")
+
+
+func _test_overhead_weakness() -> void:
+	await _reset_all()
+	var target: Node = _enemy("Grunt2")
+	var decoy: Node = _enemy("Grunt3")
+	_arm_enemy(target, Vector3(0.0, 0.05, -2.2), 40.0, false)
+	_arm_enemy(decoy, Vector3(1.8, 0.05, -2.0), 40.0, false)
+	_aim_at(target)
+	await _wait(0.1)
+
+	await _press("skill_3")
+	await _wait(0.55)
+
+	_check(target.health == 20.0, "overhead deals 20 to the reticle target (got %.1f)" % target.health)
+	_check(decoy.health == 40.0, "overhead ignores the off-reticle enemy")
+	_check(target.weakness_time > 5.4, "overhead applies 6 s of weakness (got %.2f)" % target.weakness_time)
+	_check(target._weak_label.visible, "WEAK label is visible")
+	_check(target._weak_label.text.begins_with("WEAK "), "WEAK label shows a timer")
+
+	target.health = 40.0
+	await _wait(0.2)
+	await _press("attack")
+	await _wait(0.35)
+	_check(target.health == 16.0, "weakness doubles a follow-up light (got %.1f)" % target.health)
+
+	await _reset_all()
+	var brute: Node = _enemy("Brute")
+	_arm_enemy(brute, Vector3(0.0, 0.05, -2.2), 300.0, false)
+	_aim_at(brute)
+	brute.apply_weakness(4.0)
+	await _wait(0.1)
+
+	await _press("skill_3")
+	await _wait(0.55)
+	_check(brute.weakness_time > 9.5 and brute.weakness_time < 10.5, "overhead adds 6 s to existing weakness (got %.2f)" % brute.weakness_time)
+	_check(brute.health == 260.0, "weakness doubles the overhead against the brute (got %.1f)" % brute.health)
+
+	await _reset_all()
+	var far: Node = _enemy("Grunt2")
+	_arm_enemy(far, Vector3(0.0, 0.05, -4.0), 40.0, false)
+	_aim_at(far)
+	await _wait(0.1)
+
+	await _press("skill_3")
+	await _wait(0.55)
+	_check(far.health == 40.0, "out-of-range overhead whiffs")
+	_check(player._skill_cooldowns[2] > 4.0, "whiffed overhead consumes its cooldown")
+	_check(far.weakness_time == 0.0, "whiffed overhead applies no weakness")
+
+	await _reset_all()
+	var stunned: Node = _enemy("Grunt2")
+	_arm_enemy(stunned, Vector3(0.0, 0.05, -3.0), 40.0, true)
+	stunned.apply_weakness(6.0)
+	stunned.state = 4
+	stunned.state_timer = 10.0
+	await _wait(1.0)
+	_check(stunned.weakness_time < 5.2 and stunned.weakness_time > 4.5, "weakness decays during stun (got %.2f)" % stunned.weakness_time)
+
+	stunned.begin_carry(player)
+	var carried_before: float = stunned.weakness_time
+	await _wait(0.5)
+	_check(stunned.weakness_time < carried_before - 0.3, "weakness decays while carried (got %.2f)" % stunned.weakness_time)
+	stunned.release_from_carry(Vector3.FORWARD)
+	stunned.set_physics_process(false)
+
+
+func _test_jump_slam() -> void:
+	await _reset_all()
+	var in_line: Node = _enemy("Grunt2")
+	var off_line: Node = _enemy("Grunt3")
+	_arm_enemy(in_line, Vector3(0.0, 0.05, -2.5), 40.0, false)
+	_arm_enemy(off_line, Vector3(2.5, 0.05, -2.5), 40.0, false)
+	await _wait(0.1)
+
+	var start: Vector3 = player.global_position
+	await _press("skill_4")
+	await _wait(1.2)
+
+	var drift := Vector2(player.global_position.x - start.x, player.global_position.z - start.z).length()
+	_check(drift < 0.2, "ground slam keeps x/z planted (drift %.2f)" % drift)
+	_check(in_line.health == 10.0, "ground slam hits the line for 30 (got %.1f)" % in_line.health)
+	_check(off_line.health == 40.0, "ground slam misses the off-line enemy")
+	_check(player.is_on_floor(), "ground slam returns to the floor")
+	_check(player._skill_cooldowns[3] > 3.0, "slam cooldown starts on press")
+	var rest_height: float = player.global_position.y
+	await _press("skill_4")
+	await _wait(0.15)
+	_check(player.global_position.y < rest_height + 0.2, "slam cannot recast during cooldown")
+
+	await _reset_all()
+	in_line = _enemy("Grunt2")
+	off_line = _enemy("Grunt3")
+	_arm_enemy(in_line, Vector3(0.0, 0.05, -2.5), 40.0, false)
+	_arm_enemy(off_line, Vector3(2.5, 0.05, -2.5), 40.0, false)
+	player.global_position = Vector3(0.0, 3.0, 0.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.05)
+
+	var start_height: float = player.global_position.y
+	Input.action_press("skill_4")
+	await _wait(0.08)
+	Input.action_release("skill_4")
+	_check(player.velocity.y <= 0.0, "air slam never gains upward velocity")
+	_check(player.global_position.y < start_height, "air slam dives immediately")
+	await _wait(0.4)
+	_check(player.is_on_floor(), "air slam lands")
+	await _wait(0.3)
+	_check(in_line.health == 10.0, "air slam hits the line on landing (got %.1f)" % in_line.health)
+	_check(off_line.health == 40.0, "air slam misses the off-line enemy")
+
+	await _reset_all()
+	var brute: Node = _enemy("Brute")
+	_arm_enemy(brute, Vector3(0.0, 0.05, -2.5), 160.0, false)
+	var brute_before: Vector3 = brute.global_position
+	await _wait(0.1)
+	await _press("skill_4")
+	await _wait(1.2)
+	_check(brute.health == 130.0, "ground slam damages the brute for 30 (got %.1f)" % brute.health)
+	_check(brute.is_stunned(), "ground slam stuns the brute")
+	_check(brute.global_position.distance_to(brute_before) < 0.05, "ground slam does not knock the brute back")
+
+
+func _test_charged_sweep() -> void:
+	await _reset_all()
+	var brute: Node = _enemy("Brute")
+	var behind: Node = _enemy("Grunt2")
+	_arm_enemy(brute, Vector3(0.0, 0.05, -2.5), 160.0, false)
+	_arm_enemy(behind, Vector3(0.0, 0.05, 2.5), 40.0, false)
+	var brute_before: Vector3 = brute.global_position
+	await _wait(0.1)
+
+	await _press("skill_5")
+	await _wait(0.5)
+	_check(brute.health == 160.0, "charged sweep deals no damage during the charge")
+	_check(player._skill_cooldowns[4] > 4.0, "charged sweep cooldown runs during the charge")
+
+	await _wait(0.55)
+	_check(brute.health == 115.0, "charged sweep hits the front target for 45 (got %.1f)" % brute.health)
+	_check(behind.health == 40.0, "charged sweep misses the target behind")
+	_check(brute.is_stunned(), "charged sweep stuns the brute")
+	_check(brute.global_position.distance_to(brute_before) < 0.05, "charged sweep does not knock the brute back")
+
+	await _reset_all()
+	var left: Node = _enemy("Grunt2")
+	var right: Node = _enemy("Grunt3")
+	_arm_enemy(left, Vector3(-3.0, 0.05, 0.0), 100.0, false)
+	_arm_enemy(right, Vector3(3.0, 0.05, 0.0), 100.0, false)
+	await _wait(0.1)
+
+	await _press("skill_5")
+	await _wait(0.2)
+	player.camera_yaw.rotation.y = PI * 0.5
+	await _wait(0.7)
+
+	_check(left.health == 55.0, "sweep locks to the live aim at the active frame (got %.1f)" % left.health)
+	_check(right.health == 100.0, "sweep misses what is behind the locked aim")
+
+
+func _test_priority_rules() -> void:
+	await _reset_all()
+	var target: Node = _enemy("Grunt2")
+	_arm_enemy(target, Vector3(0.0, 0.05, -2.0), 100.0, false)
+	await _wait(0.1)
+
+	await _tap("attack")
+	_check(player._attack_active, "combo is active")
+	await _tap("skill_2")
+	_check(player._active_skill_slot == 1, "skill 2 interrupts combo windup")
+
+	await _reset_all()
+	await _tap("attack")
+	await _wait(0.25)
+	await _tap("skill_2")
+	_check(player._active_skill_slot == 1, "skill 2 interrupts combo recovery")
+	await _wait(0.8)
+
+	await _reset_all()
+	await _tap("attack")
+	await _wait(0.15)
+	await _tap("skill_2")
+	_check(player._active_skill_slot == -1, "skill 2 cannot interrupt combo active frames")
+	await _wait_until_attack_idle()
+
+	await _reset_all()
+	await _tap("skill_5")
+	await _wait(0.2)
+	await _tap("skill_2")
+	_check(player._active_skill_slot == 1, "skill 2 interrupts the charged sweep")
+	_check(player._skill_cooldowns[4] > 4.0, "interrupted charged sweep keeps its cooldown")
+	await _wait(1.0)
+
+	await _reset_all()
+	await _tap("skill_2")
+	await _wait(0.2)
+	await _tap("skill_3")
+	_check(player._active_skill_slot == 1, "another skill cannot interrupt repulse active frames")
+	_check(player._skill_cooldowns[2] == 0.0, "blocked skill 3 was not consumed")
+	await _wait(0.8)
+
+	await _reset_all()
+	await _tap("skill_5")
+	await _wait(0.2)
+	await _tap("dodge")
+	_check(player._invuln_timer > 0.25, "dodge starts during the charge")
+	_check(player._active_skill_slot == -1, "dodge cancels the charge")
+	_check(player._skill_cooldowns[4] > 4.0, "dodge-cancelled charge keeps its cooldown")
+	await _wait(0.5)
+
+	await _reset_all()
+	await _tap("skill_5")
+	await _wait(0.2)
+	await _tap("attack")
+	_check(player._active_skill_slot == 4, "LMB cannot interrupt a skill")
+	_check(not player._attack_active, "LMB did not start a combo during the skill")
+	await _wait(1.2)
+
+	await _reset_all()
+	await _tap("dodge")
+	await _tap("skill_2")
+	_check(player._dodge_timer > 0.0, "dodge is still running")
+	_check(player._active_skill_slot == -1, "skill input during a dodge is ignored")
+	await _wait(0.5)
+
+
+func _test_hotbar() -> void:
+	await _reset_all()
+	_check(hud.skill_slots.size() == 5, "hotbar keeps five slots")
+	for i in range(5):
+		_check(hud.skill_slots[i].key_label.text == str(i + 1), "hotbar key %d is shown" % (i + 1))
+	_check(hud.skill_slots[0].name_label.text == "Dash", "slot 1 is named Dash")
+	_check(hud.skill_slots[4].name_label.text == "Charge", "slot 5 is named Charge")
+
+	await _tap("skill_2")
+	await _wait(0.1)
+	var slot = hud.skill_slots[1]
+	_check(slot.cooldown_label.visible, "cooling slot shows a countdown")
+	_check(float(slot.cooldown_label.text) > 4.0, "countdown shows remaining seconds (%.1f)" % float(slot.cooldown_label.text))
+
+	player._skill_cooldowns[1] = 0.0
+	await _wait(0.1)
+	_check(not slot.cooldown_label.visible, "slot returns to ready when the cooldown clears")
+
+	var original_set: WeaponSkillSet = player.skill_set
+	var single := WeaponSkillSet.new()
+	single.display_name = "Test"
+	var first: SkillDef = player.skill_set.skills[0]
+	single.skills = [first] as Array[SkillDef]
+	player.skill_set = single
+	await _wait(0.1)
+	_check(player._skill_cooldowns.size() == 1, "assigning a set resizes cooldowns")
+	_check(hud.skill_slots.size() == 5, "a short skill set still draws five slots")
+	_check(hud.skill_slots[0].skill == first, "assigned set fills the first slot")
+	_check(hud.skill_slots[1].skill == null, "missing definitions draw empty slots")
+	_check(hud.skill_slots[1].name_label.text == "", "empty slots have no name")
+	_check(hud.hotbar.get_index() < hud.overlay.get_index(), "end overlay draws above the hotbar")
+
+	player.skill_set = original_set
+	await _wait(0.1)
+	_check(player._skill_cooldowns.size() == 5, "restoring the set restores five cooldowns")
+
+	var states: Array = []
+	var capture := func(ratios: Array[float], remaining: Array[float]) -> void:
+		states.append([ratios.duplicate(), remaining.duplicate()])
+	player.skill_state_changed.connect(capture)
+	await _tap("skill_2")
+	await _wait(0.1)
+	player.skill_state_changed.disconnect(capture)
+	_check(not states.is_empty(), "skill state signal fires every tick")
+	if not states.is_empty():
+		var last: Array = states[states.size() - 1]
+		var ratios: Array = last[0]
+		var remaining: Array = last[1]
+		_check(ratios.size() == 5 and remaining.size() == 5, "signal reports all five slots")
+		if ratios.size() == 5 and remaining.size() == 5:
+			var expected: float = 1.0 - float(remaining[1]) / player.skill_set.skills[1].cooldown
+			_check(ratios[1] < 1.0, "used slot reports a partial ratio")
+			_check(absf(float(ratios[1]) - expected) < 0.01, "ratio matches remaining time")
+			_check(float(remaining[1]) > 4.0, "signal reports remaining cooldown")
+
+
+func _reset_all() -> void:
+	_park_all_except([])
+	for enemy in get_tree().get_nodes_in_group("enemies"):
+		enemy.set_physics_process(false)
+		enemy.health = enemy.max_health
+		enemy.state = 0
+		enemy.state_timer = 0.0
+		enemy.attack_cd = 999.0
+		enemy.knockback = Vector3.ZERO
+		enemy.velocity = Vector3.ZERO
+		enemy.weakness_time = 0.0
+		if enemy._weak_label != null:
+			enemy._weak_label.visible = false
+
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.velocity = Vector3.ZERO
+	player.state = 0
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	player._dodge_cooldown = 0.0
+	player._dodge_timer = 0.0
+	player._cancel_attack()
+	player._cancel_skill()
+	for i in range(player._skill_cooldowns.size()):
+		player._skill_cooldowns[i] = 0.0
+	player.camera_yaw.rotation.y = 0.0
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	player.visual.rotation.y = 0.0
+	player.visual.rotation.z = 0.0
+	await _wait(0.1)
+
+
+func _arm_enemy(enemy: Node, pos: Vector3, health: float = -1.0, simulate: bool = false) -> void:
+	enemy.global_position = pos
+	enemy.health = enemy.max_health if health < 0.0 else health
+	enemy.state = 0
+	enemy.state_timer = 0.0
+	enemy.attack_cd = 999.0
+	enemy.knockback = Vector3.ZERO
+	enemy.velocity = Vector3.ZERO
+	enemy.weakness_time = 0.0
+	if enemy._weak_label != null:
+		enemy._weak_label.visible = false
+	enemy.set_physics_process(simulate)
+
+
+func _aim_at(enemy: Node) -> void:
+	var center_height: float = clampf(enemy.body_height * 0.5, 0.5, 1.2)
+	var chest: Vector3 = enemy.global_position + Vector3.UP * center_height
+	var to_chest: Vector3 = chest - player.camera.global_position
+	var pitch := atan2(to_chest.y, Vector2(to_chest.x, to_chest.z).length())
+	player._pitch = pitch
+	player.camera_pitch.rotation.x = pitch
+
+
+func _tap(action: StringName) -> void:
+	Input.action_press(action)
+	await _wait(0.04)
+	Input.action_release(action)
+	await _wait(0.02)
 
 
 func _enemy(node_name: String) -> Node:

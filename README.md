@@ -6,6 +6,7 @@ An open-world, classless action RPG built in Godot.
 
 - [Game design document](GAME_DESIGN.md) — vision, systems, and future development notes.
 - [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and architecture.
+- [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
 ## Play the combat prototype
@@ -22,12 +23,12 @@ The first playable slice is a 3D over-the-shoulder arena:
 - `WASD` move, mouse aim
 - `LMB` three-hit combo
 - `Shift` dodge / hold to sprint
-- `1` dash attack
+- `1`–`5` greatsword skills
 - `R` reload after death or clear
 - `Esc` release the mouse
 
 See [`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md) for the full kit,
-enemy stats, and architecture.
+enemy stats, skill set, and architecture.
 
 ## Tests
 

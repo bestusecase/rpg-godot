@@ -15,6 +15,22 @@ namespace Launcher.Core.Tests
         private const string RepositoryPath = @"C:\Projects\rpg-godot";
         private const string LogPath =
             @"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\launcher.log";
+        private const string ValidUrl =
+            "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_win64.exe.zip";
+        private const string ValidSha =
+            "731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953";
+        private const long ValidSize = 86013866;
+        private const string EditorExe = "Godot_v4.7.2-stable_win64.exe";
+        private const string ConsoleExe = "Godot_v4.7.2-stable_win64_console.exe";
+
+        private static string Manifest(string version)
+        {
+            return string.Format(
+                "{{\"schemaVersion\":1,\"engineVersion\":\"{0}\",\"download\":" +
+                "{{\"url\":\"{1}\",\"sha256\":\"{2}\",\"byteSize\":{3}}}," +
+                "\"executables\":{{\"editor\":\"{4}\",\"console\":\"{5}\"}}}}",
+                version, ValidUrl, ValidSha, ValidSize, EditorExe, ConsoleExe);
+        }
 
         private static RepositoryInspection CleanMain()
         {
@@ -29,6 +45,7 @@ namespace Launcher.Core.Tests
                 GitDiscoverySource.Path, @"C:\Tools\git.exe", "git version 2.46.0", false);
             ports.Git.Inspection = inspection;
             ports.FileSystem.LogFilePath = LogPath;
+            ports.FileSystem.ManifestText = Manifest("4.7.2");
             return ports;
         }
 
@@ -255,6 +272,68 @@ namespace Launcher.Core.Tests
             Assert.Equal("update", snapshot.Failure.Step);
             Assert.Contains("canonical", snapshot.Failure.Message);
             Assert.Equal(0, ports.Git.FastForwardCalls);
+        }
+
+        [Fact]
+        public void UpdateThatPinsANewerEngine_RequiresUpgradeAndBlocksPlay()
+        {
+            TestPorts ports = Ports(CleanMain());
+            ports.Git.NextUpdateOutcome = UpdateOutcome.Updated("Fast-forwarded main from origin.");
+            ports.Git.DuringFastForward = delegate
+            {
+                // The updated checkout now pins Godot 4.8.0 while 4.7.2 remains
+                // installed. The launcher must not launch the old runtime.
+                ports.FileSystem.ManifestText = Manifest("4.8.0");
+            };
+            LauncherCore core = ReadyCore(ports);
+
+            LauncherSnapshot updated = core.Update(
+                new ProgressCapture(), CancellationToken.None);
+
+            Assert.Equal(LauncherState.EngineUpgradeRequired, updated.State);
+            Assert.Equal("4.8.0", updated.Status.RequiredEngineVersion);
+            Assert.Equal("4.7.2", updated.Status.InstalledEngineVersion);
+            Assert.False(updated.IsEnabled(LauncherAction.Play));
+            Assert.False(updated.IsEnabled(LauncherAction.OpenEditor));
+            Assert.True(updated.IsEnabled(LauncherAction.Setup));
+            Assert.Contains("4.8.0", updated.ProgressMessage);
+
+            LauncherSnapshot playPressed = core.Play();
+
+            Assert.Equal(LauncherState.EngineUpgradeRequired, playPressed.State);
+            Assert.Equal(0, ports.Processes.LaunchCalls);
+        }
+
+        [Fact]
+        public void InstallingTheNewlyPinnedEngine_ReenablesPlayAndKeepsTheOldVersionCached()
+        {
+            TestPorts ports = Ports(CleanMain());
+            ports.Git.NextUpdateOutcome = UpdateOutcome.Updated("Fast-forwarded main from origin.");
+            ports.Git.DuringFastForward = delegate
+            {
+                ports.FileSystem.ManifestText = Manifest("4.8.0");
+            };
+            ports.Processes.EngineVersionOutput = "4.8.0.stable.official.[96d4f267e]";
+            string newEnginePath = ports.FileSystem.EngineInstallPath("4.8.0");
+            ports.FileSystem.ExistingDirectories.Add(newEnginePath);
+            ports.FileSystem.ExistingFiles.Add(
+                ports.FileSystem.EngineExecutablePath(newEnginePath, EditorExe));
+            string oldEnginePath = ports.FileSystem.EngineInstallPath("4.7.2");
+            LauncherCore core = ReadyCore(ports);
+
+            LauncherSnapshot updated = core.Update(
+                new ProgressCapture(), CancellationToken.None);
+            Assert.Equal(LauncherState.EngineUpgradeRequired, updated.State);
+
+            LauncherSnapshot installed = core.InstallEngine(
+                new ProgressCapture(), CancellationToken.None);
+
+            Assert.Equal(LauncherState.Ready, installed.State);
+            Assert.Equal("4.8.0", installed.Status.InstalledEngineVersion);
+            Assert.True(installed.IsEnabled(LauncherAction.Play));
+            Assert.True(installed.IsEnabled(LauncherAction.OpenEditor));
+            Assert.Equal(0, ports.Http.DownloadCalls);
+            Assert.DoesNotContain(oldEnginePath, string.Join("|", ports.FileSystem.DeletedDirectories));
         }
 
         private sealed class ProgressCapture : IProgress<string>

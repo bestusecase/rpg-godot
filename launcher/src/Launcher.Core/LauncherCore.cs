@@ -515,6 +515,13 @@ namespace Launcher.Core
             _manifest = parsed;
             _facts.ManifestValid = true;
             _facts.RequiredEngineVersion = parsed.EngineVersion;
+            // Recompute against the installed version: re-reading after an
+            // update must surface a newly pinned engine as an upgrade, even
+            // though the previous manifest's version was installed and matched.
+            _facts.EngineMatchesRequired = _facts.EngineInstalled
+                && string.Equals(
+                    _facts.InstalledEngineVersion, parsed.EngineVersion,
+                    StringComparison.Ordinal);
             AppendLog("manifest: valid schema " + parsed.SchemaVersion +
                 ", engine " + parsed.EngineVersion);
             ReassessIfStable();
@@ -533,13 +540,13 @@ namespace Launcher.Core
             {
                 return BuildSnapshot();
             }
+            // Always re-read the checkout's manifest: after an update it may
+            // pin a newer engine, and Setup must install that version rather
+            // than the manifest object held from the previous setup.
+            LauncherSnapshot reading = ReadEngineManifest();
             if (_manifest == null)
             {
-                LauncherSnapshot reading = ReadEngineManifest();
-                if (_manifest == null)
-                {
-                    return reading;
-                }
+                return reading;
             }
 
             BeginEngineInstall();
@@ -553,7 +560,7 @@ namespace Launcher.Core
             {
                 string versionPath = _ports.FileSystem.EngineInstallPath(version);
                 string editorPath = _ports.FileSystem.EngineExecutablePath(
-                    version, _manifest.EditorExecutable);
+                    versionPath, _manifest.EditorExecutable);
 
                 // Cache versions rather than overwriting: a complete cached
                 // version is reused after its executable proves its version.
@@ -856,8 +863,33 @@ namespace Launcher.Core
                 AppendLog("update: could not refresh status: " + ex.Message);
             }
 
+            // The repository may now declare a different pinned engine. Re-read
+            // the manifest from the updated checkout before returning to a
+            // stable state; a changed version makes AssessState report
+            // EngineUpgradeRequired, which keeps Play disabled until Setup
+            // installs and verifies the new engine.
+            LauncherSnapshot manifestSnapshot = ReadEngineManifest();
+            if (manifestSnapshot.State == LauncherState.Failed)
+            {
+                return manifestSnapshot;
+            }
+
             _progressMessage = outcome.Message;
+            if (!string.Equals(
+                _facts.RequiredEngineVersion, _facts.InstalledEngineVersion,
+                StringComparison.Ordinal))
+            {
+                _progressMessage = "Updated main. Godot " + _facts.RequiredEngineVersion +
+                    " must be installed before Play is available again.";
+            }
             AppendLog("update: " + outcome.Message);
+            if (!string.Equals(
+                _facts.RequiredEngineVersion, _facts.InstalledEngineVersion,
+                StringComparison.Ordinal))
+            {
+                AppendLog("update: engine upgrade required -> " + _facts.RequiredEngineVersion +
+                    " (installed " + Display(_facts.InstalledEngineVersion) + ")");
+            }
             return CompleteTransient();
         }
 

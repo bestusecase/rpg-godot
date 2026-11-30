@@ -146,6 +146,20 @@ unfinished work. Successful updates re-read the checkout so branch, cleanliness,
 and ahead/behind counts are current; failures name the `update` step and preserve
 the checkout for retry.
 
+## Engine upgrades after an update (issue #60)
+
+After a successful (or already-current) update, `Update` re-reads the manifest
+from the updated checkout. If it pins a version other than the installed one,
+the launcher enters `EngineUpgradeRequired`: Play and Open Editor are disabled,
+Setup is offered, and the status shows both the required and installed versions.
+
+`InstallEngine` now re-reads the manifest before every install, not only when no
+manifest has been seen yet, so Setup after an update installs the newly pinned
+engine rather than the previous one. Sibling versions remain in the verified
+per-version cache; installing a new version neither deletes nor overwrites the
+old one. Re-reading the manifest also recomputes whether the installed engine
+matches the pin, which is what surfaces a changed manifest as an upgrade.
+
 ## Git prerequisites
 
 `DiscoverGit()` asks `IGitPort.Discover()` for a `GitDiscoveryResult` and

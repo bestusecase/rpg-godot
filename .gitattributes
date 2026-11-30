@@ -19,6 +19,7 @@
 *.yaml text eol=lf
 
 # Binary assets are never line-ending converted or shown as text diffs.
+*.cfg text eol=lf
 *.bmp binary
 *.blend binary
 *.dll binary

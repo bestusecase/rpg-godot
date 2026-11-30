@@ -3,10 +3,9 @@
 /android/
 .import/
 
-# Exported builds and presets
+# Exported builds (export_presets.cfg is tracked source)
 /build/
 export.cfg
-export_presets.cfg
 
 # Imported translations (generated from CSV)
 *.translation

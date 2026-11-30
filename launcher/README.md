@@ -89,6 +89,24 @@ Play/Editor/Update remain unwired; this ticket only completes setup.
 `Storage`, `Processes`, `Log`. Its contents are expanded by later tickets; the
 section list is the stable packaging contract.
 
+## Play (issue #57)
+
+`Play()` runs the manifest's **console** executable with
+`--path <checkout> <run/main_scene from project.godot>`. It reads the current
+checkout on every press, so a feature branch plays its own code; no game build
+is exported and no network call is made. Before starting, Play re-verifies the
+engine with `--version` and refuses to run an unvalidated manifest, a mismatched
+engine, or a checkout without a configured main scene.
+
+Engine stdout/stderr are redirected to a fresh per-launch log under
+`%LOCALAPPDATA%\RPG.Godot.Launcher\logs`. The exact command, process id, exit
+code, and log path are appended to the rolling launcher log and exposed through
+`LauncherStatus.GameCommand`, `GameLogPath`, and `GameExitCode`.
+`RefreshGameProcess()` polls the launcher-started process: while it runs the
+state is `Running` and both Play and Update are disabled; on exit the launcher
+returns to `Ready` with the code and log still recorded. The window polls once a
+second while a game it started is alive.
+
 ## Git prerequisites
 
 `DiscoverGit()` asks `IGitPort.Discover()` for a `GitDiscoveryResult` and

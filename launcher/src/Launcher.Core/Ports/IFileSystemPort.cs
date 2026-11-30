@@ -17,6 +17,11 @@ namespace Launcher.Core.Ports
         void AppendLog(string message);
         string Describe();
 
+        // Play reads the configured main scene from the checkout and asks for a
+        // fresh per-launch log under per-user application data.
+        string ReadMainScene(string repositoryPath);
+        string CreateGameLogPath();
+
         // Engine manifest and cache. The manifest is read from the repository
         // checkout; every cache path is under per-user application data.
         string ReadEngineManifest(string repositoryPath);

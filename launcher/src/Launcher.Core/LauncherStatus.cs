@@ -11,7 +11,10 @@ namespace Launcher.Core
             string installedEngineVersion,
             string requiredEngineVersion,
             bool isGameOrEditorRunning,
-            GitDiscoveryResult gitDiscovery)
+            GitDiscoveryResult gitDiscovery,
+            string gameCommand = null,
+            string gameLogPath = null,
+            int? gameExitCode = null)
         {
             RepositoryPath = repositoryPath ?? string.Empty;
             Branch = branch ?? string.Empty;
@@ -20,6 +23,9 @@ namespace Launcher.Core
             RequiredEngineVersion = requiredEngineVersion ?? string.Empty;
             IsGameOrEditorRunning = isGameOrEditorRunning;
             GitDiscovery = gitDiscovery ?? GitDiscoveryResult.NotFound(false);
+            GameCommand = gameCommand ?? string.Empty;
+            GameLogPath = gameLogPath ?? string.Empty;
+            GameExitCode = gameExitCode;
         }
 
         public string RepositoryPath { get; private set; }
@@ -29,6 +35,13 @@ namespace Launcher.Core
         public string RequiredEngineVersion { get; private set; }
         public bool IsGameOrEditorRunning { get; private set; }
         public GitDiscoveryResult GitDiscovery { get; private set; }
+
+        // Details of the last game Play launched: the exact command, its
+        // per-launch output log, and the exit code once the process has ended.
+        // These survive the return to Ready so a crash stays diagnosable.
+        public string GameCommand { get; private set; }
+        public string GameLogPath { get; private set; }
+        public int? GameExitCode { get; private set; }
 
         public GitDiscoverySource GitSource { get { return GitDiscovery.Source; } }
         public string GitExecutablePath { get { return GitDiscovery.ExecutablePath; } }

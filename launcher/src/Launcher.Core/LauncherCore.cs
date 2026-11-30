@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Launcher.Core.Internal;
@@ -22,6 +23,10 @@ namespace Launcher.Core
         private RepositorySource _repositorySource = RepositorySource.None;
         private string _progressMessage = string.Empty;
         private EngineManifest _manifest;
+        private GameProcessHandle _gameHandle;
+        private string _gameCommand = string.Empty;
+        private string _gameLogPath = string.Empty;
+        private int? _gameExitCode;
 
         public LauncherCore(LauncherPorts ports)
             : this(ports, null)
@@ -702,6 +707,184 @@ namespace Launcher.Core
             return BuildSnapshot();
         }
 
+        // -- Play -----------------------------------------------------------
+
+        // Runs the pinned engine against the current checkout from source. It
+        // is offline: the manifest, main scene, and engine already live on disk.
+        // Nothing is exported, and an engine that cannot prove its version is
+        // never launched. The process handle is retained so a second Play is a
+        // no-op until the game exits.
+        public LauncherSnapshot Play()
+        {
+            if (_state != LauncherState.Ready || _facts.IsGameOrEditorRunning)
+            {
+                return BuildSnapshot();
+            }
+            if (_manifest == null)
+            {
+                return FailSetupStep("play",
+                    "Play needs a validated engine manifest. Run Setup before playing.");
+            }
+            if (!_facts.ManifestValid || !_facts.EngineInstalled || !_facts.EngineMatchesRequired
+                || !string.Equals(
+                    _facts.InstalledEngineVersion, _manifest.EngineVersion,
+                    StringComparison.Ordinal))
+            {
+                return FailSetupStep("play",
+                    "Play needs the verified engine " + _manifest.EngineVersion +
+                    ". Run Setup before playing.");
+            }
+
+            string executable;
+            try
+            {
+                // The console wrapper lives in the per-version install folder,
+                // not beside the installer's working directory.
+                string versionPath = _ports.FileSystem.EngineInstallPath(
+                    _facts.InstalledEngineVersion);
+                executable = _ports.FileSystem.EngineExecutablePath(
+                    versionPath, _manifest.ConsoleExecutable);
+            }
+            catch (Exception ex)
+            {
+                return FailSetupStep("play", "Could not locate the pinned engine: " + ex.Message);
+            }
+            if (string.IsNullOrWhiteSpace(executable)
+                || !_ports.FileSystem.FileExists(executable))
+            {
+                return FailSetupStep("play",
+                    "The pinned engine executable '" + Display(executable) +
+                    "' is missing. Run Setup before playing.");
+            }
+
+            // Re-verify at launch time: a cache folder alone is not proof that
+            // this is the engine the manifest pinned. This probe is offline.
+            string reported = _ports.Processes.ReadEngineVersion(executable);
+            if (!IsExpectedEngineVersion(reported, _manifest.EngineVersion))
+            {
+                return FailSetupStep("play",
+                    "The engine at '" + executable + "' reports version '" + Display(reported) +
+                    "' instead of the pinned " + _manifest.EngineVersion +
+                    ". It was not launched. Run Setup to install the required engine.");
+            }
+
+            string scene;
+            string logPath;
+            try
+            {
+                scene = _ports.FileSystem.ReadMainScene(_facts.RepositoryPath);
+                logPath = _ports.FileSystem.CreateGameLogPath();
+            }
+            catch (Exception ex)
+            {
+                return FailSetupStep("play",
+                    "Could not prepare the game launch: " + ex.Message);
+            }
+            if (!IsUsableMainScene(scene))
+            {
+                return FailSetupStep("play",
+                    "The checkout has no configured main scene (run/main_scene) " +
+                    "in project.godot. Nothing was launched.");
+            }
+            if (string.IsNullOrWhiteSpace(logPath))
+            {
+                return FailSetupStep("play", "No per-launch log path was available. Nothing was launched.");
+            }
+
+            // Godot runs the checkout directly. --path keeps the working tree
+            // authoritative (including a feature branch); the scene argument is
+            // the one configured in project.godot, never an exported build.
+            string sceneArgument = scene.IndexOf(' ') >= 0 ? Quote(scene) : scene;
+            string arguments = "--path " + Quote(_facts.RepositoryPath) + " " + sceneArgument;
+            string command = executable + " " + arguments;
+            GameLaunchRequest request = new GameLaunchRequest(
+                executable, arguments, _facts.RepositoryPath, logPath, command);
+
+            BeginLaunch();
+            _gameCommand = command;
+            _gameLogPath = logPath;
+            _gameExitCode = null;
+            _progressMessage = "Game starting. Output: " + logPath;
+            AppendLog("play: command -> " + command);
+            AppendLog("play: log -> " + logPath);
+
+            GameProcessHandle handle;
+            try
+            {
+                handle = _ports.Processes.LaunchGame(request);
+            }
+            catch (Exception ex)
+            {
+                return FailSetupStep("play", "Could not start the game: " + ex.Message);
+            }
+            if (handle == null)
+            {
+                return FailSetupStep("play", "The process port did not return a game process.");
+            }
+
+            _gameHandle = handle;
+            _progressMessage = "Game running. Output: " + logPath;
+            AppendLog("play: started process " + handle.Id.ToString(CultureInfo.InvariantCulture) +
+                "; log -> " + logPath);
+            MarkRunning();
+            return BuildSnapshot();
+        }
+
+        // Polls the tracked game. While it runs the launcher stays in Running;
+        // on exit the code and log path are recorded and the launcher returns
+        // to the state its preserved facts support.
+        public LauncherSnapshot RefreshGameProcess()
+        {
+            if (_gameHandle == null || _state != LauncherState.Running)
+            {
+                return BuildSnapshot();
+            }
+
+            GameProcessStatus status;
+            try
+            {
+                status = _ports.Processes.GetGameProcessStatus(_gameHandle);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("play: could not check the game process: " + ex.Message);
+                return BuildSnapshot();
+            }
+            if (status == null || !status.HasExited)
+            {
+                return BuildSnapshot();
+            }
+
+            _gameHandle = null;
+            _gameExitCode = status.ExitCode;
+            string code = status.ExitCode.HasValue
+                ? status.ExitCode.Value.ToString(CultureInfo.InvariantCulture)
+                : "unknown";
+            _progressMessage = "Game exited with code " + code + ". Output log: " + _gameLogPath;
+            AppendLog("play: exited with code " + code + "; log -> " + _gameLogPath);
+            CompleteTransient();
+            return BuildSnapshot();
+        }
+
+        private static bool IsUsableMainScene(string scene)
+        {
+            if (string.IsNullOrWhiteSpace(scene))
+            {
+                return false;
+            }
+            string value = scene.Trim();
+            return value.Length > 6
+                && value.StartsWith("res://", StringComparison.OrdinalIgnoreCase)
+                && value.IndexOf("..") < 0
+                && value.IndexOfAny(new[] { '\0', '\r', '\n' }) < 0;
+        }
+
+        private static string Quote(string value)
+        {
+            string text = (value ?? string.Empty).Trim();
+            return "\"" + text.Replace("\"", "\\\"") + "\"";
+        }
+
         // Ends a transient operation and re-assesses from the preserved facts.
         public LauncherSnapshot CompleteTransient()
         {
@@ -870,7 +1053,10 @@ namespace Launcher.Core
                 _facts.InstalledEngineVersion,
                 _facts.RequiredEngineVersion,
                 _facts.IsGameOrEditorRunning,
-                _facts.GitDiscovery);
+                _facts.GitDiscovery,
+                _gameCommand,
+                _gameLogPath,
+                _gameExitCode);
 
             return new LauncherSnapshot(
                 _state, policy.Reason, enabled, disabled, status, _failure, _launcherVersion,

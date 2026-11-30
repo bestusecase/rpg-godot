@@ -4,7 +4,6 @@ extends "res://scripts/level_base.gd"
 ## street, two climbable towers, piers over the water, and a field strip.
 ## The occupying force is fixed; clearing all thirteen enemies ends the run.
 
-const Blockout = preload("res://scripts/blockout_kit.gd")
 const BuildingKit = preload("res://scripts/building_kit.gd")
 
 const WORLD_SIZE := Vector2(110.0, 80.0)
@@ -12,7 +11,7 @@ const LAND_MIN := Vector3(-34.0, 0.0, -40.0)
 const LAND_MAX := Vector3(55.0, 0.0, 26.0)
 const WATER_LEVEL := -1.2
 const WATER_KILL_Y := -1.45
-const TOWER_HEIGHT := 8.5
+const TOWER_HEIGHT := BuildingKit.TOWER_HEIGHT
 
 const PLAZA_CENTER := Vector3(8.0, 0.0, -6.0)
 const PLAZA_PATH_TARGET := Vector3(8.0, 0.2, 2.0)
@@ -106,8 +105,8 @@ const TREE_POSITIONS := [
 @export var layout_seed: int = 20261130
 
 var _rng := RandomNumberGenerator.new()
-var _kit
-var _fountain
+var _kit: BuildingKit
+var _fountain: BuildingKit.FountainParts
 var _fountain_time := 0.0
 var _ground_mat: StandardMaterial3D
 var _paving_mat: StandardMaterial3D
@@ -398,19 +397,8 @@ func _place_enemies(prefix: String, positions: Array) -> void:
 
 func _process(delta: float) -> void:
 	_fountain_time += delta
-	if _fountain == null:
-		return
-	var water_root: Node3D = _fountain.water_root
-	if not is_instance_valid(water_root):
-		return
-	water_root.position.y = sin(_fountain_time * 2.4) * 0.025
-	for i in range(_fountain.jets.size()):
-		var jet: MeshInstance3D = _fountain.jets[i]
-		jet.scale.y = 0.78 + sin(_fountain_time * 4.5 + float(i)) * 0.22
-	for i in range(_fountain.ripples.size()):
-		var ripple: MeshInstance3D = _fountain.ripples[i]
-		var pulse := 1.0 + sin(_fountain_time * 2.0 + float(i) * 1.7) * 0.1
-		ripple.scale = Vector3(pulse, 1.0, pulse)
+	if _fountain != null:
+		_fountain.animate(_fountain_time)
 
 
 func _physics_process(_delta: float) -> void:

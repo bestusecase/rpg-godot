@@ -7,6 +7,7 @@ extends Node3D
 ## end screens, and R-to-reload so every level runs the same flow.
 
 const NAV_GROUP := "nav_geometry"
+const Blockout = preload("res://scripts/blockout_kit.gd")
 
 @onready var player = $Player
 @onready var hud = $HUD
@@ -50,57 +51,23 @@ func _add_box(
 	node_name: String = "",
 	parent: Node = null
 ) -> StaticBody3D:
-	var body := StaticBody3D.new()
-	if not node_name.is_empty():
-		body.name = node_name
-	body.collision_layer = 1
-	body.collision_mask = 0
-	body.position = pos
-
-	var collision := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = size
-	collision.shape = box
-	body.add_child(collision)
-
-	if with_mesh and material != null:
-		var mesh := BoxMesh.new()
-		mesh.size = size
-		var instance := MeshInstance3D.new()
-		instance.mesh = mesh
-		instance.material_override = material
-		body.add_child(instance)
-
-	if parent == null:
-		add_child(body)
-	else:
-		parent.add_child(body)
-	if nav:
-		body.add_to_group(NAV_GROUP)
-	return body
+	return Blockout.box(
+		self if parent == null else parent,
+		size,
+		pos,
+		material,
+		with_mesh,
+		nav,
+		node_name
+	)
 
 
 func _solid_material(color: Color) -> StandardMaterial3D:
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.roughness = 0.95
-	return mat
+	return Blockout.solid_material(color)
 
 
 func _checker_material(dark: Color, light: Color, repeat: float) -> StandardMaterial3D:
-	var image := Image.create_empty(64, 64, false, Image.FORMAT_RGB8)
-	for y in range(64):
-		for x in range(64):
-			var is_dark := (int(x / 16.0) + int(y / 16.0)) % 2 == 0
-			image.set_pixel(x, y, dark if is_dark else light)
-	var texture := ImageTexture.create_from_image(image)
-
-	var mat := StandardMaterial3D.new()
-	mat.albedo_texture = texture
-	mat.texture_repeat = true
-	mat.uv1_scale = Vector3(repeat, repeat, 1.0)
-	mat.roughness = 0.95
-	return mat
+	return Blockout.checker_material(dark, light, repeat)
 
 
 ## Spawn constants are the runtime source of truth; scenes keep matching

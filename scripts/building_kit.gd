@@ -6,6 +6,9 @@ extends RefCounted
 
 const Blockout = preload("res://scripts/blockout_kit.gd")
 
+const TOWER_HEIGHT := 8.5
+const TOWER_LANDING_Y := 4.25
+
 const WALL_COLORS := [
 	Color(0.93, 0.80, 0.62),
 	Color(0.90, 0.66, 0.55),
@@ -32,6 +35,16 @@ class FountainParts:
 	var water_root: Node3D
 	var jets: Array[MeshInstance3D] = []
 	var ripples: Array[MeshInstance3D] = []
+
+	func animate(time: float) -> void:
+		if not is_instance_valid(water_root):
+			return
+		water_root.position.y = sin(time * 2.4) * 0.025
+		for i in range(jets.size()):
+			jets[i].scale.y = 0.78 + sin(time * 4.5 + float(i)) * 0.22
+		for i in range(ripples.size()):
+			var pulse := 1.0 + sin(time * 2.0 + float(i) * 1.7) * 0.1
+			ripples[i].scale = Vector3(pulse, 1.0, pulse)
 
 
 var root: Node3D
@@ -300,7 +313,7 @@ func add_tower(pos: Vector3, yaw: float) -> Node3D:
 	tower.add_to_group("towers")
 	root.add_child(tower)
 
-	var height := 8.5
+	var height := TOWER_HEIGHT
 	Blockout.box(
 		tower,
 		Vector3(8.0, height, 8.0),
@@ -318,17 +331,17 @@ func add_tower(pos: Vector3, yaw: float) -> Node3D:
 	)
 
 	# Parapet walls leave a gap on the west edge where the stair bridge lands.
-	Blockout.box(tower, Vector3(8.0, 0.8, 0.4), Vector3(0.0, 8.9, -3.8), _stone_dark_mat, true, false, "ParapetNorth")
-	Blockout.box(tower, Vector3(0.4, 0.8, 7.6), Vector3(3.8, 8.9, 0.0), _stone_dark_mat, true, false, "ParapetEast")
-	Blockout.box(tower, Vector3(8.0, 0.8, 0.4), Vector3(0.0, 8.9, 3.8), _stone_dark_mat, true, false, "ParapetSouth")
-	Blockout.box(tower, Vector3(0.4, 0.8, 1.4), Vector3(-3.8, 8.9, -3.3), _stone_dark_mat, true, false, "ParapetWestNorth")
-	Blockout.box(tower, Vector3(0.4, 0.8, 3.1), Vector3(-3.8, 8.9, 2.45), _stone_dark_mat, true, false, "ParapetWestSouth")
+	Blockout.box(tower, Vector3(8.0, 0.8, 0.4), Vector3(0.0, TOWER_HEIGHT + 0.4, -3.8), _stone_dark_mat, true, false, "ParapetNorth")
+	Blockout.box(tower, Vector3(0.4, 0.8, 7.6), Vector3(3.8, TOWER_HEIGHT + 0.4, 0.0), _stone_dark_mat, true, false, "ParapetEast")
+	Blockout.box(tower, Vector3(8.0, 0.8, 0.4), Vector3(0.0, TOWER_HEIGHT + 0.4, 3.8), _stone_dark_mat, true, false, "ParapetSouth")
+	Blockout.box(tower, Vector3(0.4, 0.8, 1.4), Vector3(-3.8, TOWER_HEIGHT + 0.4, -3.3), _stone_dark_mat, true, false, "ParapetWestNorth")
+	Blockout.box(tower, Vector3(0.4, 0.8, 3.1), Vector3(-3.8, TOWER_HEIGHT + 0.4, 2.45), _stone_dark_mat, true, false, "ParapetWestSouth")
 	for x in [-3.8, 3.8]:
 		for z in [-3.8, 3.8]:
 			Blockout.box(
 				tower,
 				Vector3(0.75, 1.3, 0.75),
-				Vector3(x, 9.15, z),
+				Vector3(x, TOWER_HEIGHT + 0.65, z),
 				_stone_dark_mat,
 				true,
 				false,
@@ -341,7 +354,7 @@ func add_tower(pos: Vector3, yaw: float) -> Node3D:
 	Blockout.ramp_between(
 		tower,
 		Vector3(-5.7, 0.0, -2.5),
-		Vector3(-5.7, 4.25, 4.5),
+		Vector3(-5.7, TOWER_LANDING_Y, 4.5),
 		3.2,
 		_wood_mat,
 		"StairLower"
@@ -349,7 +362,7 @@ func add_tower(pos: Vector3, yaw: float) -> Node3D:
 	Blockout.box(
 		tower,
 		Vector3(4.2, 0.35, 3.8),
-		Vector3(-7.7, 4.075, 6.0),
+		Vector3(-7.7, TOWER_LANDING_Y - 0.175, 6.0),
 		_wood_mat,
 		true,
 		true,
@@ -357,8 +370,8 @@ func add_tower(pos: Vector3, yaw: float) -> Node3D:
 	)
 	Blockout.ramp_between(
 		tower,
-		Vector3(-9.1, 4.25, 6.2),
-		Vector3(-9.1, 8.5, -0.8),
+		Vector3(-9.1, TOWER_LANDING_Y, 6.2),
+		Vector3(-9.1, TOWER_HEIGHT, -0.8),
 		3.2,
 		_wood_mat,
 		"StairUpper"
@@ -366,7 +379,7 @@ func add_tower(pos: Vector3, yaw: float) -> Node3D:
 	Blockout.box(
 		tower,
 		Vector3(5.8, 0.35, 2.8),
-		Vector3(-6.4, 8.325, -2.2),
+		Vector3(-6.4, TOWER_HEIGHT - 0.175, -2.2),
 		_wood_mat,
 		true,
 		true,
@@ -376,7 +389,7 @@ func add_tower(pos: Vector3, yaw: float) -> Node3D:
 	# Render-only supports and banners keep the silhouette readable.
 	Blockout.visual_box(tower, Vector3(0.28, 4.0, 0.28), Vector3(-6.0, 2.0, 6.2), _wood_mat)
 	Blockout.visual_box(tower, Vector3(0.28, 4.0, 0.28), Vector3(-9.0, 2.0, 6.2), _wood_mat)
-	Blockout.visual_box(tower, Vector3(0.28, 8.5, 0.28), Vector3(-4.6, 4.25, -0.8), _wood_mat)
+	Blockout.visual_box(tower, Vector3(0.28, TOWER_HEIGHT, 0.28), Vector3(-4.6, TOWER_HEIGHT * 0.5, -0.8), _wood_mat)
 	Blockout.visual_box(tower, Vector3(1.6, 2.6, 0.08), Vector3(0.0, 6.0, 4.06), _awning_material(AWNING_COLORS[2]))
 	return tower
 

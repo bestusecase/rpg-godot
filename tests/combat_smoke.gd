@@ -67,6 +67,7 @@ func _run() -> void:
 	await _test_awareness_leash_return()
 	await _test_vertical_return_to_post()
 	await _test_attack_cover()
+	await _test_dash_carry_wall_block()
 	await _test_enemy_vertical_band()
 	await _test_vertical_death_flow()
 	await _test_vertical_clear_flow()
@@ -1189,6 +1190,23 @@ func _test_attack_cover() -> void:
 	await _press("attack")
 	await _wait(0.4)
 	_check(grunt.health == 68.0, "the same light hits with clear line of sight (hp=%.1f)" % grunt.health)
+
+
+func _test_dash_carry_wall_block() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(9.5, 0.05, 20.0), EnemyScript.State.CHASE, true)
+	await _teleport_player(Vector3(8.5, 0.05, 20.0), -PI * 0.5)
+	player._skill_cooldowns[0] = 0.0
+	await _wait(0.1)
+
+	await _press("skill_1")
+	await _wait(0.7)
+
+	_check(player.global_position.x < 12.0, "the pillar blocks the dash (x=%.2f)" % player.global_position.x)
+	_check(grunt.is_stunned(), "the blocked dash releases the grunt stunned")
+	_check(not player.is_carrying_enemies(), "the blocked dash clears the carried list")
+	_check(grunt.global_position.x < 12.0, "carried grunt is not ejected through the pillar (x=%.2f)" % grunt.global_position.x)
 
 
 func _test_enemy_vertical_band() -> void:

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using Launcher.Core.Ports;
 using Xunit;
@@ -30,6 +31,8 @@ namespace Launcher.Core.Tests
                 GitDiscoverySource.Path, @"C:\Tools\git.exe", "git version 2.46.0", false);
             ports.FileSystem.DefaultRepositoryFolder = DefaultFolder;
             ports.FileSystem.LogFilePath = LogPath;
+            ports.FileSystem.ManifestText = File.ReadAllText(
+                Path.Combine(AppContext.BaseDirectory, "engine-manifest.json"));
             return ports;
         }
 
@@ -114,6 +117,29 @@ namespace Launcher.Core.Tests
         }
 
         [Fact]
+        public void ExistingCanonicalCloneWithoutManifest_IsRejectedAsIncomplete()
+        {
+            TestPorts ports = ConfiguredPorts();
+            ports.FileSystem.ManifestText = null;
+            ports.FileSystem.ExistingDirectories.Add(ChosenFolder);
+            ports.FileSystem.NonEmptyDirectories.Add(ChosenFolder);
+            ports.Git.Inspection = RepositoryInspection.Existing(
+                LauncherProject.CanonicalOriginUrl, "main", true, false);
+            LauncherCore core = CreateCore(ports);
+            core.InitializeRepositoryFolder();
+
+            LauncherSnapshot result = core.CloneRepository(
+                ChosenFolder, new ProgressCapture(), CancellationToken.None);
+
+            Assert.Equal(LauncherState.Failed, result.State);
+            Assert.Equal("repository-check", result.Failure.Step);
+            Assert.Contains("incomplete", result.Failure.Message.ToLowerInvariant());
+            Assert.Contains("engine-manifest.json", result.Failure.Message);
+            Assert.Equal(0, ports.Git.CloneCalls);
+            Assert.Equal(RepositorySource.None, result.RepositorySource);
+        }
+
+        [Fact]
         public void NonEmptyNonRepositoryFolder_IsRefusedWithoutTouchingUnrelatedFiles()
         {
             TestPorts ports = ConfiguredPorts();
@@ -182,6 +208,7 @@ namespace Launcher.Core.Tests
             Assert.False(failed.IsEnabled(LauncherAction.Play));
             Assert.True(failed.IsEnabled(LauncherAction.Setup));
             Assert.Contains("Retry", failed.Reason);
+            Assert.Contains(ChosenFolder, ports.FileSystem.DeletedDirectories);
             Assert.Equal(LauncherState.SetupNeeded, core.Retry().State);
 
             ports.Git.NextCloneOutcome = CloneOutcome.Success("done");
@@ -211,6 +238,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(cancellation.Token, ports.Git.LastCloneToken);
             Assert.Contains("cancel", result.ProgressMessage.ToLowerInvariant());
             Assert.Equal(LauncherState.SetupNeeded, core.Snapshot.State);
+            Assert.Contains(ChosenFolder, ports.FileSystem.DeletedDirectories);
         }
 
         [Fact]

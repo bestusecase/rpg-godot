@@ -51,6 +51,17 @@ namespace Launcher.App
             _core = core;
 
             Text = "RPG Godot Launcher";
+            try
+            {
+                // ApplicationIcon in the project embeds the project icon; the
+                // form picks it up from the executable so the title bar and
+                // taskbar match the downloaded file.
+                Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            }
+            catch
+            {
+                // A missing or unreadable icon must never block startup.
+            }
             ClientSize = new Size(520, 510);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -115,6 +126,9 @@ namespace Launcher.App
                 // default. Cancel keeps the visible default until Setup.
                 PickFolder();
             }
+            // Restore an existing checkout, manifest, and verified engine after
+            // a restart. Without this a finished setup reopens as SetupNeeded.
+            _core.Rehydrate();
             RefreshState();
         }
 
@@ -234,7 +248,15 @@ namespace Launcher.App
         {
             LauncherSnapshot retried = _core.Retry();
             Render(retried);
-            StartSetup();
+
+            // Retry only the setup steps when setup is what remains. An Update,
+            // Play, or Open Editor failure returns to Ready and must not silently
+            // clone or reinstall the engine.
+            if (retried.State == LauncherState.SetupNeeded
+                || retried.State == LauncherState.EngineUpgradeRequired)
+            {
+                StartSetup();
+            }
         }
 
         private async void PlayClicked(object sender, EventArgs e)

@@ -44,11 +44,12 @@ position = Vector3(0, 0.55, 0)
 mesh = SubResource("BoxMesh_sword")
 
 [node name="CameraYaw" type="Node3D" parent="."]
-position = Vector3(1.0, 1.65, 0)
+position = Vector3(0, 1.65, 0)
 
 [node name="CameraPitch" type="Node3D" parent="CameraYaw"]
 
 [node name="SpringArm3D" type="SpringArm3D" parent="CameraYaw/CameraPitch"]
+position = Vector3(0.75, 0, 0)
 spring_length = 2.9
 collision_mask = 1
 margin = 0.15

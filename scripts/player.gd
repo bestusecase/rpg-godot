@@ -1663,10 +1663,7 @@ func _move(delta: float) -> void:
 		target_speed = walk_speed
 
 	if _attack_active:
-		if _attack_index < 2:
-			target_speed = walk_speed * weapon.light_strafe_multiplier
-		else:
-			target_speed = 0.0
+		target_speed = walk_speed * weapon.light_strafe_multiplier
 
 	var desired := input * target_speed
 	var accel := acceleration if is_on_floor() else acceleration * 0.5
@@ -1675,12 +1672,8 @@ func _move(delta: float) -> void:
 		# air-control rate.
 		accel = air_drag
 
-	if _attack_active and _attack_index == 2:
-		velocity.x = 0.0
-		velocity.z = 0.0
-	else:
-		velocity.x = move_toward(velocity.x, desired.x, accel * delta)
-		velocity.z = move_toward(velocity.z, desired.z, accel * delta)
+	velocity.x = move_toward(velocity.x, desired.x, accel * delta)
+	velocity.z = move_toward(velocity.z, desired.z, accel * delta)
 
 	if is_on_floor():
 		if _jump_launch_pending:

@@ -1,0 +1,81 @@
+name: Launcher (Windows)
+
+# Builds the unsigned launcher, runs the core test suite, smoke-tests the
+# executable in headless mode, and uploads a PR artifact. Releases are a
+# separate ticket (#63) and are deliberately not wired here.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test-smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      # MSBuild reads environment variables as properties, so this embeds the
+      # version in both assembly metadata and the generated core constant.
+      - name: Embed launcher version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $v = $env:GITHUB_REF_NAME -replace '^launcher-v',''
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $v = "0.0.0-pr.$env:GITHUB_RUN_NUMBER"
+          } else {
+            $v = "0.0.0-ci.$env:GITHUB_RUN_NUMBER"
+          }
+          "LauncherVersion=$v" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Launcher version: $v"
+
+      - name: Restore
+        run: dotnet restore launcher/RPG.Godot.Launcher.sln
+
+      - name: Build
+        run: dotnet build launcher/RPG.Godot.Launcher.sln -c Release --no-restore
+
+      - name: Core tests (xUnit)
+        run: dotnet test launcher/tests/Launcher.Core.Tests/Launcher.Core.Tests.csproj -c Release --no-build
+
+      - name: Publish executable
+        run: dotnet publish launcher/src/Launcher.App/Launcher.App.csproj -c Release --no-restore -o launcher/artifacts/launcher
+
+      # Packaging smoke test only: proves the exe starts, the core is wired,
+      # and the diagnostics sections print. The real suite is `dotnet test`.
+      - name: Headless self-test and diagnose
+        shell: pwsh
+        run: |
+          $exe = "launcher\artifacts\launcher\RPG.Godot.Launcher.exe"
+          $sections = @("Launcher","Environment","Git","Repository","Manifest","Engine","Network","Storage","Processes","Log")
+          foreach ($mode in @("--self-test", "--diagnose")) {
+            Write-Host "Running $exe $mode"
+            # Redirect explicitly: the exe uses the Windows (GUI) subsystem and
+            # does not inherit a console when launched from PowerShell.
+            $name = $mode.TrimStart('-')
+            $outFile = Join-Path $env:RUNNER_TEMP ("launcher-$name.out.txt")
+            $errFile = Join-Path $env:RUNNER_TEMP ("launcher-$name.err.txt")
+            $proc = Start-Process -FilePath $exe -ArgumentList $mode -Wait -PassThru `
+              -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+            $output = Get-Content -Path $outFile
+            $output | ForEach-Object { Write-Host $_ }
+            if ($proc.ExitCode -ne 0) { throw "$mode exited with code $($proc.ExitCode)" }
+            foreach ($section in $sections) {
+              if (-not ($output -match ("== " + [regex]::Escape($section) + " =="))) {
+                throw "$mode output is missing diagnostics section: $section"
+              }
+            }
+          }
+
+      - name: Upload launcher artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpg-godot-launcher-${{ github.run_number }}
+          path: launcher/artifacts/launcher/**
+          if-no-files-found: error

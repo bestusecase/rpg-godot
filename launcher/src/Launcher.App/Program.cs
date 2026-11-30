@@ -1,0 +1,94 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Windows.Forms;
+using Launcher.Core;
+
+namespace Launcher.App
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (HasFlag(args, "--self-test") || HasFlag(args, "--diagnose"))
+            {
+                return RunHeadless();
+            }
+
+            RunGui();
+            return 0;
+        }
+
+        private static bool HasFlag(string[] args, string flag)
+        {
+            if (args == null)
+            {
+                return false;
+            }
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Kept in its own no-inline method so the headless path never needs to
+        // load WinForms. CI runs this as the packaging smoke test.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int RunHeadless()
+        {
+            LauncherCore core = new LauncherCore(CreatePorts());
+            LauncherSnapshot snapshot = core.Snapshot;
+
+            Console.WriteLine("RPG Godot Launcher " + core.LauncherVersion);
+            Console.WriteLine("Initial state: " + snapshot.State);
+
+            bool ok = true;
+            ok &= Check("core reports a state", snapshot.State == LauncherState.PrerequisitesMissing);
+            ok &= Check("state has a user-facing reason", !string.IsNullOrWhiteSpace(snapshot.Reason));
+            ok &= Check("prerequisites gate offers only diagnostics",
+                snapshot.EnabledActions.Count == 1
+                && snapshot.IsEnabled(LauncherAction.Diagnostics));
+            ok &= Check("launcher version is embedded", !string.IsNullOrWhiteSpace(core.LauncherVersion));
+
+            DiagnosticsReport report = core.BuildDiagnostics();
+            string text = report.ToText();
+            for (int i = 0; i < DiagnosticsReport.ExpectedSections.Length; i++)
+            {
+                string section = DiagnosticsReport.ExpectedSections[i];
+                ok &= Check("diagnostics section: " + section, report.ContainsSection(section));
+            }
+
+            Console.WriteLine();
+            Console.WriteLine(text);
+            Console.WriteLine(ok ? "SELF-TEST PASS" : "SELF-TEST FAIL");
+            return ok ? 0 : 1;
+        }
+
+        private static bool Check(string name, bool condition)
+        {
+            Console.WriteLine((condition ? "PASS " : "FAIL ") + name);
+            return condition;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RunGui()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm(new LauncherCore(CreatePorts())));
+        }
+
+        private static LauncherPorts CreatePorts()
+        {
+            return new LauncherPorts(
+                new ScaffoldGitPort(),
+                new ScaffoldHttpPort(),
+                new ScaffoldFileSystemPort(),
+                new ScaffoldProcessPort());
+        }
+    }
+}

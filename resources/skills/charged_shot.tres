@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="SkillDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/skill_def.gd" id="1_charged"]
+
+[resource]
+script = ExtResource("1_charged")
+id = &"charged_shot"
+display_name = "Charged"
+color = Color(0.86, 0.6, 1, 1)
+behavior = 7
+cooldown = 5.0
+damage = 60.0
+hit_kind = "charged"
+stun_time = 1.0
+charge_time = 0.9
+active_time = 0.1
+recovery_time = 0.45
+pierce = true

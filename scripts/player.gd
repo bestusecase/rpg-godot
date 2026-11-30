@@ -1,20 +1,23 @@
 extends CharacterBody3D
 
-## Over-the-shoulder Warrior prototype.
-## LMB: three-hit combo (two fast reticle-targeted hits, one planted arc finisher)
+## Over-the-shoulder classless prototype. The equipped weapon decides the
+## move set:
+## LMB: three-hit combo (greatsword arc or bow arrows)
 ## Shift: dodge with i-frames; hold through it to sprint
-## 1-5: data-driven weapon skills from the equipped WeaponSkillSet
+## 1-5: data-driven weapon skills from the equipped weapon
+## X: swap between the greatsword and the bow
 
 signal health_changed(current: float, maximum: float)
 signal skill_state_changed(ratios: Array[float], remaining: Array[float])
 signal skill_set_changed(new_set: WeaponSkillSet)
+signal storm_target_changed(valid: bool)
 signal hit_landed(kind: String)
 signal hurt
 signal died
 
 enum State { NORMAL, DODGE, SKILL, DEAD }
 enum AttackPhase { WINDUP, ACTIVE, RECOVERY }
-enum SkillPhase { WINDUP, CHARGE, ACTIVE, RECOVERY, HOP_UP, DROP, DIVE, IMPACT }
+enum SkillPhase { WINDUP, CHARGE, ACTIVE, RECOVERY, HOP_UP, DROP, DIVE, IMPACT, LAUNCH, BURST }
 
 const ENEMY_LAYER := 4
 const WORLD_LAYER := 1
@@ -24,11 +27,20 @@ const CARRY_GEOMETRY_LIFT := 0.02
 ## the enemy back instead of popping it on top of them.
 const CARRY_RAISE_LIMIT := 1.25
 const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
+const BOW_REST := Vector3(0.0, 0.0, 0.0)
 const SLAM_BOX_HEIGHT := 3.0
 const CHEST_HEIGHT := 1.0
 const AIR_SLASH_CHEST_HEIGHT := 1.1
 const LIGHT_MIN_DOT := 0.1
 const FINISHER_MIN_DOT := -0.1
+const ARROW_START_HEIGHT := 1.1
+const ARROW_AIM_DISTANCE := 300.0
+const STORM_MARKER_RAY_STEPS := 12
+
+const GREATSWORD_WEAPON = preload("res://resources/weapons/greatsword.tres")
+const BOW_WEAPON = preload("res://resources/weapons/bow.tres")
+const ArrowProjectileScript = preload("res://scripts/arrow.gd")
+const ArrowStormScript = preload("res://scripts/arrow_storm.gd")
 
 @export_group("Health")
 @export var max_health: float = 100.0
@@ -39,14 +51,16 @@ const FINISHER_MIN_DOT := -0.1
 ## Health restored per second once regeneration begins.
 @export var regen_per_second: float = 10.0
 
-@export_group("Skills")
-@export var skill_set: WeaponSkillSet:
-	set(value):
-		skill_set = value
-		if is_node_ready():
-			_init_skill_cooldowns()
-			_emit_skill_state()
-			skill_set_changed.emit(skill_set)
+@export_group("Weapons")
+## Ordered weapon loadout. The active weapon supplies the combo profile, the
+## five weapon skills, the air-attack mode, and the placeholder visual.
+@export var weapons: Array[WeaponDef] = []
+@export var active_weapon_index: int = 0
+
+## Retained for compatibility with existing tools and tests. Basic attacks
+## never stun; the equipped weapon's profile is the actual source of truth.
+var light_stun := 0.0
+var finisher_stun := 0.0
 
 @export_group("Movement")
 @export var walk_speed: float = 5.5
@@ -81,40 +95,32 @@ const FINISHER_MIN_DOT := -0.1
 @export var dodge_cooldown_time: float = 0.5
 
 @export_group("Combo")
-@export var light1_damage: float = 12.0
-@export var light2_damage: float = 14.0
-@export var finisher_damage: float = 35.0
-@export var light_range: float = 2.4
-@export var finisher_range: float = 3.2
 ## How far from the centre reticle an enemy can be and still count as aimed at.
 @export var aim_assist_radius: float = 0.9
-@export var light_windup: float = 0.12
-@export var light_active: float = 0.10
-@export var light_recovery: float = 0.25
-@export var finisher_windup: float = 0.35
-@export var finisher_active: float = 0.12
-@export var finisher_recovery: float = 0.45
-@export var light_strafe_multiplier: float = 0.6
 @export var combo_window: float = 0.6
 @export var input_buffer_time: float = 0.3
-## Basic attacks deal damage and knockback but never stun. Weapon skills are
-## the only attacks that interrupt enemy actions.
-@export var light_stun: float = 0.0
-@export var finisher_stun: float = 0.0
-@export var finisher_knockback: float = 10.0
 ## Player melee attacks only reach targets within this vertical gap.
 @export var vertical_hit_band: float = 1.2
 
-@export_group("Air Slash")
-@export var air_slash_damage: float = 12.0
-## The air slash is part of the basic LMB kit, so it never stuns.
-@export var air_slash_stun: float = 0.0
-@export var air_slash_knockback: float = 2.5
-@export var air_slash_range: float = 2.8
-@export var air_slash_arc_degrees: float = 130.0
-@export var air_slash_windup: float = 0.12
-@export var air_slash_active: float = 0.10
-@export var air_slash_recovery: float = 0.25
+## Compatibility accessor for the existing HUD/arena contract. Assigning a set
+## overrides the active weapon for this player without mutating the shared
+## WeaponDef resource.
+var skill_set: WeaponSkillSet:
+	get:
+		if _active_weapon != null:
+			if _skill_set_overrides.has(active_weapon_index):
+				return _skill_set_overrides[active_weapon_index]
+			return _active_weapon.skills
+		return _standalone_skill_set
+	set(value):
+		if _active_weapon != null:
+			_skill_set_overrides[active_weapon_index] = value
+		else:
+			_standalone_skill_set = value
+		if is_node_ready():
+			_init_skill_cooldowns()
+			_emit_skill_state()
+			skill_set_changed.emit(skill_set)
 
 @onready var hit_zone: HitZone = $HitZone
 @onready var visual: Node3D = $Visual
@@ -157,7 +163,11 @@ var _air_slash_phase := AttackPhase.WINDUP
 var _air_slash_timer := 0.0
 var _air_slash_dir := Vector3.FORWARD
 
-var _skill_cooldowns: Array[float] = []
+var _skill_cooldowns: Array = []
+var _weapon_cooldowns: Array = []
+var _active_weapon: WeaponDef
+var _standalone_skill_set: WeaponSkillSet
+var _skill_set_overrides := {}
 var _active_skill_slot := -1
 var _active_skill: SkillDef
 var _skill_phase := SkillPhase.WINDUP
@@ -167,8 +177,22 @@ var _dash_distance_left := 0.0
 var _skill_target: Node3D
 var _skill_hit_ids := {}
 var _skill_carried: Array = []
+var _skill_shots_fired := 0
+var _skill_shot_timer := 0.0
+var _launch_dir := Vector3.ZERO
 
 var _hit_zone_kind := ""
+var _storm_aiming := false
+var _storm_target_valid := false
+var _storm_target := Vector3.ZERO
+var _storm_skill_slot := -1
+var _storm_skill: SkillDef
+var _storm_marker: Node3D
+
+var _combo_landing_reset := false
+var _was_airborne := false
+
+var _bow_pivot: Node3D
 var _swing_tween: Tween
 var _body_mat: StandardMaterial3D
 var _base_body_color := Color(0.30, 0.45, 0.72)
@@ -180,9 +204,10 @@ var _shake_amplitude := 0.0
 
 func _ready() -> void:
 	health = max_health
+	_setup_weapons()
 	_setup_visuals()
 	_init_skill_cooldowns()
-	sword_pivot.rotation = SWORD_REST
+	_update_weapon_visuals()
 	camera_yaw.position = Vector3(0.0, camera_height, 0.0)
 	spring_arm.position = Vector3(shoulder_offset, 0.0, 0.0)
 	camera_pitch.rotation.x = _pitch
@@ -192,12 +217,33 @@ func _ready() -> void:
 	_emit_skill_state()
 
 
+func _setup_weapons() -> void:
+	if weapons.is_empty():
+		weapons = [GREATSWORD_WEAPON, BOW_WEAPON] as Array[WeaponDef]
+	active_weapon_index = clampi(active_weapon_index, 0, maxi(weapons.size() - 1, 0))
+	_active_weapon = weapons[active_weapon_index] if not weapons.is_empty() else null
+	if _standalone_skill_set != null:
+		_skill_set_overrides[active_weapon_index] = _standalone_skill_set
+		_standalone_skill_set = null
+
+	_weapon_cooldowns.clear()
+	for weapon in weapons:
+		var count := weapon.skills.skills.size() if weapon != null and weapon.skills != null else 0
+		var cooldowns: Array = []
+		cooldowns.resize(count)
+		cooldowns.fill(0.0)
+		_weapon_cooldowns.append(cooldowns)
+	_skill_cooldowns = _weapon_cooldowns[active_weapon_index] if not _weapon_cooldowns.is_empty() else []
+
+
 func _init_skill_cooldowns() -> void:
-	_skill_cooldowns.clear()
-	if skill_set == null:
-		return
-	_skill_cooldowns.resize(skill_set.skills.size())
-	_skill_cooldowns.fill(0.0)
+	var count := skill_set.skills.size() if skill_set != null else 0
+	var cooldowns: Array = []
+	cooldowns.resize(count)
+	cooldowns.fill(0.0)
+	_skill_cooldowns = cooldowns
+	if _weapon_cooldowns.size() == weapons.size() and active_weapon_index < _weapon_cooldowns.size():
+		_weapon_cooldowns[active_weapon_index] = cooldowns
 
 
 func _setup_visuals() -> void:
@@ -218,10 +264,124 @@ func _setup_visuals() -> void:
 	sword_mat.roughness = 0.25
 	sword_mesh.material_override = sword_mat
 
+	_build_bow_visual()
+
+
+func _build_bow_visual() -> void:
+	_bow_pivot = Node3D.new()
+	_bow_pivot.name = "BowPivot"
+	_bow_pivot.position = Vector3(-0.46, 1.02, 0.0)
+	visual.add_child(_bow_pivot)
+
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.38, 0.22, 0.12)
+	wood.roughness = 0.65
+
+	var upper := MeshInstance3D.new()
+	var upper_mesh := BoxMesh.new()
+	upper_mesh.size = Vector3(0.055, 0.72, 0.055)
+	upper.mesh = upper_mesh
+	upper.position = Vector3(0.0, 0.36, 0.0)
+	upper.rotation.z = -0.26
+	upper.material_override = wood
+	_bow_pivot.add_child(upper)
+
+	var lower := MeshInstance3D.new()
+	var lower_mesh := BoxMesh.new()
+	lower_mesh.size = Vector3(0.055, 0.72, 0.055)
+	lower.mesh = lower_mesh
+	lower.position = Vector3(0.0, -0.36, 0.0)
+	lower.rotation.z = 0.26
+	lower.material_override = wood
+	_bow_pivot.add_child(lower)
+
+	var grip := MeshInstance3D.new()
+	var grip_mesh := BoxMesh.new()
+	grip_mesh.size = Vector3(0.09, 0.24, 0.10)
+	grip.mesh = grip_mesh
+	var grip_mat := StandardMaterial3D.new()
+	grip_mat.albedo_color = Color(0.20, 0.16, 0.14)
+	grip_mat.roughness = 0.85
+	grip.material_override = grip_mat
+	_bow_pivot.add_child(grip)
+
+	var string := MeshInstance3D.new()
+	var string_mesh := BoxMesh.new()
+	string_mesh.size = Vector3(0.012, 0.92, 0.012)
+	string.mesh = string_mesh
+	string.position = Vector3(0.0, 0.0, 0.12)
+	var string_mat := StandardMaterial3D.new()
+	string_mat.albedo_color = Color(0.88, 0.86, 0.78)
+	string_mat.roughness = 0.5
+	string.material_override = string_mat
+	_bow_pivot.add_child(string)
+
+	_bow_pivot.visible = false
+
+
+func _update_weapon_visuals() -> void:
+	var bow_equipped := _active_weapon != null \
+		and _active_weapon.visual_style == WeaponDef.VisualStyle.BOW
+	sword_pivot.visible = not bow_equipped
+	if _bow_pivot != null:
+		_bow_pivot.visible = bow_equipped
+	_reset_weapon_visual()
+
+
+func _reset_weapon_visual() -> void:
+	if _swing_tween != null and _swing_tween.is_valid():
+		_swing_tween.kill()
+	sword_pivot.rotation = SWORD_REST
+	if _bow_pivot != null:
+		_bow_pivot.rotation = BOW_REST
+
+
+func _try_swap_weapon() -> bool:
+	if weapons.size() < 2 or state == State.DEAD or state == State.DODGE:
+		return false
+
+	if _storm_aiming:
+		_cancel_storm_aim()
+
+	if state == State.SKILL:
+		if not _skill_cancelable():
+			return false
+		if _active_skill != null and _active_skill.behavior == SkillDef.Behavior.JUMP_SLAM \
+			and _skill_phase != SkillPhase.RECOVERY:
+			return false
+		_cancel_skill()
+		state = State.NORMAL
+	elif _attack_active:
+		if _attack_phase == AttackPhase.ACTIVE:
+			return false
+		_cancel_attack()
+	elif _air_slash_active:
+		if _air_slash_phase == AttackPhase.ACTIVE:
+			return false
+		_cancel_air_slash()
+
+	_perform_swap()
+	return true
+
+
+func _perform_swap() -> void:
+	_cancel_attack()
+	_cancel_air_slash()
+	_cancel_skill()
+	state = State.NORMAL
+	active_weapon_index = (active_weapon_index + 1) % weapons.size()
+	_active_weapon = weapons[active_weapon_index]
+	_skill_cooldowns = _weapon_cooldowns[active_weapon_index]
+	_update_weapon_visuals()
+	_emit_skill_state()
+	skill_set_changed.emit(skill_set)
+
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_cancel") and state != State.DEAD:
 		get_viewport().set_input_as_handled()
+		if _storm_aiming:
+			_cancel_storm_aim()
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		else:
@@ -263,20 +423,30 @@ func _physics_process(delta: float) -> void:
 	_dodge_cooldown = maxf(_dodge_cooldown - delta, 0.0)
 	_invuln_timer = maxf(_invuln_timer - delta, 0.0)
 	_attack_buffer = maxf(_attack_buffer - delta, 0.0)
-	_combo_grace = maxf(_combo_grace - delta, 0.0)
+	var preserve_air_combo := not is_on_floor() and _continues_combo_in_air()
+	if not preserve_air_combo:
+		_combo_grace = maxf(_combo_grace - delta, 0.0)
 	_jump_buffer = maxf(_jump_buffer - delta, 0.0)
 	_tick_skill_cooldowns(delta)
 	_emit_skill_state()
 	_tick_regen(delta)
 
+	if Input.is_action_just_pressed("swap_weapon"):
+		_try_swap_weapon()
+
 	if is_on_floor():
+		if _was_airborne:
+			_on_landed_after_airtime()
+		_was_airborne = false
 		_coyote_timer = coyote_time
 		_air_jumps_left = 1
 		_air_slash_available = true
 	else:
+		_was_airborne = true
 		_coyote_timer = maxf(_coyote_timer - delta, 0.0)
 
-	if _combo_grace <= 0.0 and not _attack_active:
+	if _combo_grace <= 0.0 and not _attack_active and not _combo_landing_reset \
+		and not preserve_air_combo:
 		_attack_index = 0
 
 	if state == State.SKILL:
@@ -284,6 +454,10 @@ func _physics_process(delta: float) -> void:
 		return
 	if state == State.DODGE:
 		_process_dodge(delta)
+		return
+
+	if _storm_aiming:
+		_process_storm_aim(delta)
 		return
 
 	_handle_actions()
@@ -312,46 +486,57 @@ func _sync_hit_zone() -> void:
 
 ## One volume per actor means an overlapping air slash and ground combo must
 ## agree on which active window owns the visual. The ground attack wins because
-## it can only begin after the air slash has started.
+## it can only begin after the air slash has started. Projectile attacks and
+## their skills are deliberately left to their own projectiles and storm zones.
 func _active_hit_zone_kind() -> String:
 	if state == State.DEAD:
 		return ""
 	if _attack_active and _attack_phase == AttackPhase.ACTIVE:
-		return "attack_finisher" if _attack_index == 2 else "attack_light"
+		if _active_weapon != null \
+			and _active_weapon.attack_mode == WeaponDef.AttackMode.MELEE_ARC:
+			return "attack_finisher" if _attack_index == 2 else "attack_light"
 	if _air_slash_active and _air_slash_phase == AttackPhase.ACTIVE:
 		return "air_slash"
 	if state == State.SKILL and _active_skill != null:
 		match _active_skill.behavior:
 			SkillDef.Behavior.JUMP_SLAM:
 				return "slam" if _skill_phase == SkillPhase.IMPACT else ""
-			_:
+			SkillDef.Behavior.DASH, SkillDef.Behavior.RADIAL, \
+			SkillDef.Behavior.OVERHEAD, SkillDef.Behavior.CHARGED_ARC:
 				return "skill" if _skill_phase == SkillPhase.ACTIVE else ""
 	return ""
 
 
 func _configure_hit_zone(kind: String) -> void:
+	var weapon := _active_weapon
 	match kind:
 		"attack_light":
+			if weapon == null:
+				return
 			hit_zone.show_sphere(
-				light_range,
+				weapon.light_range,
 				CHEST_HEIGHT,
 				rad_to_deg(acos(LIGHT_MIN_DOT)) * 2.0,
 				_attack_forward(),
 				vertical_hit_band
 			)
 		"attack_finisher":
+			if weapon == null:
+				return
 			hit_zone.show_sphere(
-				finisher_range,
+				weapon.finisher_range,
 				CHEST_HEIGHT,
 				rad_to_deg(acos(FINISHER_MIN_DOT)) * 2.0,
 				_attack_forward(),
 				vertical_hit_band
 			)
 		"air_slash":
+			if weapon == null:
+				return
 			hit_zone.show_cone(
-				air_slash_range,
+				weapon.air_slash_range,
 				AIR_SLASH_CHEST_HEIGHT,
-				air_slash_arc_degrees,
+				weapon.air_slash_arc_degrees,
 				_air_slash_dir
 			)
 		"slam":
@@ -400,9 +585,20 @@ func _configure_hit_zone(kind: String) -> void:
 					)
 
 
+func _on_landed_after_airtime() -> void:
+	if not _continues_combo_in_air():
+		return
+	_combo_landing_reset = true
+	_attack_buffer = 0.0
+	_combo_grace = 0.0
+	if not _attack_active:
+		_attack_index = 0
+
+
 func _tick_skill_cooldowns(delta: float) -> void:
-	for i in range(_skill_cooldowns.size()):
-		_skill_cooldowns[i] = maxf(_skill_cooldowns[i] - delta, 0.0)
+	for cooldowns in _weapon_cooldowns:
+		for i in range(cooldowns.size()):
+			cooldowns[i] = maxf(cooldowns[i] - delta, 0.0)
 
 
 func _emit_skill_state() -> void:
@@ -424,7 +620,7 @@ func _tick_regen(delta: float) -> void:
 func get_skill_ratios() -> Array[float]:
 	var ratios: Array[float] = []
 	for i in range(_skill_cooldowns.size()):
-		var remaining := _skill_cooldowns[i]
+		var remaining: float = _skill_cooldowns[i]
 		var skill := _skill_at(i)
 		if skill == null or skill.cooldown <= 0.0:
 			ratios.append(1.0)
@@ -436,7 +632,7 @@ func get_skill_ratios() -> Array[float]:
 func get_skill_remaining() -> Array[float]:
 	var remaining: Array[float] = []
 	for value in _skill_cooldowns:
-		remaining.append(value)
+		remaining.append(float(value))
 	return remaining
 
 
@@ -463,16 +659,20 @@ func _handle_actions() -> void:
 		return
 
 	if Input.is_action_just_pressed("attack"):
-		if is_on_floor():
-			if _attack_active:
-				_attack_buffer = input_buffer_time
-			else:
-				var next_index := 0
-				if _combo_grace > 0.0 and _attack_index < 2:
-					next_index = _attack_index + 1
-				_start_attack(next_index)
+		if _attack_active:
+			_attack_buffer = input_buffer_time
+		elif is_on_floor() or _continues_combo_in_air():
+			var next_index := 0
+			if _combo_grace > 0.0 and _attack_index < 2:
+				next_index = _attack_index + 1
+			_start_attack(next_index)
 		elif _try_start_air_slash():
 			return
+
+
+func _continues_combo_in_air() -> bool:
+	return _active_weapon != null \
+		and _active_weapon.air_mode == WeaponDef.AirMode.CONTINUE_COMBO
 
 
 func _try_jump() -> bool:
@@ -482,7 +682,7 @@ func _try_jump() -> bool:
 		return false
 
 	if is_on_floor() or _coyote_timer > 0.0:
-		_cancel_attack()
+		_cancel_attack(_continues_combo_in_air())
 		_cancel_air_slash()
 		velocity.y = _jump_speed(jump_height)
 		_jump_buffer = 0.0
@@ -493,7 +693,7 @@ func _try_jump() -> bool:
 		return true
 
 	if _air_jumps_left > 0:
-		_cancel_attack()
+		_cancel_attack(_continues_combo_in_air())
 		_cancel_air_slash()
 		_air_jumps_left -= 1
 		velocity.y = _jump_speed(air_jump_height)
@@ -517,12 +717,14 @@ func _is_attack_committed() -> bool:
 
 
 func _try_start_air_slash() -> bool:
+	if _active_weapon == null or _active_weapon.air_mode != WeaponDef.AirMode.AIR_SLASH:
+		return false
 	if not _air_slash_available or _air_slash_active or _attack_active:
 		return false
 	_air_slash_available = false
 	_air_slash_active = true
 	_air_slash_phase = AttackPhase.WINDUP
-	_air_slash_timer = air_slash_windup
+	_air_slash_timer = _active_weapon.air_slash_windup
 	_air_slash_dir = _camera_forward_3d()
 	visual.rotation.y = _yaw_for_dir(_air_slash_dir)
 	_play_swing(0)
@@ -539,12 +741,12 @@ func _update_air_slash(delta: float) -> void:
 	match _air_slash_phase:
 		AttackPhase.WINDUP:
 			_air_slash_phase = AttackPhase.ACTIVE
-			_air_slash_timer = air_slash_active
+			_air_slash_timer = _active_weapon.air_slash_active
 			_sync_hit_zone()
 			_perform_air_slash_hit()
 		AttackPhase.ACTIVE:
 			_air_slash_phase = AttackPhase.RECOVERY
-			_air_slash_timer = air_slash_recovery
+			_air_slash_timer = _active_weapon.air_slash_recovery
 			_sync_hit_zone()
 		AttackPhase.RECOVERY:
 			_air_slash_active = false
@@ -556,7 +758,7 @@ func _cancel_air_slash() -> void:
 	_air_slash_active = false
 	_air_slash_timer = 0.0
 	_sync_hit_zone()
-	_reset_sword()
+	_reset_weapon_visual()
 
 
 func _try_start_skill() -> bool:
@@ -573,12 +775,161 @@ func _try_start_skill() -> bool:
 		var skill := _skill_at(slot)
 		if skill == null:
 			continue
-		_start_skill(slot, skill)
+		if skill.behavior == SkillDef.Behavior.STORM:
+			_start_storm_aim(slot, skill)
+		else:
+			_start_skill(slot, skill)
 		return true
 	return false
 
 
+func _start_storm_aim(slot: int, skill: SkillDef) -> void:
+	_cancel_attack()
+	_cancel_air_slash()
+	_cancel_skill()
+	state = State.NORMAL
+	_storm_aiming = true
+	_storm_skill_slot = slot
+	_storm_skill = skill
+	_ensure_storm_marker()
+	_refresh_storm_target()
+
+
+func _ensure_storm_marker() -> void:
+	if _storm_marker != null and is_instance_valid(_storm_marker):
+		return
+	var marker_radius := _storm_skill.storm_radius if _storm_skill != null else 5.0
+	_storm_marker = Node3D.new()
+	_storm_marker.name = "StormMarker"
+	var mesh_instance := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = maxf(marker_radius - 0.14, 0.01)
+	torus.outer_radius = marker_radius
+	torus.rings = 64
+	torus.ring_segments = 8
+	mesh_instance.mesh = torus
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(0.48, 0.82, 1.0, 0.48)
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mesh_instance.material_override = material
+	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_storm_marker.add_child(mesh_instance)
+	_storm_marker.visible = false
+	get_parent().add_child(_storm_marker)
+
+
+func _refresh_storm_target() -> void:
+	_storm_target_valid = false
+	if _storm_skill == null or camera == null:
+		if _storm_marker != null:
+			_storm_marker.visible = false
+		if _storm_aiming:
+			storm_target_changed.emit(false)
+		return
+
+	var viewport_size := get_viewport().get_visible_rect().size
+	var screen_center := viewport_size * 0.5
+	var origin := camera.project_ray_origin(screen_center)
+	var dir := camera.project_ray_normal(screen_center).normalized()
+	var cursor := origin
+	var space := get_world_3d().direct_space_state
+
+	for _i in range(STORM_MARKER_RAY_STEPS):
+		var query := PhysicsRayQueryParameters3D.create(cursor, cursor + dir * 80.0, WORLD_LAYER)
+		query.collide_with_bodies = true
+		query.collide_with_areas = false
+		var hit := space.intersect_ray(query)
+		if hit.is_empty():
+			break
+
+		var normal: Vector3 = hit.get("normal", Vector3.UP)
+		var point: Vector3 = hit.position
+		if normal.y >= 0.5:
+			if global_position.distance_to(point) <= _storm_skill.storm_cast_range:
+				_storm_target = point
+				_storm_target_valid = true
+			break
+
+		# Walls and ceilings are ignored by the ground-targeting search.
+		cursor = point + dir * 0.05
+
+	if _storm_marker != null:
+		_storm_marker.visible = _storm_target_valid
+		if _storm_target_valid:
+			_storm_marker.global_position = _storm_target
+	if _storm_aiming:
+		storm_target_changed.emit(_storm_target_valid)
+
+
+func _process_storm_aim(delta: float) -> void:
+	if Input.is_action_just_pressed("ui_cancel"):
+		_cancel_storm_aim()
+		return
+
+	if _storm_skill_slot >= 0 and _storm_skill_slot < 5 \
+		and Input.is_action_just_pressed("skill_%d" % (_storm_skill_slot + 1)):
+		_cancel_storm_aim()
+		return
+
+	if Input.is_action_just_pressed("jump"):
+		_cancel_storm_aim()
+		_jump_buffer = jump_buffer_time
+		_try_jump()
+		return
+
+	if Input.is_action_just_pressed("dodge") and is_on_floor() and _dodge_cooldown <= 0.0:
+		_cancel_storm_aim()
+		_start_dodge(_input_dir())
+		return
+
+	if _try_start_skill():
+		return
+
+	if Input.is_action_just_pressed("attack"):
+		if _storm_target_valid:
+			_place_arrow_storm()
+		return
+
+	_refresh_storm_target()
+	_move(delta)
+
+
+func _place_arrow_storm() -> void:
+	if not _storm_target_valid or _storm_skill == null:
+		return
+	var zone = ArrowStormScript.new()
+	zone.configure(_storm_skill)
+	zone.attacker = self
+	get_parent().add_child(zone)
+	zone.global_position = _storm_target
+	if _storm_skill_slot >= 0 and _storm_skill_slot < _skill_cooldowns.size():
+		_skill_cooldowns[_storm_skill_slot] = _storm_skill.cooldown
+	_emit_skill_state()
+	_cancel_storm_aim()
+
+
+func _cancel_storm_aim() -> void:
+	if not _storm_aiming:
+		return
+	_storm_aiming = false
+	_storm_target_valid = false
+	_storm_skill_slot = -1
+	_storm_skill = null
+	if _storm_marker != null and is_instance_valid(_storm_marker):
+		_storm_marker.queue_free()
+	_storm_marker = null
+	storm_target_changed.emit(false)
+
+
+func is_storm_aiming() -> bool:
+	return _storm_aiming
+
+
 func _start_skill(slot: int, skill: SkillDef) -> void:
+	var vertical_velocity := velocity.y
+	_cancel_storm_aim()
 	_cancel_attack()
 	_cancel_air_slash()
 	_cancel_skill()
@@ -590,6 +941,8 @@ func _start_skill(slot: int, skill: SkillDef) -> void:
 	_skill_hit_ids.clear()
 	_skill_carried.clear()
 	_skill_timer = 0.0
+	_skill_shots_fired = 0
+	_skill_shot_timer = 0.0
 	_invuln_timer = 0.0
 	_skill_cooldowns[slot] = skill.cooldown
 	velocity = Vector3.ZERO
@@ -609,9 +962,29 @@ func _start_skill(slot: int, skill: SkillDef) -> void:
 				_skill_phase = SkillPhase.DIVE
 				_skill_timer = 0.0
 				velocity.y = -skill.dive_speed
-		SkillDef.Behavior.CHARGED_ARC:
+		SkillDef.Behavior.CHARGED_ARC, SkillDef.Behavior.PIERCE_SHOT:
 			_skill_phase = SkillPhase.CHARGE
 			_skill_timer = skill.charge_time
+		SkillDef.Behavior.SINGLE_SHOT:
+			_skill_dir = _camera_forward_3d()
+			_fire_skill_arrow(skill)
+			if skill.launch_distance > 0.0:
+				_skill_phase = SkillPhase.LAUNCH
+				_skill_timer = skill.launch_duration
+				_launch_dir = -_flat_camera_forward()
+				var speed := skill.launch_distance / maxf(skill.launch_duration, 0.001)
+				velocity.x = _launch_dir.x * speed
+				velocity.z = _launch_dir.z * speed
+				velocity.y = vertical_velocity
+			else:
+				_skill_phase = SkillPhase.ACTIVE
+				_skill_timer = skill.active_time
+		SkillDef.Behavior.BURST_SHOT:
+			_skill_phase = SkillPhase.BURST
+			_skill_timer = 0.0
+			_skill_shots_fired = 1
+			_skill_shot_timer = skill.shot_interval
+			_fire_skill_arrow(skill)
 		_:
 			_skill_phase = SkillPhase.WINDUP
 			_skill_timer = skill.windup_time
@@ -644,6 +1017,10 @@ func _process_skill(delta: float) -> void:
 			_process_dash_skill(delta)
 		SkillDef.Behavior.JUMP_SLAM:
 			_process_jump_slam(delta)
+		SkillDef.Behavior.SINGLE_SHOT:
+			_process_single_shot_skill(delta)
+		SkillDef.Behavior.BURST_SHOT:
+			_process_burst_skill(delta)
 		_:
 			_process_timed_skill(delta)
 
@@ -656,6 +1033,10 @@ func _skill_cancelable() -> bool:
 			return false
 		SkillDef.Behavior.JUMP_SLAM:
 			return _skill_phase == SkillPhase.HOP_UP or _skill_phase == SkillPhase.RECOVERY
+		SkillDef.Behavior.SINGLE_SHOT:
+			return _skill_phase == SkillPhase.RECOVERY
+		SkillDef.Behavior.BURST_SHOT:
+			return _skill_phase == SkillPhase.RECOVERY
 		_:
 			return _skill_phase == SkillPhase.WINDUP \
 				or _skill_phase == SkillPhase.CHARGE \
@@ -671,7 +1052,10 @@ func _process_timed_skill(delta: float) -> void:
 		match _skill_phase:
 			SkillPhase.WINDUP, SkillPhase.CHARGE:
 				if _skill_phase == SkillPhase.CHARGE:
-					_skill_dir = _flat_camera_forward()
+					if _active_skill.behavior == SkillDef.Behavior.PIERCE_SHOT:
+						_skill_dir = _camera_forward_3d()
+					else:
+						_skill_dir = _flat_camera_forward()
 				_skill_phase = SkillPhase.ACTIVE
 				_skill_timer = _active_skill.active_time
 				visual.rotation.y = _yaw_for_dir(_skill_dir)
@@ -686,6 +1070,67 @@ func _process_timed_skill(delta: float) -> void:
 				return
 
 	_plant_and_fall(delta)
+
+
+func _process_single_shot_skill(delta: float) -> void:
+	_skill_timer -= delta
+
+	if _skill_phase == SkillPhase.LAUNCH:
+		if is_on_floor():
+			velocity.y = -0.5
+		else:
+			velocity.y = maxf(velocity.y - gravity * delta, -40.0)
+		move_and_slide()
+		if _skill_timer <= 0.0:
+			velocity.x = 0.0
+			velocity.z = 0.0
+			if _active_skill.recovery_time > 0.0:
+				_skill_phase = SkillPhase.RECOVERY
+				_skill_timer = _active_skill.recovery_time
+			else:
+				_finish_skill()
+		return
+
+	_plant_and_fall(delta)
+	if _skill_timer > 0.0:
+		return
+	if _skill_phase == SkillPhase.ACTIVE:
+		_skill_phase = SkillPhase.RECOVERY
+		_skill_timer = _active_skill.recovery_time
+	elif _skill_phase == SkillPhase.RECOVERY:
+		_finish_skill()
+
+
+func _process_burst_skill(delta: float) -> void:
+	if _skill_phase == SkillPhase.BURST:
+		_skill_shot_timer -= delta
+		while _skill_shot_timer <= 0.0 and _skill_shots_fired < _active_skill.projectile_count:
+			_fire_skill_arrow(_active_skill)
+			_skill_shots_fired += 1
+			_skill_shot_timer += _active_skill.shot_interval
+		if _skill_shots_fired >= _active_skill.projectile_count:
+			_skill_phase = SkillPhase.RECOVERY
+			_skill_timer = _active_skill.recovery_time
+		_move_skill_strafe(delta)
+		return
+
+	_skill_timer -= delta
+	_move_skill_strafe(delta)
+	if _skill_timer <= 0.0:
+		_finish_skill()
+
+
+func _move_skill_strafe(delta: float) -> void:
+	var input := _input_dir()
+	var target_speed := walk_speed * _active_weapon.light_strafe_multiplier
+	var desired := input * target_speed
+	velocity.x = move_toward(velocity.x, desired.x, acceleration * delta)
+	velocity.z = move_toward(velocity.z, desired.z, acceleration * delta)
+	if is_on_floor():
+		velocity.y = -0.5
+	else:
+		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
+	move_and_slide()
 
 
 func _process_dash_skill(delta: float) -> void:
@@ -924,19 +1369,24 @@ func _perform_skill_hit() -> void:
 				hit_any = true
 			if hit_any:
 				_register_hit(skill.hit_kind)
+		SkillDef.Behavior.PIERCE_SHOT:
+			_fire_skill_arrow(skill)
+		SkillDef.Behavior.SINGLE_SHOT, SkillDef.Behavior.BURST_SHOT:
+			pass
 
 
 func _perform_air_slash_hit() -> void:
+	var weapon := _active_weapon
 	var chest := global_position + Vector3.UP * AIR_SLASH_CHEST_HEIGHT
 	var aim := _air_slash_dir
-	var min_dot := cos(deg_to_rad(air_slash_arc_degrees * 0.5))
+	var min_dot := cos(deg_to_rad(weapon.air_slash_arc_degrees * 0.5))
 	var hit_any := false
 
-	for enemy in _raw_enemies_in_radius(air_slash_range, chest):
+	for enemy in _raw_enemies_in_radius(weapon.air_slash_range, chest):
 		var point: Vector3 = enemy.get_aim_point()
 		var to_enemy := point - chest
 		var distance := to_enemy.length()
-		if distance > air_slash_range or distance < 0.001:
+		if distance > weapon.air_slash_range or distance < 0.001:
 			continue
 		if aim.dot(to_enemy / distance) < min_dot:
 			continue
@@ -947,9 +1397,9 @@ func _perform_air_slash_hit() -> void:
 		if push.length_squared() < 0.001:
 			push = _flat_dir_to(enemy.global_position)
 		enemy.apply_hit(
-			air_slash_damage,
-			air_slash_stun,
-			push.normalized() * air_slash_knockback,
+			weapon.air_slash_damage,
+			weapon.air_slash_stun,
+			push.normalized() * weapon.air_slash_knockback,
 			"light"
 		)
 		hit_any = true
@@ -990,6 +1440,9 @@ func _clear_skill_state() -> void:
 	_skill_phase = SkillPhase.WINDUP
 	_skill_timer = 0.0
 	_dash_distance_left = 0.0
+	_skill_shots_fired = 0
+	_skill_shot_timer = 0.0
+	_launch_dir = Vector3.ZERO
 
 
 func _release_carried() -> void:
@@ -1003,11 +1456,13 @@ func _release_carried() -> void:
 
 
 func _start_attack(index: int) -> void:
+	var weapon := _active_weapon
 	_attack_active = true
 	_attack_index = index
 	_attack_phase = AttackPhase.WINDUP
-	_attack_timer = finisher_windup if index == 2 else light_windup
+	_attack_timer = weapon.finisher_windup if index == 2 else weapon.light_windup
 	_attack_buffer = 0.0
+	_combo_landing_reset = false
 	visual.rotation.y = camera_yaw.rotation.y
 	_play_swing(index)
 
@@ -1020,28 +1475,40 @@ func _update_attack(delta: float) -> void:
 	if _attack_timer > 0.0:
 		return
 
+	var weapon := _active_weapon
 	match _attack_phase:
 		AttackPhase.WINDUP:
 			_attack_phase = AttackPhase.ACTIVE
-			_attack_timer = finisher_active if _attack_index == 2 else light_active
+			_attack_timer = weapon.finisher_active if _attack_index == 2 else weapon.light_active
 			_sync_hit_zone()
 			_perform_hit()
 		AttackPhase.ACTIVE:
 			_attack_phase = AttackPhase.RECOVERY
-			_attack_timer = finisher_recovery if _attack_index == 2 else light_recovery
+			_attack_timer = weapon.finisher_recovery if _attack_index == 2 else weapon.light_recovery
 			_sync_hit_zone()
 		AttackPhase.RECOVERY:
 			_attack_active = false
-			_combo_grace = combo_window
-			if _attack_buffer > 0.0 and _attack_index < 2:
+			if _combo_landing_reset:
+				_attack_index = 0
+				_combo_grace = 0.0
+				_combo_landing_reset = false
+			else:
+				_combo_grace = combo_window
+			if _attack_buffer > 0.0 and _attack_index < 2 and not _combo_landing_reset:
 				_start_attack(_attack_index + 1)
 			else:
 				_attack_buffer = 0.0
 
 
 func _perform_hit() -> void:
+	if _active_weapon.attack_mode == WeaponDef.AttackMode.PROJECTILE:
+		_fire_basic_arrow()
+		return
+
+	var weapon := _active_weapon
+	var reach := weapon.finisher_range if _attack_index == 2 else weapon.light_range
 	var enemies := _enemies_in_range(
-		finisher_range if _attack_index == 2 else light_range,
+		reach,
 		FINISHER_MIN_DOT if _attack_index == 2 else LIGHT_MIN_DOT
 	)
 
@@ -1049,21 +1516,102 @@ func _perform_hit() -> void:
 		var nearest := _best_aim_target(enemies)
 		if nearest != null:
 			var dir := _flat_dir_to(nearest.global_position)
-			var damage := light1_damage if _attack_index == 0 else light2_damage
-			nearest.apply_hit(damage, light_stun, dir * 2.5, "light")
+			var damage := weapon.light1_damage if _attack_index == 0 else weapon.light2_damage
+			nearest.apply_hit(damage, weapon.light_stun, dir * weapon.light_knockback, "light")
 			_register_hit("light")
 	else:
 		var hit_any := false
 		for enemy in enemies:
 			var dir := _flat_dir_to(enemy.global_position)
-			enemy.apply_hit(finisher_damage, finisher_stun, dir * finisher_knockback, "finisher")
+			enemy.apply_hit(
+				weapon.finisher_damage,
+				weapon.finisher_stun,
+				dir * weapon.finisher_knockback,
+				"finisher"
+			)
 			hit_any = true
 		if hit_any:
 			_register_hit("finisher")
 
 
+func _fire_basic_arrow() -> void:
+	var weapon := _active_weapon
+	var heavy := _attack_index == 2
+	var damage := weapon.finisher_damage if heavy else (
+		weapon.light1_damage if _attack_index == 0 else weapon.light2_damage
+	)
+	var kind := "arrow"
+	var knockback := weapon.finisher_knockback if heavy else weapon.light_knockback
+	var stun := weapon.finisher_stun if heavy else weapon.light_stun
+	_spawn_arrow(damage, stun, knockback, kind, false)
+	_play_bow_shot(heavy)
+
+
+func _fire_skill_arrow(skill: SkillDef) -> void:
+	_spawn_arrow(
+		skill.damage,
+		skill.stun_time,
+		skill.knockback_speed,
+		skill.hit_kind,
+		skill.pierce
+	)
+
+
+func _spawn_arrow(
+	damage: float,
+	stun_time: float,
+	knockback_speed: float,
+	kind: String,
+	pierce: bool
+) -> void:
+	var arrow = ArrowProjectileScript.new()
+	arrow.direction = _arrow_aim_direction()
+	arrow.speed = _active_weapon.projectile_speed
+	arrow.damage = damage
+	arrow.stun_time = stun_time
+	arrow.knockback_speed = knockback_speed
+	arrow.hit_kind = kind
+	arrow.pierce = pierce
+	arrow.attacker = self
+	get_parent().add_child(arrow)
+	arrow.global_position = global_position + Vector3.UP * ARROW_START_HEIGHT
+
+
+## Converts the centre reticle into a world point, then aims from the arrow's
+## chest-height origin at that point. This keeps the visible projectile on the
+## player's line without adding homing or aim assist.
+func _arrow_aim_direction() -> Vector3:
+	var viewport_size := get_viewport().get_visible_rect().size
+	var screen_center := viewport_size * 0.5
+	var origin := camera.project_ray_origin(screen_center)
+	var dir := camera.project_ray_normal(screen_center).normalized()
+	var query := PhysicsRayQueryParameters3D.create(
+		origin,
+		origin + dir * ARROW_AIM_DISTANCE,
+		WORLD_LAYER | ENEMY_LAYER
+	)
+	query.collide_with_bodies = true
+	query.collide_with_areas = false
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	var aim_point := origin + dir * ARROW_AIM_DISTANCE
+	if not hit.is_empty():
+		aim_point = hit.position
+	var from := global_position + Vector3.UP * ARROW_START_HEIGHT
+	var to_aim := aim_point - from
+	if to_aim.length_squared() < 0.0001:
+		return dir
+	return to_aim.normalized()
+
+
+## Called by arrows when a shot lands so hitstop and the combat-regen timer stay
+## on the player that fired it.
+func notify_projectile_hit(kind: String) -> void:
+	_register_hit(kind)
+
+
 func _start_dodge(move_dir: Vector3) -> void:
 	state = State.DODGE
+	_cancel_storm_aim()
 	_cancel_attack()
 	_cancel_air_slash()
 	_cancel_skill()
@@ -1087,28 +1635,36 @@ func _process_dodge(delta: float) -> void:
 		velocity = Vector3.ZERO
 
 
-func _cancel_attack() -> void:
+func _cancel_attack(preserve_combo: bool = false) -> void:
 	_attack_active = false
-	_attack_index = 0
 	_attack_buffer = 0.0
-	_combo_grace = 0.0
+	if preserve_combo:
+		_combo_grace = combo_window
+	else:
+		_attack_index = 0
+		_combo_grace = 0.0
+		_combo_landing_reset = false
 	_sync_hit_zone()
-	_reset_sword()
+	_reset_weapon_visual()
 
 
 func _move(delta: float) -> void:
 	var input := _input_dir()
+	var weapon := _active_weapon
 	var target_speed := walk_speed
 	var current_horizontal := Vector2(velocity.x, velocity.z).length()
 
 	if not is_on_floor():
 		target_speed = maxf(walk_speed * air_control, minf(current_horizontal, sprint_speed))
-	elif Input.is_action_pressed("dodge") and input.length_squared() > 0.001:
+	elif not _storm_aiming and Input.is_action_pressed("dodge") and input.length_squared() > 0.001:
 		target_speed = sprint_speed
+
+	if _storm_aiming:
+		target_speed = walk_speed
 
 	if _attack_active:
 		if _attack_index < 2:
-			target_speed = walk_speed * light_strafe_multiplier
+			target_speed = walk_speed * weapon.light_strafe_multiplier
 		else:
 			target_speed = 0.0
 
@@ -1334,12 +1890,21 @@ func _yaw_for_dir(dir: Vector3) -> float:
 
 
 func _play_swing(index: int) -> void:
+	if _active_weapon != null and _active_weapon.visual_style == WeaponDef.VisualStyle.BOW:
+		_play_bow_shot(index == 2)
+		return
+
 	if _swing_tween != null and _swing_tween.is_valid():
 		_swing_tween.kill()
 	_swing_tween = create_tween()
 
-	var strike_time := (finisher_windup + finisher_active) if index == 2 else (light_windup + light_active)
-	var recovery := finisher_recovery if index == 2 else light_recovery
+	var weapon := _active_weapon
+	var strike_time := (
+		weapon.finisher_windup + weapon.finisher_active
+		if index == 2
+		else weapon.light_windup + weapon.light_active
+	)
+	var recovery := weapon.finisher_recovery if index == 2 else weapon.light_recovery
 
 	if index == 0:
 		sword_pivot.rotation = Vector3(-0.2, -1.1, -0.5)
@@ -1354,7 +1919,24 @@ func _play_swing(index: int) -> void:
 	_swing_tween.tween_property(sword_pivot, "rotation", SWORD_REST, recovery)
 
 
+func _play_bow_shot(heavy: bool) -> void:
+	if _bow_pivot == null:
+		return
+	if _swing_tween != null and _swing_tween.is_valid():
+		_swing_tween.kill()
+	_swing_tween = create_tween()
+	var windup := 0.20 if heavy else 0.09
+	var recovery := 0.24 if heavy else 0.14
+	_bow_pivot.rotation = Vector3(0.0, 0.0, 0.55)
+	_swing_tween.tween_property(_bow_pivot, "rotation", Vector3(0.0, 0.0, -0.22), windup)
+	_swing_tween.tween_property(_bow_pivot, "rotation", BOW_REST, recovery)
+
+
 func _play_skill_swing(skill: SkillDef) -> void:
+	if _active_weapon != null and _active_weapon.visual_style == WeaponDef.VisualStyle.BOW:
+		_play_bow_skill_swing(skill)
+		return
+
 	if _swing_tween != null and _swing_tween.is_valid():
 		_swing_tween.kill()
 	_swing_tween = create_tween()
@@ -1386,10 +1968,28 @@ func _play_skill_swing(skill: SkillDef) -> void:
 	_swing_tween.tween_property(sword_pivot, "rotation", SWORD_REST, recovery)
 
 
-func _reset_sword() -> void:
+func _play_bow_skill_swing(skill: SkillDef) -> void:
+	if _bow_pivot == null:
+		return
 	if _swing_tween != null and _swing_tween.is_valid():
 		_swing_tween.kill()
-	sword_pivot.rotation = SWORD_REST
+	_swing_tween = create_tween()
+
+	var draw_time := 0.1
+	var recovery := skill.recovery_time
+	match skill.behavior:
+		SkillDef.Behavior.PIERCE_SHOT:
+			draw_time = skill.charge_time
+		SkillDef.Behavior.BURST_SHOT:
+			draw_time = maxf(skill.shot_interval * float(skill.projectile_count), 0.15)
+		SkillDef.Behavior.SINGLE_SHOT:
+			draw_time = 0.08
+		_:
+			draw_time = maxf(skill.windup_time + skill.active_time, 0.1)
+
+	_bow_pivot.rotation = Vector3(0.0, 0.0, 0.58)
+	_swing_tween.tween_property(_bow_pivot, "rotation", Vector3(0.0, 0.0, -0.24), draw_time)
+	_swing_tween.tween_property(_bow_pivot, "rotation", BOW_REST, maxf(recovery, 0.08))
 
 
 func _register_hit(kind: String) -> void:
@@ -1410,6 +2010,14 @@ func _register_hit(kind: String) -> void:
 			_shake(0.05)
 		"charged":
 			_shake(0.06)
+		"arrow":
+			_shake(0.018)
+		"burst":
+			_shake(0.012)
+		"knockback":
+			_shake(0.04)
+		"storm":
+			pass
 
 
 func take_damage(amount: float, _from_position: Vector3 = Vector3.ZERO) -> void:
@@ -1435,6 +2043,10 @@ func is_alive() -> bool:
 
 func is_attacking() -> bool:
 	return _attack_active
+
+
+func get_active_weapon() -> WeaponDef:
+	return _active_weapon
 
 
 func get_active_skill_slot() -> int:
@@ -1465,6 +2077,7 @@ func _die() -> void:
 	if state == State.DEAD:
 		return
 	state = State.DEAD
+	_cancel_storm_aim()
 	_cancel_skill()
 	_cancel_air_slash()
 	_cancel_attack()

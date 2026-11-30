@@ -1,7 +1,6 @@
-[gd_scene load_steps=9 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://scripts/player.gd" id="1_player"]
-[ext_resource type="Resource" path="res://resources/skills/greatsword.tres" id="2_skills"]
 [ext_resource type="Script" path="res://scripts/hit_zone.gd" id="3_hitzone"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
@@ -26,7 +25,6 @@ process_mode = 1
 collision_layer = 2
 collision_mask = 1
 script = ExtResource("1_player")
-skill_set = ExtResource("2_skills")
 
 [node name="HitZone" type="MeshInstance3D" parent="."]
 visible = false

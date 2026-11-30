@@ -1,0 +1,37 @@
+[gd_resource type="Resource" script_class="WeaponDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/weapon_def.gd" id="1_weapon"]
+[ext_resource type="Resource" path="res://resources/skills/greatsword.tres" id="2_skills"]
+
+[resource]
+script = ExtResource("1_weapon")
+id = &"greatsword"
+display_name = "Greatsword"
+visual_style = 0
+attack_mode = 0
+air_mode = 0
+skills = ExtResource("2_skills")
+light1_damage = 12.0
+light2_damage = 14.0
+finisher_damage = 35.0
+light_range = 2.4
+finisher_range = 3.2
+light_windup = 0.12
+light_active = 0.1
+light_recovery = 0.25
+finisher_windup = 0.35
+finisher_active = 0.12
+finisher_recovery = 0.45
+light_strafe_multiplier = 0.6
+light_stun = 0.0
+finisher_stun = 0.0
+finisher_knockback = 10.0
+light_knockback = 2.5
+air_slash_damage = 12.0
+air_slash_stun = 0.0
+air_slash_knockback = 2.5
+air_slash_range = 2.8
+air_slash_arc_degrees = 130.0
+air_slash_windup = 0.12
+air_slash_active = 0.1
+air_slash_recovery = 0.25

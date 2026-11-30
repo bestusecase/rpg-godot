@@ -10,7 +10,7 @@ namespace Launcher.Core.Tests
     // internals are involved.
     public sealed class StatusScenarioTests
     {
-        private const string RepositoryPath = @"C:\Users\friend\Projects\rpg-godot";
+        private const string RepositoryPath = @"C:\Projects\rpg-godot";
 
         private static LauncherCore CreateCore(TestPorts ports)
         {

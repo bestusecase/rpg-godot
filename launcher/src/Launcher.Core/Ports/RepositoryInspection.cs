@@ -12,7 +12,9 @@ namespace Launcher.Core.Ports
             string origin,
             string branch,
             bool isWorkingTreeClean,
-            bool isOperationInProgress)
+            bool isOperationInProgress,
+            int? aheadBy,
+            int? behindBy)
         {
             IsRepository = isRepository;
             Origin = origin ?? string.Empty;
@@ -24,11 +26,13 @@ namespace Launcher.Core.Ports
             Branch = branch ?? string.Empty;
             IsWorkingTreeClean = isWorkingTreeClean;
             IsOperationInProgress = isOperationInProgress;
+            AheadBy = aheadBy;
+            BehindBy = behindBy;
         }
 
         public static RepositoryInspection NotRepository()
         {
-            return new RepositoryInspection(false, string.Empty, string.Empty, false, false);
+            return new RepositoryInspection(false, string.Empty, string.Empty, false, false, null, null);
         }
 
         public static RepositoryInspection Existing(
@@ -37,8 +41,21 @@ namespace Launcher.Core.Ports
             bool isWorkingTreeClean,
             bool isOperationInProgress)
         {
+            return Existing(origin, branch, isWorkingTreeClean, isOperationInProgress, null, null);
+        }
+
+        // Ahead/behind counts are optional: a checkout without an upstream (or
+        // a Git adapter that cannot read them) still reports branch and state.
+        public static RepositoryInspection Existing(
+            string origin,
+            string branch,
+            bool isWorkingTreeClean,
+            bool isOperationInProgress,
+            int? aheadBy,
+            int? behindBy)
+        {
             return new RepositoryInspection(
-                true, origin, branch, isWorkingTreeClean, isOperationInProgress);
+                true, origin, branch, isWorkingTreeClean, isOperationInProgress, aheadBy, behindBy);
         }
 
         public bool IsRepository { get; private set; }
@@ -47,5 +64,7 @@ namespace Launcher.Core.Ports
         public string Branch { get; private set; }
         public bool IsWorkingTreeClean { get; private set; }
         public bool IsOperationInProgress { get; private set; }
+        public int? AheadBy { get; private set; }
+        public int? BehindBy { get; private set; }
     }
 }

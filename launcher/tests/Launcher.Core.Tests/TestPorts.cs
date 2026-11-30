@@ -22,6 +22,7 @@ namespace Launcher.Core.Tests
         {
             // All fakes write to one ordered trace so tests can assert safety
             // order across ports (for example: hash before extract).
+            Git.Operations = Operations;
             Http.Operations = Operations;
             FileSystem.Operations = Operations;
             Processes.Operations = Operations;
@@ -35,6 +36,7 @@ namespace Launcher.Core.Tests
 
     internal sealed class FakeGitPort : IGitPort
     {
+        public List<string> Operations { get; set; } = new List<string>();
         public int DescribeCalls { get; private set; }
         public string Description { get; set; } = "DIAG-GIT: fake git probe";
         public GitDiscoveryResult Discovery { get; set; } = GitDiscoveryResult.NotFound(false);
@@ -57,6 +59,7 @@ namespace Launcher.Core.Tests
 
         public RepositoryInspection InspectRepository(string path)
         {
+            Operations.Add("repository-inspect");
             InspectCalls++;
             LastInspectedPath = path;
             return Inspection;
@@ -307,6 +310,20 @@ namespace Launcher.Core.Tests
         public string Description { get; set; } = "DIAG-PROC: fake process probe";
         public string EngineVersionOutput { get; set; } = "4.7.2.stable.official.[96d4f267e]";
         public readonly List<string> VersionChecks = new List<string>();
+        public int OpenFolderCalls { get; private set; }
+        public string LastOpenedFolder { get; private set; }
+        public bool OpenFolderThrows { get; set; }
+
+        public void OpenFolder(string path)
+        {
+            Operations.Add("open-folder");
+            OpenFolderCalls++;
+            LastOpenedFolder = path;
+            if (OpenFolderThrows)
+            {
+                throw new InvalidOperationException("simulated explorer failure");
+            }
+        }
 
         public string ReadEngineVersion(string executablePath)
         {

@@ -103,6 +103,63 @@ namespace Launcher.Core
             return BuildSnapshot();
         }
 
+        // -- Live status and Open Folder ------------------------------------
+
+        // Called when the window is activated. Re-reads the checkout so a
+        // branch switch, commit, or dirty tree made in GitHub Desktop shows up
+        // without restarting. This is read-only: engine and manifest facts stay
+        // as they were, and an in-progress operation or failure is preserved.
+        public LauncherSnapshot RefreshStatus()
+        {
+            string path = _facts.RepositoryPath;
+            if (!_facts.PrerequisitesAvailable || !IsUsableFolderPath(path))
+            {
+                return BuildSnapshot();
+            }
+
+            RepositoryInspection inspection;
+            try
+            {
+                inspection = _ports.Git.InspectRepository(path);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("status-refresh: " + ex.Message);
+                return BuildSnapshot();
+            }
+
+            if (inspection == null || !inspection.IsRepository)
+            {
+                return BuildSnapshot();
+            }
+
+            ApplyInspectionFacts(inspection);
+            return BuildSnapshot();
+        }
+
+        // Opens the repository in the OS file explorer. The gate lives here so
+        // the window never needs to know when the action is allowed; a blocked
+        // or invalid path is a no-op, and a failed launch names its step.
+        public LauncherSnapshot OpenFolder()
+        {
+            LauncherSnapshot snapshot = BuildSnapshot();
+            string path = _facts.RepositoryPath;
+            if (!snapshot.IsEnabled(LauncherAction.OpenFolder) || !IsUsableFolderPath(path))
+            {
+                return snapshot;
+            }
+
+            try
+            {
+                _ports.Processes.OpenFolder(path.Trim());
+            }
+            catch (Exception ex)
+            {
+                return ReportFailure("open-folder", "Could not open the repository folder: " + ex.Message);
+            }
+            return snapshot;
+        }
+
         // -- Transitions ----------------------------------------------------
 
         public LauncherSnapshot BeginClone()
@@ -236,12 +293,7 @@ namespace Launcher.Core
 
                 if (inspection != null)
                 {
-                    _facts.RepositoryReady = true;
-                    _facts.Branch = inspection.Branch;
-                    _facts.IsMainBranch = string.Equals(
-                        inspection.Branch, "main", StringComparison.OrdinalIgnoreCase);
-                    _facts.IsWorkingTreeClean = inspection.IsWorkingTreeClean;
-                    _facts.IsOperationInProgress = inspection.IsOperationInProgress;
+                    ApplyInspectionFacts(inspection);
                     _repositorySource = RepositorySource.Reused;
                     _progressMessage = "Using the existing clone at " + folder;
                     AppendLog("clone: reused canonical clone at " + folder);
@@ -359,6 +411,20 @@ namespace Launcher.Core
                 return false;
             }
             return path[1] == ':' || path[0] == '\\' || path[0] == '/';
+        }
+
+        // One mapping from a read-only Git inspection to facts, shared by the
+        // reuse path in setup and by the status refresh on window activation.
+        private void ApplyInspectionFacts(RepositoryInspection inspection)
+        {
+            _facts.RepositoryReady = true;
+            _facts.Branch = inspection.Branch;
+            _facts.IsMainBranch = string.Equals(
+                inspection.Branch, "main", StringComparison.OrdinalIgnoreCase);
+            _facts.IsWorkingTreeClean = inspection.IsWorkingTreeClean;
+            _facts.IsOperationInProgress = inspection.IsOperationInProgress;
+            _facts.AheadBy = inspection.AheadBy;
+            _facts.BehindBy = inspection.BehindBy;
         }
 
         // Forwards an adapter's progress to the window and into the rolling log
@@ -803,6 +869,21 @@ namespace Launcher.Core
             return string.IsNullOrWhiteSpace(value) ? "unknown" : value;
         }
 
+        private static string ActionLabel(LauncherAction action)
+        {
+            switch (action)
+            {
+                case LauncherAction.ChooseFolder: return "Change folder";
+                case LauncherAction.Setup: return "Setup";
+                case LauncherAction.Play: return "Play";
+                case LauncherAction.OpenEditor: return "Open Editor";
+                case LauncherAction.Update: return "Update";
+                case LauncherAction.OpenFolder: return "Open Folder";
+                case LauncherAction.Diagnostics: return "Diagnostics";
+                default: return action.ToString();
+            }
+        }
+
         private void ReassessIfStable()
         {
             if (!StatePolicy.IsTransient(_state))
@@ -858,6 +939,17 @@ namespace Launcher.Core
             List<LauncherAction> enabled = new List<LauncherAction>(policy.EnabledActions);
             Dictionary<LauncherAction, string> disabled = new Dictionary<LauncherAction, string>();
 
+            // Every action that is not offered still owes the co-developer a
+            // sentence explaining why. Update replaces this generic reason with
+            // a specific one (branch, dirty tree, operation, running process).
+            foreach (LauncherAction action in Enum.GetValues(typeof(LauncherAction)))
+            {
+                if (!enabled.Contains(action))
+                {
+                    disabled[action] = ActionLabel(action) + " is disabled. " + policy.Reason;
+                }
+            }
+
             if (_state == LauncherState.Ready)
             {
                 ApplyUpdateGuard(enabled, disabled);
@@ -870,7 +962,9 @@ namespace Launcher.Core
                 _facts.InstalledEngineVersion,
                 _facts.RequiredEngineVersion,
                 _facts.IsGameOrEditorRunning,
-                _facts.GitDiscovery);
+                _facts.GitDiscovery,
+                _facts.AheadBy,
+                _facts.BehindBy);
 
             return new LauncherSnapshot(
                 _state, policy.Reason, enabled, disabled, status, _failure, _launcherVersion,

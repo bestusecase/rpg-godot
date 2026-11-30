@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -19,6 +20,7 @@ namespace Launcher.App
         private readonly LauncherCore _core;
         private readonly Label _stateLabel;
         private readonly Label _reasonLabel;
+        private readonly Label _disabledLabel;
         private readonly Label _statusLabel;
         private readonly Label _folderLabel;
         private readonly Label _progressLabel;
@@ -47,47 +49,50 @@ namespace Launcher.App
             _core = core;
 
             Text = "RPG Godot Launcher";
-            ClientSize = new Size(520, 456);
+            ClientSize = new Size(520, 510);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
 
             _stateLabel = AddLabel("Status", 16, 12, 488, 24, true);
-            _reasonLabel = AddLabel("", 16, 38, 488, 56, false);
-            _statusLabel = AddLabel("", 16, 96, 488, 68, false);
-            _folderLabel = AddLabel("", 16, 168, 488, 40, false);
+            _reasonLabel = AddLabel("", 16, 38, 488, 40, false);
+            _disabledLabel = AddLabel("", 16, 80, 488, 80, false);
+            _statusLabel = AddLabel("", 16, 164, 488, 68, false);
+            _folderLabel = AddLabel("", 16, 236, 488, 40, false);
 
-            _changeFolderButton = AddButton("Change folder", 16, 212, 124);
+            _changeFolderButton = AddButton("Change folder", 16, 280, 124);
             _changeFolderButton.Click += ChangeFolderClicked;
 
-            _progressLabel = AddLabel("", 16, 252, 488, 22, false);
-            _errorLabel = AddLabel("", 16, 274, 488, 40, false);
+            _progressLabel = AddLabel("", 16, 316, 488, 22, false);
+            _errorLabel = AddLabel("", 16, 340, 488, 40, false);
 
-            _playButton = AddButton("Play", 16, 322, 116);
-            _editorButton = AddButton("Open Editor", 140, 322, 116);
-            _updateButton = AddButton("Update", 264, 322, 116);
-            _folderButton = AddButton("Open Folder", 388, 322, 116);
-            _setupButton = AddButton("Setup", 16, 360, 116);
-            _cancelButton = AddButton("Cancel", 140, 360, 116);
-            _retryButton = AddButton("Retry", 264, 360, 116);
-            _diagnosticsButton = AddButton("Diagnostics", 388, 360, 116);
+            _playButton = AddButton("Play", 16, 384, 116);
+            _editorButton = AddButton("Open Editor", 140, 384, 116);
+            _updateButton = AddButton("Update", 264, 384, 116);
+            _folderButton = AddButton("Open Folder", 388, 384, 116);
+            _setupButton = AddButton("Setup", 16, 420, 116);
+            _cancelButton = AddButton("Cancel", 140, 420, 116);
+            _retryButton = AddButton("Retry", 264, 420, 116);
+            _diagnosticsButton = AddButton("Diagnostics", 388, 420, 116);
 
             _downloadLink = new LinkLabel();
-            _downloadLink.Location = new Point(16, 400);
+            _downloadLink.Location = new Point(16, 456);
             _downloadLink.Size = new Size(488, 22);
             _downloadLink.Visible = false;
             _downloadLink.LinkClicked += DownloadLinkClicked;
             Controls.Add(_downloadLink);
 
-            _versionLabel = AddLabel("Launcher " + core.LauncherVersion, 16, 428, 488, 22, false);
+            _versionLabel = AddLabel("Launcher " + core.LauncherVersion, 16, 482, 488, 22, false);
 
             _setupButton.Click += SetupClicked;
             _cancelButton.Click += CancelClicked;
             _retryButton.Click += RetryClicked;
+            _folderButton.Click += OpenFolderClicked;
 
-            // Later tickets will also re-collect repository facts here before
-            // refreshing. Git discovery is safe to repeat and stays offline.
-            Activated += delegate { RefreshState(); };
+            // Returning from GitHub Desktop can change the branch and working
+            // tree. The core re-reads the checkout (read-only) on activation;
+            // an in-progress setup is left alone because it owns the worker.
+            Activated += delegate { RefreshFromDesktop(); };
 
             _core.DiscoverGit();
             LauncherSnapshot initial = _core.InitializeRepositoryFolder();
@@ -259,9 +264,55 @@ namespace Launcher.App
             }
         }
 
+        private void OpenFolderClicked(object sender, EventArgs e)
+        {
+            Render(_core.OpenFolder());
+        }
+
+        private void RefreshFromDesktop()
+        {
+            if (_busy)
+            {
+                return;
+            }
+            _core.RefreshStatus();
+            RefreshState();
+        }
+
         private void RefreshState()
         {
             Render(_core.Snapshot);
+        }
+
+        private static string DisabledReasons(LauncherSnapshot snapshot)
+        {
+            StringBuilder text = new StringBuilder();
+            AppendDisabled(text, snapshot, LauncherAction.Play);
+            AppendDisabled(text, snapshot, LauncherAction.OpenEditor);
+            AppendDisabled(text, snapshot, LauncherAction.Update);
+            AppendDisabled(text, snapshot, LauncherAction.OpenFolder);
+            AppendDisabled(text, snapshot, LauncherAction.Setup);
+            AppendDisabled(text, snapshot, LauncherAction.ChooseFolder);
+            return text.ToString();
+        }
+
+        private static void AppendDisabled(
+            StringBuilder text, LauncherSnapshot snapshot, LauncherAction action)
+        {
+            if (snapshot.IsEnabled(action))
+            {
+                return;
+            }
+            string reason = snapshot.WhyDisabled(action);
+            if (string.IsNullOrWhiteSpace(reason))
+            {
+                return;
+            }
+            if (text.Length > 0)
+            {
+                text.AppendLine();
+            }
+            text.Append(reason);
         }
 
         private void Render(LauncherSnapshot snapshot)
@@ -270,13 +321,17 @@ namespace Launcher.App
 
             _stateLabel.Text = "Status: " + snapshot.State;
             _reasonLabel.Text = snapshot.Reason;
+            _disabledLabel.Text = DisabledReasons(snapshot);
+            string tracking = status.HasAheadBehind
+                ? ", " + status.AheadBy.Value + " ahead / " + status.BehindBy.Value + " behind"
+                : string.Empty;
             _statusLabel.Text =
                 "Git: " + status.GitSummary + Environment.NewLine +
                 "Repository: " + Display(status.RepositoryPath) +
                 (snapshot.RepositorySource == RepositorySource.Cloned ? " (cloned)" :
                  snapshot.RepositorySource == RepositorySource.Reused ? " (reused)" : "") + Environment.NewLine +
                 "Branch: " + Display(status.Branch) +
-                (status.IsWorkingTreeClean ? " (clean)" : " (dirty)") + Environment.NewLine +
+                (status.IsWorkingTreeClean ? " (clean" : " (dirty") + tracking + ")" + Environment.NewLine +
                 "Engine: " + Display(status.InstalledEngineVersion) +
                 " (required: " + Display(status.RequiredEngineVersion) + ")";
             _folderLabel.Text = "Repository folder" +

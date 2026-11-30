@@ -11,7 +11,9 @@ namespace Launcher.Core
             string installedEngineVersion,
             string requiredEngineVersion,
             bool isGameOrEditorRunning,
-            GitDiscoveryResult gitDiscovery)
+            GitDiscoveryResult gitDiscovery,
+            int? aheadBy = null,
+            int? behindBy = null)
         {
             RepositoryPath = repositoryPath ?? string.Empty;
             Branch = branch ?? string.Empty;
@@ -20,6 +22,8 @@ namespace Launcher.Core
             RequiredEngineVersion = requiredEngineVersion ?? string.Empty;
             IsGameOrEditorRunning = isGameOrEditorRunning;
             GitDiscovery = gitDiscovery ?? GitDiscoveryResult.NotFound(false);
+            AheadBy = aheadBy;
+            BehindBy = behindBy;
         }
 
         public string RepositoryPath { get; private set; }
@@ -29,6 +33,12 @@ namespace Launcher.Core
         public string RequiredEngineVersion { get; private set; }
         public bool IsGameOrEditorRunning { get; private set; }
         public GitDiscoveryResult GitDiscovery { get; private set; }
+
+        // Optional tracking counts: null means Git could not report an upstream
+        // on the last inspection. Both counts arrive together or not at all.
+        public int? AheadBy { get; private set; }
+        public int? BehindBy { get; private set; }
+        public bool HasAheadBehind { get { return AheadBy.HasValue && BehindBy.HasValue; } }
 
         public GitDiscoverySource GitSource { get { return GitDiscovery.Source; } }
         public string GitExecutablePath { get { return GitDiscovery.ExecutablePath; } }

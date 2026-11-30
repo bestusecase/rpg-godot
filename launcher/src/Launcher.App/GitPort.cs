@@ -101,7 +101,37 @@ namespace Launcher.App
             bool clean = RunGit(git, GitAtPath(path) + " status --porcelain", out output)
                 && string.IsNullOrWhiteSpace(output);
 
-            return RepositoryInspection.Existing(origin, branch, clean, IsOperationInProgress(path));
+            int? aheadBy;
+            int? behindBy;
+            ReadAheadBehind(git, path, out aheadBy, out behindBy);
+            return RepositoryInspection.Existing(
+                origin, branch, clean, IsOperationInProgress(path), aheadBy, behindBy);
+        }
+
+        // `git rev-list --left-right --count HEAD...@{upstream}` prints exactly
+        // two numbers: commits ahead and commits behind. A checkout without an
+        // upstream (or a failing command) reports nothing rather than guessing.
+        private static void ReadAheadBehind(
+            string git, string path, out int? aheadBy, out int? behindBy)
+        {
+            aheadBy = null;
+            behindBy = null;
+            string output;
+            if (!RunGit(git, GitAtPath(path) + " rev-list --left-right --count HEAD...@{upstream}", out output))
+            {
+                return;
+            }
+            string[] parts = (output ?? string.Empty).Trim().Split(
+                new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int ahead;
+            int behind;
+            if (parts.Length >= 2
+                && int.TryParse(parts[0], out ahead)
+                && int.TryParse(parts[1], out behind))
+            {
+                aheadBy = ahead;
+                behindBy = behind;
+            }
         }
 
         public CloneOutcome Clone(

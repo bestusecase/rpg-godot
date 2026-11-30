@@ -5,9 +5,9 @@ so concurrent work never collides.
 
 ## Ground rules
 
-1. **Never work directly on `main`.** `main` is the integration branch and is
-   protected. All work happens on a short-lived branch and lands through a pull
-   request.
+1. **Never work directly on `main`.** `main` is the integration branch. A
+   shared pre-push hook rejects direct pushes to it; all work happens on a
+   short-lived branch and lands through a pull request.
 2. **One task = one branch = one worktree.** Never share a worktree between
    agents. Two agents editing the same checkout will corrupt each other's work.
 3. **Read `GAME_DESIGN.md` before implementing gameplay.** Treat the
@@ -55,6 +55,19 @@ gh pr create --fill --base main
    into your branch and resolve conflicts **in the worktree**, never on `main`.
 3. Squash-merge the PR (`gh pr merge --squash --delete-branch`).
 4. Remove the worktree: `./scripts/agent-worktree.sh remove <branch>`.
+
+## Repository protection
+
+GitHub does not offer server-side branch protection on free private repos, so
+`main` is guarded by the tracked `.githooks/pre-push` hook. Every clone must
+enable it once:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Do not bypass it with `--no-verify` or `ALLOW_MAIN_PUSH=1` unless you are
+performing intentional repository administration.
 
 ## Godot notes
 

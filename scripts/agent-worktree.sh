@@ -28,14 +28,17 @@ cleanup() {
   local dir
   dir="$(dir_for_branch "$branch")"
 
-  if git worktree list --porcelain | grep -qx "worktree $dir"; then
+  if git worktree list --porcelain | grep -Fqx "worktree $dir"; then
     git worktree remove "$dir"
   else
     echo "No worktree found at $dir" >&2
   fi
 
+  # Squash merges rewrite history, so a merged branch is not an ancestor of
+  # main and needs a force delete. The worktree removal above already refuses
+  # to run while changes are dirty.
   if git show-ref --verify --quiet "refs/heads/$branch"; then
-    git branch -d "$branch"
+    git branch -D "$branch"
   fi
 }
 

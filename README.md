@@ -25,11 +25,12 @@ clear all thirteen enemies to win:
 
 - `WASD` move, mouse aim
 - `Space` jump; press again in midair for the double jump
-- `LMB` three-hit combo on the ground; air slash while airborne
+- `LMB` equipped weapon combo; air slash with the greatsword, continuing arrows with the bow
 - `Shift` dodge / hold to sprint
-- `1`–`5` greatsword skills
+- `1`–`5` equipped weapon skills
+- `X` swap between the greatsword and bow
 - `R` reload after death or clear
-- `Esc` release the mouse
+- `Esc` release the mouse; cancel Arrow Storm aiming when it is active
 
 The original arena is still available directly:
 

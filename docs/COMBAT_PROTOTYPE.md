@@ -1,7 +1,10 @@
 # Combat Prototype
 
-A playable 3D over-the-shoulder combat arena built to tune the first sword
-archetype before the classless skill system exists. Godot **4.7.2** (Forward+).
+A playable 3D over-the-shoulder combat arena built to tune the fast greatsword
+and bow archetypes before the classless skill system exists. Godot **4.7.2**
+(Forward+). The equipped weapon owns the combo, the five skill slots, the
+air-attack mode, and the visible weapon; `X` swaps between the greatsword and
+the bow.
 
 ## Run
 
@@ -27,13 +30,14 @@ scene:
 | `WASD` | Move relative to the camera |
 | Mouse | Aim the camera and attacks |
 | `Space` | Jump; press again in midair for the single air jump |
-| `LMB` | Three-hit combo on the ground; one 3D air slash while airborne |
+| `LMB` | Equipped weapon's three-hit combo; greatsword air slash or airborne bow combo |
 | `Shift` | Press: dodge with i-frames. Hold: sprint after the dodge |
-| `1`–`5` | Greatsword weapon skills (see below) |
+| `1`–`5` | Equipped weapon's skills (see below) |
+| `X` | Swap between the greatsword and bow |
 | `R` | Reload the arena on the death / clear screen |
-| `Esc` | Release / recapture the mouse cursor |
+| `Esc` | Release / recapture the mouse; cancel Arrow Storm aiming |
 
-## Warrior
+## Player
 
 | Stat | Value |
 |---|---|
@@ -45,21 +49,8 @@ scene:
 | Double jump | ~2.7 m total; resets only on landing |
 | Coyote / jump buffer | 0.1 s / 0.1 s |
 | Dodge | 4 m over 0.25 s, 0.35 s i-frames, 0.5 s cooldown |
-| Light 1 / 2 | 12 / 14 damage, 0.12 / 0.10 / 0.25 s windup / active / recovery |
-| Finisher | 35 damage, 0.35 / 0.12 / 0.45 s, 180° arc at 3.2 m, 4 m knockback |
-| Dash attack | 25 damage, 8 m over 0.3 s, 1.2 m hit radius, 3 s cooldown |
-| Air slash | 12 damage, 2.5 knockback, one per airtime |
-| Repulse | 24 damage, 3.2 m radial, 0.18 / 0.12 / 0.30 s |
-| Weakening overhead | 20 damage, one target within 2.8 m, +6 s weakness |
-| Jump slam | 30 damage, 5.0 × 2.4 m line, 0.25 s up / 0.25 s down |
-| Charged sweep | 45 damage, 180° arc at 4.0 m, 0.75 s charge |
-| Skill cooldowns | Dash 3 s; other skills 5 s, independent, start on press |
 
-- Lights target the enemy closest to the centre reticle within a 2.4 m front
-  sphere, with 0.9 m of aim assist. The finisher hits everything in its 3.2 m
-  forward arc.
 - The character always faces the camera aim, including while strafing.
-- Light attacks allow strafing at 60% walk speed. The finisher is planted.
 - Dodge cancels an attack during windup or recovery, never during active damage
   frames. Dodge remains ground-only.
 - Combo window is 0.6 s after recovery; attack inputs buffer for 0.3 s.
@@ -74,6 +65,61 @@ scene:
 - Basic LMB attacks deal damage and knockback but **never stun**. Weapon skills
   are the only attacks that interrupt enemy actions.
 
+## Weapons and swapping
+
+The player carries an ordered weapon list and starts on the greatsword. `X`
+exchanges the greatsword and bow. Swapping is allowed in the normal state and
+during cancelable attack, air-slash, or skill windup and recovery phases. It is
+blocked during active damage frames, dodge, death, and committed dash or
+jump-slam phases.
+
+A swap clears the attack buffer and combo chain, rebuilds the hotbar through the
+same skill-set-changed path, and swaps the visible weapon. It never resets or
+refunds cooldowns: every weapon's five cooldowns keep ticking in the background,
+and the hotbar reads the active weapon's arrays when you swap back.
+
+## Greatsword
+
+| Stat | Value |
+|---|---|
+| Light 1 / 2 | 12 / 14 damage, 0.12 / 0.10 / 0.25 s windup / active / recovery |
+| Finisher | 35 damage, 0.35 / 0.12 / 0.45 s, 180° arc at 3.2 m, 10 m/s push |
+| Air slash | 12 damage, 2.5 knockback, one per airtime |
+| Lights | 2.4 m front sphere, 0.9 m aim assist, 2.5 m/s push |
+| Strafing | Lights at 60% walk speed; finisher planted |
+| Stun | None on the basic combo |
+
+- Lights target the enemy closest to the centre reticle within their front
+  sphere. The finisher hits everything in its forward arc.
+- LMB while airborne performs one air slash per airtime. It aims with the full
+  3D camera direction and uses light-attack damage and knockback, but no stun.
+  It resets on landing.
+- Grounded lights and the finisher stay horizontal. The air slash is the tool
+  that reaches enemies above or below the player.
+
+## Bow
+
+| Stat | Value |
+|---|---|
+| Light 1 / 2 | 10 / 11 damage, 0.10 / 0.08 / 0.18 s windup / active / recovery |
+| Heavy | 30 damage, 0.30 / 0.10 / 0.35 s, 5 m/s push, stops at the first enemy |
+| Arrow | 45 m/s, no gravity drop, no aim assist or homing |
+| Lifetime | 3 s safety valve; arrows otherwise fly until they hit something |
+| Strafing | Lights at 60% walk speed; heavy planted |
+| Stun | None on the basic combo |
+| Air attack | Airborne LMB continues the normal combo; the bow has no air slash |
+
+- Every shot is a visible arrow fired along the reticle ray from chest height.
+  Arrows cast from their previous position to their next position each physics
+  step, so they cannot tunnel through a target at speed.
+- World floors, walls, crates, and cliffs stop and despawn an arrow. A normal
+  arrow despawns on its first enemy hit; the charged skill's arrow pierces.
+  Arrows do not collide with the player or other arrows.
+- The three-hit combo uses the same attack state machine and input buffer as the
+  greatsword. It works on the ground and in the air. Landing after any airborne
+  time resets the chain, attack buffer, and combo grace; jumping mid-chain
+  preserves the next step.
+
 ### Jump and air slash
 
 - Space jumps. A second press in midair spends the single air jump. The count
@@ -86,11 +132,13 @@ scene:
   charge, or recovery (matching the dodge rule), but not active damage frames.
   Jump is unavailable during a dash. Sprinting horizontal momentum carries into
   the jump.
-- LMB while airborne performs a single air slash per airtime. It aims with the
-  full 3D camera direction and uses light-attack damage and knockback, but no
-  stun. It resets on landing and applies normal gravity; there is no hover.
-- Grounded lights and the finisher stay horizontal. The air slash is the tool
-  that reaches enemies above or below the player.
+- LMB while airborne performs one air slash per airtime with the greatsword. It
+  aims with the full 3D camera direction and uses light-attack damage and
+  knockback, but no stun. It resets on landing and applies normal gravity; there
+  is no hover. With the bow equipped, airborne LMB continues the normal arrow
+  combo instead.
+- Grounded greatsword lights and the finisher stay horizontal. The air slash is
+  the greatsword tool that reaches enemies above or below the player.
 
 ### Dash
 
@@ -121,12 +169,16 @@ scene:
 
 ## Weapon skills
 
-The warrior exports one `WeaponSkillSet`. The slot owns the key; the greatsword
-set fills all five slots with `SkillDef` resources. The dash has a **3-second**
-cooldown; the other four skills have independent **5-second** cooldowns. Every
-cooldown starts on press, so an interrupted or whiffed cast still costs it. The
-bottom-center hotbar reads the same set and shows each slot's key, code-drawn
-glyph, short name, and remaining seconds.
+Each `WeaponDef` owns one `WeaponSkillSet`. The slot owns the key; the equipped
+weapon's set fills all five slots with `SkillDef` resources. The bottom-center
+hotbar reads the active set through the skill-set-changed signal and shows each
+slot's key, code-drawn glyph, short name, and remaining seconds.
+
+### Greatsword skills
+
+The dash has a **3-second** cooldown; the other four skills have independent
+**5-second** cooldowns. Every cooldown starts on press, so an interrupted or
+whiffed cast still costs it.
 
 | Key | Skill | Behavior | Damage | Shape | Control | Timings |
 |---|---|---|---|---|---|---|
@@ -135,6 +187,49 @@ glyph, short name, and remaining seconds.
 | `3` | Overhead | `OVERHEAD` | 20 | one target, 2.8 m, 0.9 m assist | 0.6 s stun, 1.5 m/s push | 0.28 / 0.10 / 0.35 s |
 | `4` | Slam | `JUMP_SLAM` | 30 | 5.0 × 2.4 m line, 0.4 m ahead | 0.8 s stun, 7 m/s along line | 0.25 up / 0.25 down / 0.12 / 0.35 s |
 | `5` | Charge | `CHARGED_ARC` | 45 | 180° front arc, 4.0 m | 1.0 s stun, 10 m/s push | 0.75 charge / 0.12 / 0.45 s |
+
+### Bow skills
+
+| Key | Skill | Behavior | Damage | Shape | Control | Cooldown | Timings |
+|---|---|---|---|---|---|---|---|
+| `1` | Evasive | `SINGLE_SHOT` | 14 | one arrow, 4.5 m backward hop | 0.4 s stun, no i-frames | 4 s | immediate shot / 0.25 s hop |
+| `2` | Triple | `BURST_SHOT` | 8 × 3 | three live-aimed arrows | No stun, no knockback | 5 s | one arrow every 0.1 s |
+| `3` | Storm | `STORM` | 7 × 10 ticks | 5 m radius, ±1.5 m band, 30 m cast range | No stun, no knockback, no LOS | 14 s | 5 s zone, tick every 0.5 s |
+| `4` | Concussive | `SINGLE_SHOT` | 20 | one arrow, stops at first enemy | 0.6 s stun, 13 m/s knockback | 6 s | standard shot |
+| `5` | Charged | `PIERCE_SHOT` | 60 | one arrow, pierces every enemy | 1.0 s stun, no knockback | 5 s | 0.9 charge / 0.1 / 0.45 s |
+
+- Evasive Shot fires immediately and launches the player 4.5 m flat backwards
+  from the camera's horizontal aim over 0.25 s. The hop is committed, works in
+  the air with horizontal displacement only, and grants no invulnerability.
+- Triple Volley fires three arrows at the live reticle at the moment each arrow
+  leaves the bow, and allows reduced-speed strafing.
+- Charged Shot tracks the live aim during its charge and auto-fires at the end
+  without a release input. Its arrow records each enemy once and stops only on
+  world geometry.
+- All bow skills work on the ground and in the air. Timed bow skills plant
+  horizontal movement during their windup, active, and recovery phases, except
+  the Evasive hop and Triple Volley's reduced-speed strafe.
+
+### Arrow Storm
+
+Pressing `3` enters a ground-aiming mode rather than casting immediately. A
+translucent ring follows the camera ray to the nearest upward-facing floor
+within **30 m** of the player, ignoring walls and ceilings. The marker is hidden
+when no floor point is in range, and LMB then does nothing. While aiming, the
+player moves at walk speed and cannot sprint.
+
+LMB confirms the placement and starts the 14 s cooldown. Esc, pressing `3`
+again, jump, dodge, swap, or another skill cancels aiming without spending the
+cooldown; canceling still performs the other action where one applies. The
+placed zone lasts 5 s, damages every enemy within 5 m horizontally and ±1.5 m
+vertically of the placement point for 7 every 0.5 s (ten ticks), and ignores
+line of sight. Weakness doubles the tick damage. The height band is the only
+vertical rule, so enemies on other arena tiers are safe. Two cosmetic arrows
+fall every 0.25 s with no collision or damage.
+
+The zone is world-owned: it keeps raining through weapon swaps and player death,
+and frees itself after five seconds. The HUD shows a short aiming prompt while
+the marker is active.
 
 All five skills work on the ground and in the air. Repulse, overhead, and
 charged sweep plant horizontal movement while gravity continues to apply. Jump
@@ -147,7 +242,9 @@ recovery, but never active damage frames. Another skill can interrupt a skill's
 windup, charge, or recovery, but not its active or committed frames. Dodge can
 cancel the same cancelable skill phases and never refunds the cooldown. Jump can
 also cancel those phases, but not a dash. LMB never interrupts a skill, and
-skill input during a dodge is ignored.
+skill input during a dodge is ignored. Weapon swapping follows the same rule:
+it cancels windup, recovery, and cancelable skill phases including the charged
+shot, but never active damage frames or committed dash and jump-slam phases.
 
 ### Weakness
 
@@ -169,6 +266,10 @@ time. Weakness affects the brute normally; the player never gains it.
 | `overhead` | 0.07 s |
 | `slam` | 0.09 s |
 | `charged` | 0.11 s |
+| `arrow` | 0.035 s |
+| `burst` | 0.03 s |
+| `knockback` | 0.06 s |
+| `storm` | none |
 
 ## Enemies
 
@@ -198,6 +299,12 @@ independent timers, and share the same state machine.
 - Attacks use the same ±1.2 m vertical band and line-of-sight check as the
   player, so enemies cannot strike through floors, crates, or walls.
 
+**Known prototype limitation:** every enemy is melee-only and the bow has no
+maximum range. A bow player can therefore kill with impunity from beyond enemy
+reach. That kite imbalance is deliberately accepted for this archetype test and
+is not mitigated by this change; enemy ranged counterplay and closing tools are
+future work.
+
 ## Scenario
 
 A 48×48 m symmetric three-ring stepped arena around a 12×12 m central tower.
@@ -223,7 +330,7 @@ not put the camera through floors or cliffs.
 project.godot
 scenes/town.tscn          # default town level, player, thirteen enemies, HUD
 scenes/arena.tscn         # secondary arena, player, seven enemies, HUD
-scenes/player.tscn        # over-the-shoulder camera rig + warrior visuals
+scenes/player.tscn        # over-the-shoulder camera rig + weapon placeholder visuals
 scenes/enemy.tscn         # shared grunt/brute scene + NavigationAgent3D
 scenes/hud.tscn
 scripts/level_base.gd     # shared environment/spawn hooks, navmesh, run flow
@@ -231,23 +338,27 @@ scripts/town.gd           # coastal site, districts, water kill plane
 scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
 scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
-scripts/player.gd         # movement, jump, dash, combo, air slash, weapon skills
+scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
 scripts/enemy.gd          # navmesh chase, awareness, telegraph/strike, stun/carry
-scripts/hud.gd            # health, five-slot hotbar, overlays
+scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
+scripts/weapon_def.gd     # weapon combo profile, air mode, skills, visual style
 scripts/weapon_skill_set.gd
+scripts/arrow.gd          # straight anti-tunneling projectile shared by all bow shots
+scripts/arrow_storm.gd    # world-owned five-second storm damage zone
 scripts/input_setup.gd    # input actions registered before the scene loads
-resources/skills/         # five SkillDefs and the greatsword WeaponSkillSet
+resources/skills/         # SkillDefs plus the greatsword and bow WeaponSkillSets
+resources/weapons/        # greatsword and bow WeaponDefs
 tests/town_smoke.tscn     # headless town layout, navmesh, and end-flow checks
 tests/combat_smoke.tscn   # headless combat and arena integration checks
 tests/flat_arena.tscn     # flat mechanics fixture derived from arena.tscn
 ```
 
-Weapon balance values live in the `SkillDef` resources. Warrior and enemy base
-stats are exported on `player.tscn` / `enemy.tscn`. The brute overrides live on
-its instances in the level scenes. Arena ring dimensions, town district
-coordinates, and spawn points are named constants in `scripts/arena.gd` and
-`scripts/town.gd`.
+Weapon combo values and skill balance live in the `WeaponDef` and `SkillDef`
+resources. Player and enemy base stats are exported on `player.tscn` /
+`enemy.tscn`. The brute overrides live on its instances in the level scenes.
+Arena ring dimensions, town district coordinates, and spawn points are named
+constants in `scripts/arena.gd` and `scripts/town.gd`.
 
 ## Validation
 
@@ -264,13 +375,17 @@ dash cooldown gating, jump height, double-jump reset rules, coyote time, jump
 buffering, jump cancels, sprint momentum, air-slash 3D aim and one-per-airtime
 gating, vertical hit bands, cover LOS, camera framing across yaw angles,
 reticle-based light targeting, dodge i-frames, out-of-combat health regen,
-both end screens, every weapon
-skill (radial range/stun/push, reticle overhead and weakness, ground and air
-slam corridors, charged sweep delay/auto-fire/aim lock), skill priority and
-dodge cancels, the five-slot hotbar, all twelve stair routes, navmesh baking and
-cross-tier pathing, enemy chase across tiers, 10 m LOS aggro, 3 s give-up, 15 m
-leash, return-to-post, re-aggro, spawn distribution, and the seven-enemy clear
-flow.
+both end screens, every greatsword skill (radial range/stun/push, reticle
+overhead and weakness, ground and air slam corridors, charged sweep
+delay/auto-fire/aim lock), weapon data and swapping, per-weapon cooldown
+persistence, visible arrow travel and cover, the bow 10/11/30 combo, airborne
+combo and landing reset, Evasive Shot and its hop, Triple Volley sequencing,
+Arrow Storm targeting/cancels/ticks/height band/persistence, Concussive Shot
+knockback and brute immunity, Charged Shot pierce and aim tracking, bow hit
+kinds and weakness, skill priority and dodge/swap cancels, the five-slot hotbar,
+all twelve stair routes, navmesh baking and cross-tier pathing, enemy chase
+across tiers, 10 m LOS aggro, 3 s give-up, 15 m leash, return-to-post,
+re-aggro, spawn distribution, and the seven-enemy clear flow.
 
 The town smoke test covers the safe spawn, fountain animation, all thirteen
 enemies and their stats, camera collision, navmesh paths from every leash post
@@ -280,5 +395,6 @@ navmesh, AREA CLEARED, the water death flow, and R reloading the town.
 ## Deferred
 
 Real models and animations, audio, lock-on, gamepad support, air combo chains,
-stamina, skill acquisition/progression, weapon swapping and extra weapon sets,
-saving, additional enemy types, and enemy patrol/shared-aggro behavior.
+stamina, skill acquisition/progression, stealth mechanics, enemy ranged
+counterplay, additional weapons, additional enemy types, enemy
+patrol/shared-aggro behavior, and saving.

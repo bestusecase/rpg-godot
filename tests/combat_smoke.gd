@@ -56,9 +56,19 @@ func _run() -> void:
 	await _test_vertical_hit_bands()
 	await _test_air_slash()
 	await _test_enemy_jump_over_swing()
+	await _test_weapon_data_and_swap()
+	await _test_arrow_projectile()
+	await _test_bow_combo()
+	await _test_evasive_shot()
+	await _test_triple_volley()
+	await _test_arrow_storm()
+	await _test_concussive_shot()
+	await _test_charged_shot()
+	await _test_bow_feedback()
 
 	await _spawn_vertical_arena()
 	await _test_vertical_arena_spawns()
+	await _test_arrow_storm_vertical()
 	await _test_camera_tiers()
 	await _test_navmesh()
 	await _test_stairs()
@@ -72,6 +82,7 @@ func _run() -> void:
 	await _test_dash_carry_wall_block()
 	await _test_dash_carry_tier_edge()
 	await _test_enemy_vertical_band()
+	await _test_storm_persists_through_death()
 	await _test_vertical_death_flow()
 	await _test_vertical_clear_flow()
 
@@ -1068,6 +1079,578 @@ func _test_enemy_jump_over_swing() -> void:
 	await _reset_all()
 
 
+func _test_weapon_data_and_swap() -> void:
+	await _reset_all()
+	_check(player.weapons.size() == 2, "player carries the greatsword and bow")
+	for weapon in player.weapons:
+		_check(weapon != null, "weapon definition loads")
+		if weapon != null:
+			_check(weapon.skills != null and weapon.skills.skills.size() == 5, "%s owns five skills" % weapon.display_name)
+			for i in range(weapon.skills.skills.size()):
+				_check(weapon.skills.skills[i] != null, "%s slot %d is defined" % [weapon.display_name, i + 1])
+	_check(InputMap.has_action("swap_weapon"), "swap weapon action is registered")
+	_check(player.get_active_weapon().id == &"greatsword", "player starts on the greatsword")
+	_check(player.sword_pivot.visible and not player._bow_pivot.visible, "sword visual starts visible")
+
+	var target: Node = _enemy("Grunt2")
+	_park_all_except([target])
+	_stage_enemy(target, Vector3(0.75, 0.05, -10.0))
+	player.camera_yaw.rotation.y = 0.0
+	await _aim_at_point(target.get_aim_point())
+	await _wait(0.1)
+
+	await _tap("attack")
+	_check(player.is_attacking(), "greatsword combo starts before the swap")
+	await _tap("swap_weapon")
+	_check(player.get_active_weapon().id == &"bow", "swap changes the active weapon to the bow")
+	_check(not player.is_attacking(), "swap cancels a greatsword windup")
+	_check(player._bow_pivot.visible and not player.sword_pivot.visible, "bow visual replaces the sword")
+	_check(hud.skill_slots[0].name_label.text == "Evasive", "hotbar rebuilds with Evasive")
+	_check(hud.skill_slots[1].name_label.text == "Triple", "hotbar rebuilds with Triple")
+	_check(hud.skill_slots[2].name_label.text == "Storm", "hotbar rebuilds with Storm")
+	_check(hud.skill_slots[3].name_label.text == "Concussive", "hotbar rebuilds with Concussive")
+	_check(hud.skill_slots[4].name_label.text == "Charged", "hotbar rebuilds with Charged")
+
+	await _tap("swap_weapon")
+	_check(player.get_active_weapon().id == &"greatsword", "swapping back restores the greatsword")
+	_check(player.sword_pivot.visible and not player._bow_pivot.visible, "sword visual returns")
+	_check(hud.skill_slots[0].name_label.text == "Dash", "hotbar restores the greatsword names")
+	_check(hud.skill_slots[4].name_label.text == "Charge", "hotbar restores the charged slot")
+
+	# Swap is blocked during active damage frames.
+	await _reset_all()
+	await _tap("attack")
+	await _wait(0.10)
+	await _tap("swap_weapon")
+	_check(player.get_active_weapon().id == &"greatsword", "swap is blocked during active attack frames")
+	await _wait_until_attack_idle()
+
+	# Cooldowns keep running on the unequipped weapon.
+	await _reset_all()
+	await _select_bow()
+	player._skill_cooldowns[0] = 4.0
+	await _tap("swap_weapon")
+	await _wait(0.25)
+	await _tap("swap_weapon")
+	_check(player.get_active_weapon().id == &"bow", "cooldown check returns to the bow")
+	_check(player._skill_cooldowns[0] < 3.8, "bow cooldown ticks while the sword is equipped")
+	await _reset_all()
+
+
+func _test_arrow_projectile() -> void:
+	await _reset_all()
+	await _select_bow()
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	player.camera_yaw.rotation.y = 0.0
+	await _aim_at_point(grunt.get_aim_point())
+	await _wait(0.1)
+
+	await _press("attack")
+	_check(grunt.health == 80.0, "an arrow at 10 m has not landed immediately (hp=%.1f)" % grunt.health)
+	_check(get_tree().get_nodes_in_group("arrows").size() > 0, "the arrow travels as a visible projectile")
+	await _wait(0.25)
+	_check(grunt.health == 70.0, "a bow light deals 10 after travel time (hp=%.1f)" % grunt.health)
+
+	# Cover stops the arrow even when the target is in the reticle line.
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -17.0))
+	player.global_position = Vector3(0.0, 0.05, -13.0)
+	player.camera_yaw.rotation.y = 0.0
+	player.velocity = Vector3.ZERO
+	await _aim_at_point(grunt.get_aim_point())
+	await _wait(0.1)
+	await _press("attack")
+	await _wait(0.5)
+	_check(grunt.health == 80.0, "the arena wall blocks a shot at a target behind it (hp=%.1f)" % grunt.health)
+
+	# A straight shot does not bend toward an off-reticle enemy.
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(4.0, 0.05, -10.0))
+	player.camera_yaw.rotation.y = 0.0
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	await _wait(0.1)
+	await _press("attack")
+	await _wait(0.5)
+	_check(grunt.health == 80.0, "an enemy off the reticle is not hit (hp=%.1f)" % grunt.health)
+	await _reset_all()
+
+
+func _test_bow_combo() -> void:
+	await _reset_all()
+	await _select_bow()
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	player.camera_yaw.rotation.y = 0.0
+	await _aim_at_point(grunt.get_aim_point())
+	await _wait(0.1)
+
+	await _press("attack")
+	await _wait(0.25)
+	_check(grunt.health == 70.0, "bow light 1 deals 10 (hp=%.1f)" % grunt.health)
+	_check(not grunt.is_stunned(), "bow light 1 does not stun")
+	await _press("attack")
+	await _wait(0.25)
+	_check(grunt.health == 59.0, "bow light 2 deals 11 (hp=%.1f)" % grunt.health)
+	_check(not grunt.is_stunned(), "bow light 2 does not stun")
+	await _press("attack")
+	await _wait(0.9)
+	_check(grunt.health == 29.0, "the bow finisher deals 30 and leaves 29 (hp=%.1f)" % grunt.health)
+	_check(not grunt.is_stunned(), "the bow finisher does not stun")
+
+	# The heavy arrow stops at the first enemy.
+	await _reset_all()
+	await _select_bow()
+	var front: Node = _enemy("Grunt2")
+	var behind: Node = _enemy("Grunt3")
+	_park_all_except([front, behind])
+	_stage_enemy(front, Vector3(0.75, 0.05, -10.0))
+	_stage_enemy(behind, Vector3(0.75, 0.05, -12.0))
+	player.camera_yaw.rotation.y = 0.0
+	await _aim_at_point(front.get_aim_point())
+	await _wait(0.1)
+	await _press("attack")
+	await _wait(0.25)
+	await _press("attack")
+	await _wait(0.25)
+	await _press("attack")
+	await _wait(0.9)
+	_check(front.health == 29.0, "the heavy arrow damages the front grunt (hp=%.1f)" % front.health)
+	_check(behind.health == 80.0, "the heavy arrow stops before the second enemy (hp=%.1f)" % behind.health)
+
+	# The combo continues in the air, then the landing resets the chain.
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	var normal_gravity: float = player.gravity
+	player.gravity = 0.0
+	player.global_position = Vector3(0.0, 12.0, 0.0)
+	player.velocity = Vector3.ZERO
+	player.camera_yaw.rotation.y = 0.0
+	await _wait(0.1)
+	await _aim_at_point(grunt.get_aim_point())
+	await _press("attack")
+	await _wait(0.35)
+	_check(grunt.health == 70.0, "the first airborne bow light deals 10 (hp=%.1f)" % grunt.health)
+	await _aim_at_point(grunt.get_aim_point())
+	await _press("attack")
+	await _wait(0.35)
+	_check(grunt.health == 59.0, "the second airborne bow light deals 11 (hp=%.1f)" % grunt.health)
+	_check(not player.is_on_floor(), "the player is still airborne through two combo shots")
+
+	player.gravity = normal_gravity
+	player.velocity.y = -1.0
+	for _i in range(180):
+		if player.is_on_floor():
+			break
+		await get_tree().physics_frame
+	await _wait_until_attack_idle()
+	await _wait(0.3)
+	player.camera_yaw.rotation.y = 0.0
+	await _aim_at_point(grunt.get_aim_point())
+	await _wait(0.05)
+	await _press("attack")
+	await _wait(0.4)
+	_check(grunt.health == 49.0, "landing resets the bow chain to light 1 (hp=%.1f)" % grunt.health)
+
+	# Jumping out of a combo windup preserves the next step.
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	player.camera_yaw.rotation.y = 0.0
+	await _aim_at_point(grunt.get_aim_point())
+	await _wait(0.1)
+	await _tap("attack")
+	await _tap("jump")
+	normal_gravity = player.gravity
+	player.gravity = 0.0
+	player.velocity = Vector3.ZERO
+	await _wait(0.15)
+	_check(not player.is_on_floor(), "a jump cancels the bow windup and leaves the ground")
+	await _aim_at_point(grunt.get_aim_point())
+	await _press("attack")
+	await _wait(0.4)
+	_check(grunt.health == 69.0, "jumping mid-chain preserves the next bow step (hp=%.1f)" % grunt.health)
+	player.gravity = normal_gravity
+	await _reset_all()
+
+
+func _test_evasive_shot() -> void:
+	await _reset_all()
+	await _select_bow()
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	player.camera_yaw.rotation.y = 0.0
+	await _aim_at_point(grunt.get_aim_point())
+	var start: Vector3 = player.global_position
+
+	await _press("skill_1")
+	await _wait(0.15)
+	_check(grunt.health == 66.0, "evasive shot deals 14 (hp=%.1f)" % grunt.health)
+	_check(grunt.is_stunned(), "evasive shot stuns for 0.4 s")
+	_check(player.global_position.z > start.z + 4.0, "evasive shot hops backwards about 4.5 m (z=%.2f)" % player.global_position.z)
+	_check(player._skill_cooldowns[0] > 3.5, "evasive shot starts its 4 s cooldown on press")
+	_check(hud.skill_slots[0].cooldown_label.visible, "evasive shot cooldown is shown in slot 1")
+	await _wait(0.2)
+	var hop_distance := Vector2(player.global_position.x - start.x, player.global_position.z - start.z).length()
+	_check(hop_distance > 4.2 and hop_distance < 4.8, "evasive hop ends about 4.5 m away (%.2f)" % hop_distance)
+
+	var health_before: float = grunt.health
+	await _press("skill_1")
+	await _wait(0.2)
+	_check(grunt.health == health_before, "evasive shot is blocked by its cooldown")
+
+	# No invulnerability frames during the committed hop.
+	await _reset_all()
+	await _select_bow()
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	await _press("skill_1")
+	player.take_damage(10.0, Vector3.ZERO)
+	_check(player.health == 90.0, "damage lands during the evasive hop (hp=%.1f)" % player.health)
+
+	# The hop is horizontal in midair as well.
+	await _reset_all()
+	await _select_bow()
+	var normal_gravity: float = player.gravity
+	player.gravity = 0.0
+	player.global_position = Vector3(0.0, 8.0, 0.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.1)
+	start = player.global_position
+	await _press("skill_1")
+	await _wait(0.3)
+	_check(
+		Vector2(player.global_position.x - start.x, player.global_position.z - start.z).length() > 4.2,
+		"evasive shot displaces horizontally in midair (z=%.2f)" % player.global_position.z
+	)
+	_check(
+		absf(player.global_position.y - start.y) < 0.5,
+		"the midair hop does not add vertical movement (dy=%.2f)" % (player.global_position.y - start.y)
+	)
+	player.gravity = normal_gravity
+	await _reset_all()
+
+
+func _test_triple_volley() -> void:
+	await _reset_all()
+	await _select_bow()
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	player.camera_yaw.rotation.y = 0.0
+	await _aim_at_point(grunt.get_aim_point())
+
+	await _press("skill_2")
+	_check(grunt.health == 80.0, "triple volley does not deal damage before travel time (hp=%.1f)" % grunt.health)
+	await _wait(0.1)
+	_check(grunt.health == 72.0, "the first volley arrow deals 8 (hp=%.1f)" % grunt.health)
+	await _wait(0.5)
+	_check(grunt.health == 56.0, "three volley arrows deal 24 total (hp=%.1f)" % grunt.health)
+	_check(not grunt.is_stunned(), "triple volley arrows do not stun")
+	_check(player._skill_cooldowns[1] > 4.0, "triple volley starts its 5 s cooldown on press")
+	_check(hud.skill_slots[1].cooldown_label.visible, "triple volley cooldown is shown in slot 2")
+
+	var health_before: float = grunt.health
+	await _press("skill_2")
+	await _wait(0.3)
+	_check(grunt.health == health_before, "triple volley is blocked by its cooldown")
+
+	# Each burst arrow re-aims at the live reticle when it fires.
+	await _reset_all()
+	await _select_bow()
+	var live_target: Node = _enemy("Grunt2")
+	_park_all_except([live_target])
+	_stage_enemy(live_target, Vector3(0.75, 0.05, -10.0))
+	await _aim_at_point(live_target.get_aim_point())
+	Input.action_press("skill_2")
+	await _wait(0.02)
+	Input.action_release("skill_2")
+	player.camera_yaw.rotation.y = 0.8
+	player._pitch = 0.25
+	player.camera_pitch.rotation.x = 0.25
+	await _wait(0.8)
+	_check(live_target.health == 72.0, "later burst arrows follow the live reticle instead of locking the first aim (hp=%.1f)" % live_target.health)
+	await _reset_all()
+
+
+func _test_arrow_storm() -> void:
+	await _reset_all()
+	await _select_bow()
+	var ground := Vector3(0.75, 0.05, -8.0)
+	await _aim_at_point(ground)
+	await _tap("skill_3")
+	_check(player.is_storm_aiming(), "pressing 3 enters arrow-storm aiming")
+	_check(hud.aim_prompt.visible, "the HUD shows the storm aiming prompt")
+	_check(player._storm_marker != null and player._storm_marker.visible, "the storm marker is visible")
+	_check(player._storm_target_valid, "the marker found a floor point")
+
+	var before_move: Vector3 = player.global_position
+	Input.action_press("move_forward")
+	await _wait(0.25)
+	Input.action_release("move_forward")
+	_check(player.global_position.distance_to(before_move) > 0.5, "the player can walk while aiming the storm")
+
+	await _tap("ui_cancel")
+	_check(not player.is_storm_aiming(), "Esc cancels storm aiming")
+	_check(player._skill_cooldowns[2] == 0.0, "canceling storm aiming spends no cooldown")
+	_check(get_tree().get_nodes_in_group("arrow_storms").is_empty(), "canceling storm aiming creates no zone")
+
+	await _tap("skill_3")
+	_check(player.is_storm_aiming(), "storm aiming can re-enter")
+	await _tap("skill_3")
+	_check(not player.is_storm_aiming(), "pressing 3 again cancels storm aiming")
+	_check(player._skill_cooldowns[2] == 0.0, "the second cancel also spends no cooldown")
+
+	# Placement, first tick, and full ten-tick duration.
+	await _reset_all()
+	await _select_bow()
+	var near: Node = _enemy("Grunt2")
+	var far: Node = _enemy("Grunt3")
+	_park_all_except([near, far])
+	_stage_enemy(near, ground)
+	_stage_enemy(far, Vector3(0.75, 0.05, -14.0))
+	await _aim_at_point(ground)
+	await _tap("skill_3")
+	_check(player.is_storm_aiming(), "storm aiming is active before placement")
+	await _tap("attack")
+	_check(not player.is_storm_aiming(), "LMB confirms the storm placement")
+	_check(not hud.aim_prompt.visible, "the aiming prompt hides after placement")
+	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "placement creates one world-owned zone")
+	_check(player._skill_cooldowns[2] > 13.0, "storm cooldown starts on placement (%.1f)" % player._skill_cooldowns[2])
+	await _wait(0.15)
+	_check(near.health == 73.0, "the first storm tick deals 7 (hp=%.1f)" % near.health)
+	_check(get_tree().get_nodes_in_group("storm_arrows").size() > 0, "cosmetic falling arrows appear")
+
+	# The zone keeps working through a weapon swap.
+	await _tap("swap_weapon")
+	_check(player.get_active_weapon().id == &"greatsword", "weapon swap succeeds during the storm")
+	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm persists after a weapon swap")
+	await _wait(0.4)
+	_check(near.health < 73.0, "the storm keeps ticking after the swap (hp=%.1f)" % near.health)
+	await _tap("swap_weapon")
+
+	await _wait(4.9)
+	_check(near.health == 10.0, "all ten storm ticks deal 70 (hp=%.1f)" % near.health)
+	_check(far.health == 80.0, "an enemy six metres away is outside the storm (hp=%.1f)" % far.health)
+	_check(get_tree().get_nodes_in_group("arrow_storms").is_empty(), "the storm frees itself after five seconds")
+
+	# Out-of-range placement is rejected without a cooldown.
+	await _reset_all()
+	await _select_bow()
+	player.global_position = Vector3(-14.0, 0.05, -14.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.1)
+	await _aim_at_point(Vector3(14.0, 0.05, 14.0))
+	await _tap("skill_3")
+	_check(player.is_storm_aiming(), "aiming can start with no in-range floor")
+	_check(not player._storm_target_valid, "a target beyond 30 m is rejected")
+	await _tap("attack")
+	_check(player.is_storm_aiming(), "LMB does nothing when the storm target is invalid")
+	_check(get_tree().get_nodes_in_group("arrow_storms").is_empty(), "the rejected placement creates no zone")
+	_check(player._skill_cooldowns[2] == 0.0, "the rejected placement spends no cooldown")
+	await _tap("skill_3")
+	await _reset_all()
+
+
+func _test_concussive_shot() -> void:
+	await _reset_all()
+	await _select_bow()
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0), EnemyScript.State.IDLE, true)
+	grunt.aggro_radius = 0.0
+	await _aim_at_point(grunt.get_aim_point())
+
+	await _press("skill_4")
+	await _wait(0.2)
+	_check(grunt.health == 60.0, "concussive shot deals 20 (hp=%.1f)" % grunt.health)
+	_check(grunt.is_stunned(), "concussive shot stuns the grunt")
+	_check(grunt.global_position.z < -10.5, "concussive shot displaces the grunt along the shot (z=%.2f)" % grunt.global_position.z)
+	_check(player._skill_cooldowns[3] > 5.0, "concussive shot starts its 6 s cooldown on press")
+	_check(hud.skill_slots[3].cooldown_label.visible, "concussive cooldown is shown in slot 4")
+	grunt.set_physics_process(false)
+	grunt.aggro_radius = 10.0
+
+	# The brute takes the damage and stun but is never displaced.
+	await _reset_all()
+	await _select_bow()
+	var brute: Node = _enemy("Brute")
+	_park_all_except([brute])
+	_stage_enemy(brute, Vector3(0.75, 0.05, -10.0), EnemyScript.State.IDLE, true)
+	brute.aggro_radius = 0.0
+	var brute_start: Vector3 = brute.global_position
+	await _aim_at_point(brute.get_aim_point())
+	await _press("skill_4")
+	await _wait(0.4)
+	_check(brute.health == 300.0, "concussive shot damages the brute for 20 (hp=%.1f)" % brute.health)
+	_check(brute.is_stunned(), "concussive shot stuns the brute")
+	_check(brute.global_position.distance_to(brute_start) < 0.05, "the brute is never displaced")
+	brute.set_physics_process(false)
+	brute.aggro_radius = 10.0
+
+	# The arrow stops at the first enemy.
+	await _reset_all()
+	await _select_bow()
+	var front: Node = _enemy("Grunt2")
+	var behind: Node = _enemy("Grunt3")
+	_park_all_except([front, behind])
+	_stage_enemy(front, Vector3(0.75, 0.05, -10.0))
+	_stage_enemy(behind, Vector3(0.75, 0.05, -12.0))
+	await _aim_at_point(front.get_aim_point())
+	await _press("skill_4")
+	await _wait(0.4)
+	_check(front.health == 60.0, "concussive shot hits the first grunt (hp=%.1f)" % front.health)
+	_check(behind.health == 80.0, "concussive shot stops before the second grunt (hp=%.1f)" % behind.health)
+	await _reset_all()
+
+
+func _test_charged_shot() -> void:
+	await _reset_all()
+	await _select_bow()
+	var front: Node = _enemy("Grunt2")
+	var behind: Node = _enemy("Grunt3")
+	_park_all_except([front, behind])
+	_stage_enemy(front, Vector3(0.75, 0.05, -10.0))
+	_stage_enemy(behind, Vector3(0.75, 0.05, -12.0))
+	await _aim_at_point(front.get_aim_point())
+
+	await _press("skill_5")
+	await _wait(0.35)
+	_check(front.health == 80.0, "charged shot deals no damage during the charge (hp=%.1f)" % front.health)
+	_check(player._skill_cooldowns[4] > 4.0, "charged shot cooldown runs during the charge")
+	await _wait(0.9)
+	_check(front.health == 20.0, "the charged arrow hits the first grunt for 60 (hp=%.1f)" % front.health)
+	_check(behind.health == 20.0, "the charged arrow pierces to the second grunt (hp=%.1f)" % behind.health)
+	_check(front.is_stunned() and behind.is_stunned(), "the charged arrow stuns both targets")
+	_check(hud.skill_slots[4].cooldown_label.visible, "charged cooldown is shown in slot 5")
+
+	# A covered target in the line takes nothing.
+	await _reset_all()
+	await _select_bow()
+	var covered: Node = _enemy("Grunt2")
+	_park_all_except([covered])
+	_stage_enemy(covered, Vector3(0.75, 0.05, -17.0))
+	player.global_position = Vector3(0.0, 0.05, -13.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.1)
+	await _aim_at_point(covered.get_aim_point())
+	await _press("skill_5")
+	await _wait(1.2)
+	_check(covered.health == 80.0, "world geometry stops the charged arrow (hp=%.1f)" % covered.health)
+
+	# Aim can move during the charge and the final direction follows it.
+	await _reset_all()
+	await _select_bow()
+	var left: Node = _enemy("Grunt2")
+	var right: Node = _enemy("Grunt3")
+	_park_all_except([left, right])
+	_stage_enemy(left, Vector3(-2.25, 0.05, -10.0))
+	_stage_enemy(right, Vector3(3.75, 0.05, -10.0))
+	await _aim_at_point(right.get_aim_point())
+	await _tap("skill_5")
+	await _wait(0.15)
+	await _aim_at_point(left.get_aim_point())
+	await _wait(1.0)
+	_check(left.health == 20.0, "the charged arrow follows the aim at fire time (hp=%.1f)" % left.health)
+	_check(right.health == 80.0, "the charged arrow misses what the final aim left behind (hp=%.1f)" % right.health)
+	await _reset_all()
+
+
+func _test_bow_feedback() -> void:
+	await _reset_all()
+	await _select_bow()
+	var kinds: Array[String] = []
+	var capture := func(kind: String) -> void:
+		kinds.append(kind)
+	player.hit_landed.connect(capture)
+
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	await _aim_at_point(grunt.get_aim_point())
+	await _press("attack")
+	await _wait(0.3)
+	_check(kinds.has("arrow"), "combo arrows emit the arrow hit kind")
+
+	kinds.clear()
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	await _aim_at_point(grunt.get_aim_point())
+	await _press("skill_2")
+	await _wait(0.7)
+	_check(kinds.has("burst"), "triple volley emits the burst hit kind")
+
+	kinds.clear()
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	await _aim_at_point(grunt.get_aim_point())
+	await _press("skill_4")
+	await _wait(0.4)
+	_check(kinds.has("knockback"), "concussive shot emits the knockback hit kind")
+
+	kinds.clear()
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	await _aim_at_point(grunt.get_aim_point())
+	await _press("skill_5")
+	await _wait(1.3)
+	_check(kinds.has("charged"), "charged shot emits the charged hit kind")
+
+	# Weakness doubles arrow damage like every other source.
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
+	grunt.apply_weakness(5.0)
+	await _aim_at_point(grunt.get_aim_point())
+	await _press("attack")
+	await _wait(0.4)
+	_check(grunt.health == 60.0, "weakness doubles a bow light to 20 (hp=%.1f)" % grunt.health)
+
+	# Storm ticks do not emit camera-rattling player hitstop.
+	kinds.clear()
+	await _reset_all()
+	await _select_bow()
+	grunt = _enemy("Grunt2")
+	_park_all_except([grunt])
+	var ground := Vector3(0.75, 0.05, -8.0)
+	_stage_enemy(grunt, ground)
+	await _aim_at_point(ground)
+	await _tap("skill_3")
+	await _tap("attack")
+	await _wait(0.6)
+	_check(not kinds.has("storm"), "storm ticks do not emit player hitstop")
+	_check(is_equal_approx(Engine.time_scale, 1.0), "storm ticks do not slow the game")
+
+	player.hit_landed.disconnect(capture)
+	await _reset_all()
+
+
 func _test_vertical_arena_spawns() -> void:
 	_check(player.global_position.y < 0.3, "player starts at outer-ring height")
 	_check(player.global_position.z > 17.0, "player starts on the south outer ring")
@@ -1332,6 +1915,61 @@ func _test_enemy_vertical_band() -> void:
 	player.health = 100.0
 
 
+func _test_arrow_storm_vertical() -> void:
+	_park_all_except([])
+	var on_tier: Node = _enemy("Grunt1")
+	var above: Node = _enemy("Grunt2")
+	_stage_enemy(on_tier, Vector3(0.0, 0.05, -17.0))
+	_stage_enemy(above, Vector3(0.0, 2.25, -16.0))
+	player.global_position = Vector3(0.0, 0.05, -22.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.1)
+	await _select_bow()
+	var ground := Vector3(0.0, 0.05, -19.0)
+	await _aim_at_point(ground)
+	await _tap("skill_3")
+	_check(player.is_storm_aiming(), "the vertical arena enters storm aiming")
+	await _tap("attack")
+	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the vertical arena places a storm zone")
+	await _wait(0.6)
+	_check(on_tier.health < 80.0, "the storm damages an enemy on the placement tier (hp=%.1f)" % on_tier.health)
+	_check(above.health == 80.0, "the storm height band protects the tier above (hp=%.1f)" % above.health)
+	await _wait(4.7)
+	_check(on_tier.health == 10.0, "the storm finishes all ten ticks on the placement tier (hp=%.1f)" % on_tier.health)
+	_check(above.health == 80.0, "the other tier remains untouched after the full storm (hp=%.1f)" % above.health)
+	_check(get_tree().get_nodes_in_group("arrow_storms").is_empty(), "the vertical storm expires")
+	await _select_weapon(&"greatsword")
+	await _wait(0.1)
+
+
+func _test_storm_persists_through_death() -> void:
+	await _spawn_vertical_arena()
+	_park_all_except([])
+	player.global_position = Vector3(0.0, 0.05, -22.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.1)
+	await _select_bow()
+	var ground := Vector3(0.0, 0.05, -19.0)
+	await _aim_at_point(ground)
+	await _tap("skill_3")
+	await _tap("attack")
+	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "a storm is active before player death")
+
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	player.take_damage(999.0, Vector3.ZERO)
+	await _wait(0.1)
+	_check(get_tree().paused, "player death pauses the run with a storm active")
+	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm survives player death")
+	get_tree().paused = false
+	Engine.time_scale = 1.0
+	await _wait(0.2)
+	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm keeps existing after the run unpauses")
+	for zone in get_tree().get_nodes_in_group("arrow_storms"):
+		zone.queue_free()
+	await _wait(0.1)
+
+
 func _test_vertical_death_flow() -> void:
 	await _spawn_vertical_arena()
 	await _tap("skill_5")
@@ -1387,13 +2025,23 @@ func _reset_all() -> void:
 	player._invuln_timer = 0.0
 	player._dodge_cooldown = 0.0
 	player._dodge_timer = 0.0
+	player._cancel_storm_aim()
 	player._cancel_attack()
 	player._cancel_air_slash()
 	player._cancel_skill()
 	player._jump_buffer = 0.0
 	player._jump_launch_pending = false
+	for zone in get_tree().get_nodes_in_group("arrow_storms"):
+		zone.queue_free()
+	for arrow in get_tree().get_nodes_in_group("arrows"):
+		arrow.queue_free()
+	if player.get_active_weapon() != null and player.get_active_weapon().id != &"greatsword":
+		await _tap("swap_weapon")
 	for i in range(player._skill_cooldowns.size()):
 		player._skill_cooldowns[i] = 0.0
+	for cooldowns in player._weapon_cooldowns:
+		for i in range(cooldowns.size()):
+			cooldowns[i] = 0.0
 	player.camera_yaw.rotation.y = 0.0
 	player._pitch = 0.0
 	player.camera_pitch.rotation.x = 0.0
@@ -1467,6 +2115,32 @@ func _aim_at(enemy: Node) -> void:
 	var pitch := atan2(to_chest.y, Vector2(to_chest.x, to_chest.z).length())
 	player._pitch = pitch
 	player.camera_pitch.rotation.x = pitch
+
+
+func _aim_at_point(point: Vector3) -> void:
+	for _i in range(3):
+		var camera_pos: Vector3 = player.camera.global_position
+		var flat := Vector3(point.x - camera_pos.x, 0.0, point.z - camera_pos.z)
+		player.camera_yaw.rotation.y = atan2(-flat.x, -flat.z)
+		await _wait(0.03)
+		camera_pos = player.camera.global_position
+		var to_point := point - camera_pos
+		var pitch := atan2(to_point.y, Vector2(to_point.x, to_point.z).length())
+		player._pitch = pitch
+		player.camera_pitch.rotation.x = pitch
+		await _wait(0.03)
+
+
+func _select_bow() -> void:
+	await _select_weapon(&"bow")
+
+
+func _select_weapon(weapon_id: StringName) -> void:
+	if player.get_active_weapon() != null and player.get_active_weapon().id == weapon_id:
+		await _wait(0.08)
+		return
+	await _tap("swap_weapon")
+	await _wait(0.08)
 
 
 func _tap(action: StringName) -> void:

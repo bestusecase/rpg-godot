@@ -20,6 +20,7 @@ var title_label: Label
 var subtitle_label: Label
 var crosshair: ColorRect
 var controls_label: Label
+var aim_prompt: Label
 
 var _root: Control
 
@@ -150,6 +151,22 @@ class SkillSlot extends Control:
 					3.0,
 					true
 				)
+			SkillDef.Behavior.SINGLE_SHOT:
+				_draw_arrow(c + Vector2(-15.0, 0.0), c + Vector2(13.0, 0.0), color)
+			SkillDef.Behavior.BURST_SHOT:
+				for offset in [-8.0, 0.0, 8.0]:
+					_draw_arrow(
+						c + Vector2(-13.0, offset),
+						c + Vector2(9.0, offset),
+						color
+					)
+			SkillDef.Behavior.PIERCE_SHOT:
+				draw_line(c + Vector2(-16.0, 0.0), c + Vector2(16.0, 0.0), color, 3.0, true)
+				draw_arc(c + Vector2(-5.0, 0.0), 5.0, 0.0, TAU, 16, color, 2.0, true)
+				draw_arc(c + Vector2(6.0, 0.0), 5.0, 0.0, TAU, 16, color, 2.0, true)
+			SkillDef.Behavior.STORM:
+				for offset in [-9.0, 0.0, 9.0]:
+					_draw_down_arrow(c + Vector2(offset, -4.0), color)
 
 	func _chevron(origin: Vector2, color: Color) -> void:
 		draw_polyline(
@@ -176,6 +193,19 @@ class SkillSlot extends Control:
 			true
 		)
 
+	func _draw_arrow(from: Vector2, to: Vector2, color: Color) -> void:
+		draw_line(from, to, color, 3.0, true)
+		draw_polyline(
+			PackedVector2Array([
+				to + Vector2(-7.0, -6.0),
+				to,
+				to + Vector2(-7.0, 6.0),
+			]),
+			color,
+			3.0,
+			true
+		)
+
 
 func _ready() -> void:
 	layer = 10
@@ -189,12 +219,31 @@ func _build() -> void:
 	add_child(_root)
 
 	controls_label = Label.new()
-	controls_label.text = "SPACE  jump / double jump      LMB  combo / air slash      SHIFT  dodge / sprint      1-5  skills      ESC  free cursor"
+	controls_label.text = "SPACE  jump / double jump      LMB  combo / air attack      SHIFT  dodge / sprint      1-5  skills      X  swap weapon      ESC  free cursor"
 	controls_label.position = Vector2(24, 18)
 	controls_label.add_theme_font_size_override("font_size", 15)
 	controls_label.add_theme_color_override("font_color", Color(0.78, 0.81, 0.88, 0.85))
 	controls_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(controls_label)
+
+	aim_prompt = Label.new()
+	aim_prompt.text = "ARROW STORM — LMB place      Esc / 3 cancel"
+	aim_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	aim_prompt.anchor_left = 0.5
+	aim_prompt.anchor_right = 0.5
+	aim_prompt.anchor_top = 1.0
+	aim_prompt.anchor_bottom = 1.0
+	aim_prompt.offset_left = -260.0
+	aim_prompt.offset_right = 260.0
+	aim_prompt.offset_top = -152.0
+	aim_prompt.offset_bottom = -122.0
+	aim_prompt.add_theme_font_size_override("font_size", 18)
+	aim_prompt.add_theme_color_override("font_color", Color(0.58, 0.86, 1.0, 0.95))
+	aim_prompt.add_theme_constant_override("outline_size", 4)
+	aim_prompt.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
+	aim_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	aim_prompt.visible = false
+	_root.add_child(aim_prompt)
 
 	health_label = Label.new()
 	health_label.text = "HP 100 / 100"
@@ -329,6 +378,11 @@ func set_skill_state(ratios: Array[float], remaining: Array[float]) -> void:
 		var ratio := ratios[i] if i < ratios.size() else 1.0
 		var left := remaining[i] if i < remaining.size() else 0.0
 		slot.set_state(ratio, left)
+
+
+func set_storm_aiming(active: bool) -> void:
+	if aim_prompt != null:
+		aim_prompt.visible = active
 
 
 func set_health(current: float, maximum: float) -> void:

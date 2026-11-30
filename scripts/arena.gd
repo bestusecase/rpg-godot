@@ -1,8 +1,7 @@
-extends Node3D
+extends "res://scripts/level_base.gd"
 
-## Builds the vertical three-ring arena (or a flat mechanics fixture), bakes a
-## runtime navmesh from the generated geometry, wires the player/enemy signals
-## to the HUD, and owns the run-ending flow (death, clear, reload).
+## Builds the vertical three-ring arena (or a flat mechanics fixture). The
+## shared level driver owns the navmesh, HUD wiring, and run-ending flow.
 ##
 ## The arena is a 48x48 ziggurat: an outer ring at 0 m, a middle ring at 2.2 m,
 ## an inner ring at 4.5 m, and a 12x12 central tower at 7 m. Stairs are visual
@@ -27,7 +26,6 @@ const STAIR_RUN_MIDDLE := 3.5
 const STAIR_RUN_INNER := 3.5
 const STAIR_INSET_MIDDLE := 2.5
 const STAIR_INSET_INNER := 1.5
-const NAV_GROUP := "nav_geometry"
 
 const OUTER_CRATE_POSITIONS := [
 	Vector3(20.0, 0.5, 6.0), Vector3(-20.0, 0.5, 6.0),
@@ -72,13 +70,6 @@ const FLAT_WORLD_SIZE := 30.0
 ## Tests load the same arena scene with this enabled to get predictable ground.
 @export var flat_fixture: bool = false
 
-@onready var player = $Player
-@onready var hud = $HUD
-
-var enemies_alive := 0
-var ended := false
-
-var _hitstop_id := 0
 var _grass_mat: StandardMaterial3D
 var _middle_mat: StandardMaterial3D
 var _inner_mat: StandardMaterial3D
@@ -89,52 +80,51 @@ var _pillar_mat: StandardMaterial3D
 var _cliff_mat: StandardMaterial3D
 
 
-func _ready() -> void:
-	_build_environment()
-	_build_materials()
-	if flat_fixture:
-		_build_flat_geometry()
-		_layout_flat_spawns()
-	else:
-		_build_geometry()
-		_layout_arena_spawns()
-	_build_navmesh()
-	_connect_gameplay()
-
-
-func _build_environment() -> void:
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
+func _tune_environment(
+	env: Environment,
+	sky_mat: ProceduralSkyMaterial,
+	sun: DirectionalLight3D,
+	fill: DirectionalLight3D
+) -> void:
 	sky_mat.sky_top_color = Color(0.16, 0.20, 0.31)
 	sky_mat.sky_horizon_color = Color(0.48, 0.50, 0.56)
 	sky_mat.ground_bottom_color = Color(0.05, 0.06, 0.08)
 	sky_mat.ground_horizon_color = Color(0.14, 0.15, 0.19)
-	sky.sky_material = sky_mat
-	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 1.3
 
-	var world_environment := WorldEnvironment.new()
-	world_environment.environment = env
-	add_child(world_environment)
-
-	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52.0, -35.0, 0.0)
 	sun.light_energy = 1.5
-	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 80.0
-	add_child(sun)
 
 	# Cool fill from the opposite side keeps the tier faces and stair sides
 	# readable inside the tall boundary cliffs.
-	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-25.0, 145.0, 0.0)
 	fill.light_energy = 0.55
 	fill.light_color = Color(0.72, 0.80, 1.0)
-	fill.shadow_enabled = false
-	add_child(fill)
+
+
+func _build_level_geometry() -> void:
+	_build_materials()
+	if flat_fixture:
+		_build_flat_geometry()
+	else:
+		_build_geometry()
+
+
+func _layout_spawns() -> void:
+	if flat_fixture:
+		_place_roster(FLAT_PLAYER_SPAWN, FLAT_GRUNT_SPAWNS, FLAT_BRUTE_SPAWN)
+	else:
+		_place_roster(PLAYER_SPAWN, GRUNT_SPAWNS, BRUTE_SPAWN)
+
+
+func _place_roster(player_spawn: Vector3, grunt_spawns: Array, brute_spawn: Vector3) -> void:
+	player.global_position = player_spawn
+	for i in range(grunt_spawns.size()):
+		var grunt = get_node("Grunt%d" % (i + 1))
+		grunt.global_position = grunt_spawns[i]
+	get_node("Brute").global_position = brute_spawn
 
 
 func _build_materials() -> void:
@@ -405,202 +395,3 @@ func _add_stair(
 
 	add_child(body)
 	body.add_to_group(NAV_GROUP)
-
-
-func _add_box(
-	size: Vector3,
-	pos: Vector3,
-	material: Material,
-	with_mesh: bool,
-	nav: bool = true,
-	node_name: String = "",
-	parent: Node = null
-) -> StaticBody3D:
-	var body := StaticBody3D.new()
-	if not node_name.is_empty():
-		body.name = node_name
-	body.collision_layer = 1
-	body.collision_mask = 0
-	body.position = pos
-
-	var collision := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = size
-	collision.shape = box
-	body.add_child(collision)
-
-	if with_mesh and material != null:
-		var mesh := BoxMesh.new()
-		mesh.size = size
-		var instance := MeshInstance3D.new()
-		instance.mesh = mesh
-		instance.material_override = material
-		body.add_child(instance)
-
-	if parent == null:
-		add_child(body)
-	else:
-		parent.add_child(body)
-	if nav:
-		body.add_to_group(NAV_GROUP)
-	return body
-
-
-func _solid_material(color: Color) -> StandardMaterial3D:
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.roughness = 0.95
-	return mat
-
-
-func _checker_material(dark: Color, light: Color, repeat: float) -> StandardMaterial3D:
-	var image := Image.create_empty(64, 64, false, Image.FORMAT_RGB8)
-	for y in range(64):
-		for x in range(64):
-			var is_dark := (int(x / 16.0) + int(y / 16.0)) % 2 == 0
-			image.set_pixel(x, y, dark if is_dark else light)
-	var texture := ImageTexture.create_from_image(image)
-
-	var mat := StandardMaterial3D.new()
-	mat.albedo_texture = texture
-	mat.texture_repeat = true
-	mat.uv1_scale = Vector3(repeat, repeat, 1.0)
-	mat.roughness = 0.95
-	return mat
-
-
-func _layout_arena_spawns() -> void:
-	_layout_spawns(PLAYER_SPAWN, GRUNT_SPAWNS, BRUTE_SPAWN)
-
-
-func _layout_flat_spawns() -> void:
-	_layout_spawns(FLAT_PLAYER_SPAWN, FLAT_GRUNT_SPAWNS, FLAT_BRUTE_SPAWN)
-
-
-## Spawn constants are the runtime source of truth; the scene keeps matching
-## preview positions for editing convenience.
-func _layout_spawns(player_spawn: Vector3, grunt_spawns: Array, brute_spawn: Vector3) -> void:
-	player.global_position = player_spawn
-	for i in range(grunt_spawns.size()):
-		var grunt = get_node("Grunt%d" % (i + 1))
-		grunt.global_position = grunt_spawns[i]
-	get_node("Brute").global_position = brute_spawn
-	_capture_posts()
-
-
-func _capture_posts() -> void:
-	for enemy in get_tree().get_nodes_in_group("enemies"):
-		if enemy.has_method("set_post"):
-			enemy.set_post(enemy.global_position)
-
-
-func _build_navmesh() -> void:
-	var region := NavigationRegion3D.new()
-	region.name = "Navigation"
-
-	var nav_mesh := NavigationMesh.new()
-	nav_mesh.agent_radius = 0.75
-	nav_mesh.agent_height = 2.25
-	nav_mesh.agent_max_climb = 0.5
-	nav_mesh.agent_max_slope = 45.0
-	nav_mesh.cell_size = 0.25
-	nav_mesh.cell_height = 0.25
-	nav_mesh.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
-	nav_mesh.geometry_source_geometry_mode = NavigationMesh.SOURCE_GEOMETRY_GROUPS_WITH_CHILDREN
-	nav_mesh.geometry_source_group_name = NAV_GROUP
-	region.navigation_mesh = nav_mesh
-
-	add_child(region)
-	region.bake_navigation_mesh(false)
-
-
-func _connect_gameplay() -> void:
-	player.health_changed.connect(hud.set_health)
-	player.skill_state_changed.connect(hud.set_skill_state)
-	player.skill_set_changed.connect(_on_skill_set_changed)
-	player.hit_landed.connect(_on_hit_landed)
-	player.hurt.connect(_on_player_hurt)
-	player.died.connect(_on_player_died)
-
-	for enemy in get_tree().get_nodes_in_group("enemies"):
-		if enemy.has_signal("died"):
-			enemy.died.connect(_on_enemy_died)
-			enemies_alive += 1
-
-	hud.set_health(player.health, player.max_health)
-	hud.setup_skills(player.skill_set)
-	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())
-
-
-func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:
-	hud.setup_skills(new_set)
-	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())
-
-
-func _on_hit_landed(kind: String) -> void:
-	match kind:
-		"light":
-			_hitstop(0.035)
-		"finisher":
-			_hitstop(0.09)
-		"dash":
-			_hitstop(0.06)
-		"spin":
-			_hitstop(0.06)
-		"overhead":
-			_hitstop(0.07)
-		"slam":
-			_hitstop(0.09)
-		"charged":
-			_hitstop(0.11)
-
-
-func _on_player_hurt() -> void:
-	_hitstop(0.05)
-
-
-func _on_enemy_died() -> void:
-	enemies_alive = maxi(enemies_alive - 1, 0)
-	if enemies_alive == 0:
-		_end_run("AREA CLEARED", Color(0.96, 0.78, 0.30))
-
-
-func _on_player_died() -> void:
-	_end_run("YOU DIED", Color(0.92, 0.20, 0.20))
-
-
-func _end_run(title: String, color: Color) -> void:
-	if ended:
-		return
-	ended = true
-	_hitstop_id += 1
-	Engine.time_scale = 1.0
-	hud.show_end(title, color)
-	if DisplayServer.get_name() != "headless":
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	get_tree().paused = true
-
-
-func _hitstop(duration: float) -> void:
-	if ended:
-		return
-	_hitstop_id += 1
-	var id := _hitstop_id
-	Engine.time_scale = 0.05
-	await get_tree().create_timer(duration, true, false, true).timeout
-	if id == _hitstop_id and not ended:
-		Engine.time_scale = 1.0
-
-
-func _unhandled_input(event: InputEvent) -> void:
-	if not ended:
-		return
-	if event is InputEventKey and event.is_echo():
-		return
-	if event.is_action_pressed("reload"):
-		get_viewport().set_input_as_handled()
-		get_tree().paused = false
-		Engine.time_scale = 1.0
-		if DisplayServer.get_name() != "headless":
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-		get_tree().call_deferred("reload_current_scene")

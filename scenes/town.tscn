@@ -1,0 +1,96 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://scripts/town.gd" id="1_town"]
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="2_player"]
+[ext_resource type="PackedScene" path="res://scenes/enemy.tscn" id="3_enemy"]
+[ext_resource type="PackedScene" path="res://scenes/hud.tscn" id="4_hud"]
+
+[node name="Town" type="Node3D"]
+process_mode = 3
+script = ExtResource("1_town")
+
+[node name="Player" parent="." instance=ExtResource("2_player")]
+position = Vector3(44, 0.05, 14)
+
+[node name="PlazaGrunt1" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(3, 0.05, -2)
+
+[node name="PlazaGrunt2" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(13, 0.05, -2)
+
+[node name="PlazaGrunt3" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(8, 0.05, -13)
+
+[node name="PlazaBrute" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(8, 0.05, 1)
+max_health = 320.0
+move_speed = 2.4
+damage = 40.0
+attack_range = 2.4
+windup_time = 0.9
+active_time = 0.2
+recovery_time = 1.0
+attack_interval = 1.6
+is_brute = true
+light_stun_immune = true
+body_height = 2.6
+body_radius = 0.6
+body_color = Color(0.38, 0.12, 0.11, 1)
+weapon_length = 1.2
+
+[node name="MarketGrunt1" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(7, 0.05, 9)
+
+[node name="MarketGrunt2" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(10, 0.05, 14)
+
+[node name="MarketGrunt3" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(6, 0.05, 19)
+
+[node name="DocksGrunt1" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(-20, 0.25, 30)
+
+[node name="DocksGrunt2" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(-4, 0.25, 30)
+
+[node name="DocksBrute" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(-12, 0.05, 23)
+max_health = 320.0
+move_speed = 2.4
+damage = 40.0
+attack_range = 2.4
+windup_time = 0.9
+active_time = 0.2
+recovery_time = 1.0
+attack_interval = 1.6
+is_brute = true
+light_stun_immune = true
+body_height = 2.6
+body_radius = 0.6
+body_color = Color(0.38, 0.12, 0.11, 1)
+weapon_length = 1.2
+
+[node name="FieldGrunt1" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(38, 0.05, -22)
+
+[node name="FieldGrunt2" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(46, 0.05, -17)
+
+[node name="FieldBrute" parent="." instance=ExtResource("3_enemy")]
+position = Vector3(40, 0.05, -26)
+max_health = 320.0
+move_speed = 2.4
+damage = 40.0
+attack_range = 2.4
+windup_time = 0.9
+active_time = 0.2
+recovery_time = 1.0
+attack_interval = 1.6
+is_brute = true
+light_stun_immune = true
+body_height = 2.6
+body_radius = 0.6
+body_color = Color(0.38, 0.12, 0.11, 1)
+weapon_length = 1.2
+
+[node name="HUD" parent="." instance=ExtResource("4_hud")]

@@ -5,14 +5,16 @@ An open-world, classless action RPG built in Godot.
 ## Documents
 
 - [Game design document](GAME_DESIGN.md) — vision, systems, and future development notes.
-- [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and architecture.
+- [Coastal town level](docs/TOWN_LEVEL.md) — default level layout, districts, roster, and architecture.
+- [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and arena architecture.
 - [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
-## Play the combat prototype
+## Play the coastal town
 
-The first playable slice is a 3D over-the-shoulder arena with a stepped
-three-ring layout, double jump, 3D dash, and air slash:
+The project launches directly into a seeded coastal town with a plaza, market
+street, climbable towers, docks, and fields. A fixed occupying force holds it;
+clear all thirteen enemies to win:
 
 ```sh
 ./run.sh
@@ -29,12 +31,20 @@ three-ring layout, double jump, 3D dash, and air slash:
 - `R` reload after death or clear
 - `Esc` release the mouse
 
-See [`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md) for the full kit,
-enemy awareness rules, skill set, arena layout, and architecture.
+The original arena is still available directly:
+
+```sh
+./run.sh res://scenes/arena.tscn
+```
+
+See [`docs/TOWN_LEVEL.md`](docs/TOWN_LEVEL.md) for the town layout and
+[`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md) for the full kit,
+enemy awareness rules, skill set, and arena design.
 
 ## Tests
 
 ```sh
+godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
 ```
 

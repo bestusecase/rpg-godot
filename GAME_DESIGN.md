@@ -36,11 +36,20 @@ cast are:
 
 **Status:** In development.
 
-The first playable slice is a 3D over-the-shoulder combat arena built around a
-48 × 48 m three-ring stepped ziggurat. It tests the fast sword archetype
-(three-hit combo, dodge, full-3D dash attack), vertical traversal and combat
-(double jump, upward/diving dash, 3D air slash), and enemy awareness (navmesh
-chasing, line-of-sight aggro, leashing) ahead of the classless skill system. See
+The first playable slice launches into a **coastal town** roughly 110 x 80 m:
+a central plaza with an animated fountain, a market street, two climbable
+towers, two piers over the water, and a field strip. A fixed occupying force of
+ten grunts and three brutes holds four districts; clearing all thirteen ends the
+run. Falling into the harbour ends it too. The layout is a seeded, code-built
+dressed blockout with pastel houses, prism roofs, awned stalls, and a
+golden-hour sky. See [`docs/TOWN_LEVEL.md`](docs/TOWN_LEVEL.md) for the layout,
+roster, and architecture.
+
+The original **three-ring arena** remains available as a secondary scene. It
+tests the fast sword archetype (three-hit combo, dodge, full-3D dash attack),
+vertical traversal and combat (double jump, upward/diving dash, 3D air slash),
+and enemy awareness (navmesh chasing, line-of-sight aggro, leashing) ahead of
+the classless skill system. See
 [`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md) for controls, stats, and
 architecture.
 

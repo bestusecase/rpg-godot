@@ -9,7 +9,15 @@ archetype before the classless skill system exists. Godot **4.7.2** (Forward+).
 ./run.sh
 ```
 
-The script uses `$HOME/Applications/godot/godot`. Override it with
+The project launches into the [coastal town](TOWN_LEVEL.md) by default. This
+document covers the combat prototype, which is still available as the arena
+scene:
+
+```sh
+./run.sh res://scenes/arena.tscn
+```
+
+`run.sh` uses `$HOME/Applications/godot/godot`. Override it with
 `GODOT_BIN=/path/to/godot ./run.sh` if the editor lives elsewhere.
 
 ## Controls
@@ -207,34 +215,42 @@ not put the camera through floors or cliffs.
 
 ```
 project.godot
-scenes/arena.tscn        # arena root, player, seven enemies, HUD
-scenes/player.tscn       # over-the-shoulder camera rig + warrior visuals
-scenes/enemy.tscn        # shared grunt/brute scene + NavigationAgent3D
+scenes/town.tscn          # default town level, player, thirteen enemies, HUD
+scenes/arena.tscn         # secondary arena, player, seven enemies, HUD
+scenes/player.tscn        # over-the-shoulder camera rig + warrior visuals
+scenes/enemy.tscn         # shared grunt/brute scene + NavigationAgent3D
 scenes/hud.tscn
-scripts/arena.gd         # octagonal tiers, stairs, cover, runtime navmesh, run flow
-scripts/player.gd        # movement, jump, dash, combo, air slash, weapon skills
-scripts/enemy.gd         # navmesh chase, awareness, telegraph/strike, stun/carry
-scripts/hud.gd           # health, five-slot hotbar, overlays
-scripts/skill_def.gd     # pure-data skill definition and behavior enum
+scripts/level_base.gd     # shared environment/spawn hooks, navmesh, run flow
+scripts/town.gd           # coastal site, districts, water kill plane
+scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
+scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
+scripts/arena.gd          # octagonal tiers, stairs, cover
+scripts/player.gd         # movement, jump, dash, combo, air slash, weapon skills
+scripts/enemy.gd          # navmesh chase, awareness, telegraph/strike, stun/carry
+scripts/hud.gd            # health, five-slot hotbar, overlays
+scripts/skill_def.gd      # pure-data skill definition and behavior enum
 scripts/weapon_skill_set.gd
-scripts/input_setup.gd   # input actions registered before the scene loads
-resources/skills/        # five SkillDefs and the greatsword WeaponSkillSet
-tests/combat_smoke.tscn  # headless combat and arena integration checks
-tests/flat_arena.tscn    # flat mechanics fixture derived from arena.tscn
+scripts/input_setup.gd    # input actions registered before the scene loads
+resources/skills/         # five SkillDefs and the greatsword WeaponSkillSet
+tests/town_smoke.tscn     # headless town layout, navmesh, and end-flow checks
+tests/combat_smoke.tscn   # headless combat and arena integration checks
+tests/flat_arena.tscn     # flat mechanics fixture derived from arena.tscn
 ```
 
 Weapon balance values live in the `SkillDef` resources. Warrior and enemy base
-stats are exported on `player.tscn` / `enemy.tscn`, and the brute overrides live
-on its instance in `arena.tscn`. Arena ring dimensions, stair runs, cover
-positions, and spawn points are named constants in `scripts/arena.gd`.
+stats are exported on `player.tscn` / `enemy.tscn`. The brute overrides live on
+its instances in the level scenes. Arena ring dimensions, town district
+coordinates, and spawn points are named constants in `scripts/arena.gd` and
+`scripts/town.gd`.
 
 ## Validation
 
 ```sh
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/town_smoke.tscn
 ```
 
-The scene-level smoke test loads a flat fixture for movement and combat
+The scene-level combat smoke test loads a flat fixture for movement and combat
 mechanics, then the real vertical arena for integration. It covers combo
 targeting, no-stun basic attacks, the finisher arc, brute stun rules, dash
 damage/carry/release, grounded and airborne dash direction, collide-and-slide,
@@ -248,6 +264,11 @@ dodge cancels, the five-slot hotbar, all twelve stair routes, navmesh baking and
 cross-tier pathing, enemy chase across tiers, 10 m LOS aggro, 3 s give-up, 15 m
 leash, return-to-post, re-aggro, spawn distribution, and the seven-enemy clear
 flow.
+
+The town smoke test covers the safe spawn, fountain animation, all thirteen
+enemies and their stats, camera collision, navmesh paths from every leash post
+to the plaza and from street level to both tower parapets, the water-free
+navmesh, AREA CLEARED, the water death flow, and R reloading the town.
 
 ## Deferred
 

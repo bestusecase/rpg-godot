@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://scripts/player.gd" id="1_player"]
 [ext_resource type="Resource" path="res://resources/skills/greatsword.tres" id="2_skills"]
@@ -16,6 +16,9 @@ size = Vector3(0.16, 0.12, 0.16)
 
 [sub_resource type="BoxMesh" id="BoxMesh_sword"]
 size = Vector3(0.09, 1.15, 0.09)
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_camera"]
+radius = 0.25
 
 [node name="Player" type="CharacterBody3D" groups=["player"]]
 process_mode = 1
@@ -55,6 +58,7 @@ position = Vector3(0.75, 0, 0)
 spring_length = 2.9
 collision_mask = 1
 margin = 0.15
+shape = SubResource("SphereShape3D_camera")
 
 [node name="Camera3D" type="Camera3D" parent="CameraYaw/CameraPitch/SpringArm3D"]
 current = true

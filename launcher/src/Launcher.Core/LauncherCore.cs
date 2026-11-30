@@ -756,6 +756,111 @@ namespace Launcher.Core
             return Enter(LauncherState.CheckingForUpdates);
         }
 
+        // -- Update ---------------------------------------------------------
+
+        // Fetches and fast-forwards main from the canonical repository. The
+        // guard is deliberately conservative: a clean main checkout, no Git
+        // operation in progress, and no launcher-started game or editor. Facts
+        // are re-inspected immediately before the mutating step so a branch
+        // switch or edit made in GitHub Desktop cannot slip through. The port
+        // exposes only FastForward; this method can never stash, reset, clean,
+        // rebase, force-checkout, or create a merge commit.
+        public LauncherSnapshot Update(
+            IProgress<string> progress,
+            CancellationToken cancellationToken)
+        {
+            LauncherSnapshot snapshot = BuildSnapshot();
+            if (_state != LauncherState.Ready
+                || _facts.IsGameOrEditorRunning
+                || !snapshot.IsEnabled(LauncherAction.Update))
+            {
+                return snapshot;
+            }
+
+            string path = _facts.RepositoryPath;
+            if (!IsUsableFolderPath(path))
+            {
+                return FailSetupStep("update", "No repository folder is available. Choose a folder first.");
+            }
+
+            RepositoryInspection inspection;
+            try
+            {
+                inspection = _ports.Git.InspectRepository(path);
+            }
+            catch (Exception ex)
+            {
+                return FailSetupStep("update", "Could not inspect the repository: " + ex.Message);
+            }
+            if (inspection == null || !inspection.IsRepository)
+            {
+                return FailSetupStep("update",
+                    "The chosen folder is no longer a Git repository. Nothing was changed.");
+            }
+            if (!inspection.HasCanonicalOrigin)
+            {
+                return FailSetupStep("update",
+                    "The repository origin is not the canonical project. Nothing was changed.");
+            }
+
+            ApplyInspectionFacts(inspection);
+            snapshot = BuildSnapshot();
+            if (!snapshot.IsEnabled(LauncherAction.Update))
+            {
+                return snapshot;
+            }
+
+            Enter(LauncherState.CheckingForUpdates);
+            _progressMessage = "Fetching main from origin...";
+            AppendLog("update: start -> " + path);
+
+            UpdateOutcome outcome;
+            try
+            {
+                outcome = _ports.Git.FastForward(
+                    path,
+                    new ProgressForwarder(this, progress, "update"),
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                return FailSetupStep("update", "Could not update main: " + ex.Message);
+            }
+            if (outcome == null)
+            {
+                return FailSetupStep("update", "Git returned no update result.");
+            }
+            if (outcome.Canceled)
+            {
+                _progressMessage = "Update canceled. Nothing else was changed.";
+                AppendLog("update: canceled");
+                return CompleteTransient();
+            }
+            if (!outcome.Succeeded)
+            {
+                return FailSetupStep("update", outcome.Message);
+            }
+
+            // Re-read the checkout so the window shows the new HEAD, tracking
+            // counts, and cleanliness immediately after a successful update.
+            try
+            {
+                RepositoryInspection after = _ports.Git.InspectRepository(path);
+                if (after != null && after.IsRepository)
+                {
+                    ApplyInspectionFacts(after);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog("update: could not refresh status: " + ex.Message);
+            }
+
+            _progressMessage = outcome.Message;
+            AppendLog("update: " + outcome.Message);
+            return CompleteTransient();
+        }
+
         // A duplicate launch while already launching/running is a no-op: it
         // refuses to start a second game/editor process.
         public LauncherSnapshot BeginLaunch()

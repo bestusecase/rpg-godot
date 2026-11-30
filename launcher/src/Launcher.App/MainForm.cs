@@ -91,6 +91,7 @@ namespace Launcher.App
             _retryButton.Click += RetryClicked;
             _playButton.Click += PlayClicked;
             _editorButton.Click += EditorClicked;
+            _updateButton.Click += UpdateClicked;
             _folderButton.Click += OpenFolderClicked;
             _diagnosticsButton.Click += DiagnosticsClicked;
 
@@ -261,6 +262,24 @@ namespace Launcher.App
             catch (Exception ex)
             {
                 Render(_core.ReportFailure("open-editor", ex.Message));
+            }
+        }
+
+        private async void UpdateClicked(object sender, EventArgs e)
+        {
+            _updateButton.Enabled = false;
+            _progressLabel.Text = "Checking for updates...";
+            IProgress<string> reporter = new Progress<string>(
+                delegate(string text) { _progressLabel.Text = text; });
+            try
+            {
+                LauncherSnapshot snapshot = await Task.Run(
+                    () => _core.Update(reporter, CancellationToken.None));
+                Render(snapshot);
+            }
+            catch (Exception ex)
+            {
+                Render(_core.ReportFailure("update", ex.Message));
             }
         }
 

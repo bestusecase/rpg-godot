@@ -59,10 +59,10 @@ failures name their step and the rolling log path.
 
 The four ports — `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort` —
 all expose `Describe()` for diagnostics. `IGitPort` also exposes discovery,
-read-only repository inspection, and clone; `IFileSystemPort` also exposes the
-safe default folder, the saved choice, and the rolling log. Later tickets add
-fast-forward and game/editor process launch/tracking to those same interfaces
-without changing the facade's shape.
+read-only repository inspection, clone, and the guarded fast-forward;
+`IFileSystemPort` also exposes the safe default folder, the saved choice, and
+the rolling log; `IProcessPort` launches and tracks game/editor processes. Those
+operations were added to the same interfaces without changing the facade's shape.
 
 ## Engine manifest and install (issue #56)
 
@@ -82,7 +82,7 @@ and atomically publishes it into `%LOCALAPPDATA%\RPG.Godot.Launcher\engines\<ver
 Existing versions are reused rather than overwritten; temporary files, staging
 folders, and failed installs are discarded so retry needs no manual cleanup.
 Cancel returns to `SetupNeeded` without a failure, and success reaches `Ready`.
-Play/Editor/Update remain unwired; this ticket only completes setup.
+Play, Open Editor, and Update are wired by their own tickets after setup.
 
 `BuildDiagnostics()` returns a plain-text `DiagnosticsReport` with the sections
 `Launcher`, `Environment`, `Git`, `Repository`, `Manifest`, `Engine`, `Network`,
@@ -127,6 +127,24 @@ blocked. `RefreshStatus()` — the method the window calls on `Activated` — al
 polls that process, so closing the editor or game while GitHub Desktop has focus
 is reflected when the launcher window is activated. The per-launch command and
 exit code remain visible after the return to `Ready`.
+
+## Safe update (issue #59)
+
+`Update(progress, token)` is the only mutating action, and it only moves `main`
+forward from the canonical origin. It re-inspects the checkout immediately
+before acting and refuses to run unless HEAD is `main`, the working tree is
+clean, no merge/rebase/cherry-pick is in progress, no launcher-started game or
+editor is alive, and the origin is `LauncherProject.CanonicalOriginUrl`. The
+window disables Update with the specific reason in every other case and points
+the co-developer at GitHub Desktop.
+
+`IGitPort.FastForward(path, progress, token)` fetches `origin` without terminal
+prompts and then runs `merge --ff-only origin/main`; an already-current checkout
+is reported as up to date. The port deliberately exposes no reset, clean, stash,
+rebase, force-checkout, or merge-commit operation, so the launcher cannot damage
+unfinished work. Successful updates re-read the checkout so branch, cleanliness,
+and ahead/behind counts are current; failures name the `update` step and preserve
+the checkout for retry.
 
 ## Git prerequisites
 

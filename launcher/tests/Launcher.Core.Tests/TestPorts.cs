@@ -85,6 +85,35 @@ namespace Launcher.Core.Tests
             return NextCloneOutcome;
         }
 
+        public UpdateOutcome NextUpdateOutcome { get; set; } =
+            UpdateOutcome.UpToDate("main is already up to date.");
+        public Action DuringFastForward { get; set; }
+        public bool EmitUpdateProgress { get; set; } = true;
+        public int FastForwardCalls { get; private set; }
+        public string LastFastForwardPath { get; private set; }
+        public CancellationToken LastFastForwardToken { get; private set; }
+
+        public UpdateOutcome FastForward(
+            string path,
+            IProgress<string> progress,
+            CancellationToken cancellationToken)
+        {
+            Operations.Add("git-fast-forward");
+            FastForwardCalls++;
+            LastFastForwardPath = path;
+            LastFastForwardToken = cancellationToken;
+            if (EmitUpdateProgress && progress != null)
+            {
+                progress.Report("Fetching origin...");
+                progress.Report("Fast-forwarding main...");
+            }
+            if (DuringFastForward != null)
+            {
+                DuringFastForward();
+            }
+            return NextUpdateOutcome;
+        }
+
         public string Describe()
         {
             DescribeCalls++;

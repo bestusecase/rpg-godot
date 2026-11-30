@@ -19,6 +19,10 @@ enum SkillPhase { WINDUP, CHARGE, ACTIVE, RECOVERY, HOP_UP, DROP, DIVE, IMPACT }
 const ENEMY_LAYER := 4
 const WORLD_LAYER := 1
 const CARRY_GEOMETRY_LIFT := 0.02
+## How far a carried enemy may be lifted onto geometry under the carry spot.
+## Covers every stair ramp slope; taller walls, pillars, and cliff faces hold
+## the enemy back instead of popping it on top of them.
+const CARRY_RAISE_LIMIT := 1.25
 const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 const SLAM_BOX_HEIGHT := 3.0
 
@@ -606,27 +610,31 @@ func _update_carried() -> void:
 		var side := camera_yaw.global_transform.basis.x
 		var lateral := side * ((float(i) - (float(count) - 1.0) * 0.5) * 0.55)
 		var desired := global_position + _skill_dir * (1.0 + float(i) * 0.25) + lateral
-		var spot := _snap_carry_to_floor(enemy, desired)
-		# A carried enemy is teleported, so it must never be placed inside
-		# arena geometry. If a wall, pillar, or stair blocks the carry spot,
-		# the enemy stays at its last valid position until the dash moves it
-		# clear. Releasing from a valid spot then cannot eject it through
-		# geometry, which is what used to push enemies out the far side of
-		# pillars and walls.
-		if _carry_spot_blocked(enemy, spot):
-			continue
-		enemy.global_position = spot
+		# Carried enemies ride at the player's height, so a dash over a tier
+		# edge or a rising launch keeps the enemy with the player instead of
+		# dropping it to the floor below. The spot is only adjusted when it
+		# would place the enemy inside arena geometry: a stair ramp lifts the
+		# enemy onto the slope, and anything taller than the raise range
+		# (walls, pillars, cliff faces) holds the enemy at its last valid
+		# position until the dash moves clear. Releasing from a clear spot
+		# then cannot eject the enemy through geometry.
+		if _carry_spot_blocked(enemy, desired):
+			var raised := _raise_carry_onto_floor(enemy, desired)
+			if raised.y - desired.y > CARRY_RAISE_LIMIT or _carry_spot_blocked(enemy, raised):
+				continue
+			desired = raised
+		enemy.global_position = desired
 
 
-## Drops the carry spot down onto the floor beneath it so carries over stairs
-## and tier edges stay grounded instead of clipping into the ramp. The floor is
-## probed at the spot's centre and at the capsule's leading edge along the dash
-## direction, and the higher surface wins: on a rising ramp the leading edge
-## rests on the slope while the back floats slightly, and near a tier edge the
-## centre probe keeps the enemy on the tier instead of snapping to the drop.
-## When no floor is within range (dash over a ledge) the spot keeps the player
-## height.
-func _snap_carry_to_floor(enemy: Node, spot: Vector3) -> Vector3:
+## When the carry spot would put the enemy inside geometry, lifts the spot
+## onto the floor above it so the enemy rides a stair ramp instead of
+## clipping into it. The floor is probed at the spot's centre and at the
+## capsule's leading edge along the dash direction, and the higher surface
+## wins: on a rising ramp the leading edge rests on the slope while the back
+## floats slightly. Spots over a drop or in front of a tall wall find no
+## floor within range and keep the player height, so the caller's raise
+## limit rejects them.
+func _raise_carry_onto_floor(enemy: Node, spot: Vector3) -> Vector3:
 	var forward := Vector3(_skill_dir.x, 0.0, _skill_dir.z)
 	if forward.length_squared() < 0.0001:
 		forward = Vector3.FORWARD
@@ -643,7 +651,7 @@ func _snap_carry_to_floor(enemy: Node, spot: Vector3) -> Vector3:
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if not hit.is_empty():
 			floor_y = maxf(floor_y, hit.position.y)
-	if floor_y > -INF:
+	if floor_y > spot.y:
 		spot.y = floor_y
 	return spot
 

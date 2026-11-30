@@ -123,8 +123,8 @@ func _test_valid_token() -> void:
 	await _free_client(client)
 
 
-func _new_client() -> Node:
-	var client := HandoffClientScript.new()
+func _new_client() -> HandoffClient:
+	var client: HandoffClient = HandoffClientScript.new()
 	add_child(client)
 	client.handshake_succeeded.connect(_on_success)
 	client.handshake_failed.connect(_on_failure)

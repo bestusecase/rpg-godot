@@ -20,12 +20,17 @@ func _ready() -> void:
 		return
 	launcher_mode = _argument_value(MODE_ARG)
 
+	# Keep gameplay from running before the launcher session is accepted. The
+	# handshake uses process-always timers, so it still completes while paused.
+	get_tree().paused = true
 	var client: HandoffClient = HandoffClientScript.new()
 	add_child(client)
 	var ok: bool = await client.handshake(descriptor_path)
 	if not ok:
 		printerr("HANDOFF BOOTSTRAP: launcher handoff failed; refusing to start")
 		get_tree().quit(1)
+		return
+	get_tree().paused = false
 
 
 func _argument_value(prefix: String) -> String:

@@ -397,6 +397,51 @@ namespace Launcher.Core.Tests
         }
 
         [Fact]
+        public void CorruptCachedEngine_IsDiscardedAndReinstalledWithoutManualCleanup()
+        {
+            TestPorts ports = ConfiguredPorts();
+            string versionPath = ports.FileSystem.EngineInstallPath("4.7.2");
+            ports.FileSystem.ExistingDirectories.Add(versionPath);
+            ports.FileSystem.ExistingFiles.Add(
+                ports.FileSystem.EngineExecutablePath(versionPath, EditorExe));
+            ports.Processes.EngineVersionOutput = "4.8.0.stable.official.[0000000]";
+            LauncherCore core = CreateCore(ports);
+            core.ReadEngineManifest();
+
+            ports.Http.DuringDownload = delegate
+            {
+                ports.Processes.EngineVersionOutput = "4.7.2.stable.official.[96d4f267e]";
+            };
+
+            LauncherSnapshot ready = core.InstallEngine(
+                new ProgressCapture(), CancellationToken.None);
+
+            Assert.Equal(LauncherState.Ready, ready.State);
+            Assert.Equal(1, ports.Http.DownloadCalls);
+            Assert.Contains(versionPath, ports.FileSystem.DeletedDirectories);
+            Assert.Equal(ports.FileSystem.NextStagingPath, ports.FileSystem.LastCommitStaging);
+            Assert.Equal(versionPath, ports.FileSystem.LastCommitVersion);
+        }
+
+        [Fact]
+        public void PartialCachedEngineWithoutExecutable_IsDiscardedAndReinstalled()
+        {
+            TestPorts ports = ConfiguredPorts();
+            string versionPath = ports.FileSystem.EngineInstallPath("4.7.2");
+            ports.FileSystem.ExistingDirectories.Add(versionPath);
+            LauncherCore core = CreateCore(ports);
+            core.ReadEngineManifest();
+
+            LauncherSnapshot ready = core.InstallEngine(
+                new ProgressCapture(), CancellationToken.None);
+
+            Assert.Equal(LauncherState.Ready, ready.State);
+            Assert.Equal(1, ports.Http.DownloadCalls);
+            Assert.Contains(versionPath, ports.FileSystem.DeletedDirectories);
+            Assert.Equal(versionPath, ports.FileSystem.LastCommitVersion);
+        }
+
+        [Fact]
         public void CommittedManifest_IsAcceptedByTheLauncherAndMatchesTheOfficialArtifact()
         {
             string text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "engine-manifest.json"));

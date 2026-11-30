@@ -60,7 +60,7 @@ templates, then run:
 ```
 
 Artifacts land in `build/` (ignored by Git). Every exported binary reports its
-build, protocol, content-schema, and mode identity:
+build, protocol, and mode identity:
 
 ```sh
 ./build/linux-client/RpgGodot.x86_64 --headless -- --print-build-info
@@ -68,8 +68,10 @@ build, protocol, content-schema, and mode identity:
 ```
 
 The dedicated-server preset carries the `dedicated_server` feature tag and is
-run with `--headless`. `scripts/export-builds.sh` honours `GODOT_BIN` for
-non-default engine installs.
+run with `--headless`. `scripts/export-builds.sh` uses the same default engine
+path as `run.sh` (`$HOME/Applications/godot/godot`) and honours `GODOT_BIN` for
+non-default engine installs; `EXPORT_TARGETS=linux` or `windows` narrows the
+output when cross-exporting.
 
 CI (`.github/workflows/godot.yml`) pins and verifies Godot 4.7.2 and its export
 templates by SHA-256, runs both smoke scenarios, exports all three presets,

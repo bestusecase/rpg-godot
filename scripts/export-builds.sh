@@ -17,6 +17,15 @@ fi
 cd "$ROOT"
 mkdir -p build/windows-client build/linux-client build/linux-server
 
+targets="${EXPORT_TARGETS:-all}"
+case "$targets" in
+  all|linux|windows) ;;
+  *)
+    echo "EXPORT_TARGETS must be all, linux, or windows (got '$targets')" >&2
+    exit 1
+    ;;
+esac
+
 export_preset() {
   local preset="$1" output="$2"
   echo "==> $preset"
@@ -28,11 +37,19 @@ export_preset() {
   fi
 }
 
-export_preset "Windows Client" build/windows-client/RpgGodot.exe
-export_preset "Linux Client" build/linux-client/RpgGodot.x86_64
-export_preset "Linux Dedicated Server" build/linux-server/rpg-godot-server.x86_64
+if [[ "$targets" == "all" || "$targets" == "windows" ]]; then
+  export_preset "Windows Client" build/windows-client/RpgGodot.exe
+fi
+if [[ "$targets" == "all" || "$targets" == "linux" ]]; then
+  export_preset "Linux Client" build/linux-client/RpgGodot.x86_64
+  export_preset "Linux Dedicated Server" build/linux-server/rpg-godot-server.x86_64
+fi
 
-echo
-echo "Build info:"
-./build/linux-client/RpgGodot.x86_64 --headless -- --print-build-info
-./build/linux-server/rpg-godot-server.x86_64 --headless -- --print-build-info
+# The build-info smoke is only meaningful on the host that can execute the
+# Linux artifacts. Set EXPORT_ONLY=1 when cross-exporting from macOS/Windows.
+if [[ "$(uname -s)" == "Linux" && "${EXPORT_ONLY:-0}" != "1" ]]; then
+  echo
+  echo "Build info:"
+  ./build/linux-client/RpgGodot.x86_64 --headless -- --print-build-info
+  ./build/linux-server/rpg-godot-server.x86_64 --headless -- --print-build-info
+fi

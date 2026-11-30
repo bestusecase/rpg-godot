@@ -1040,7 +1040,6 @@ func _process_dash_skill(delta: float) -> void:
 func _check_dash_hits() -> void:
 	var hits := _enemies_in_radius(_active_skill.dash_hit_radius)
 	var landed := false
-	var horizontal := _dash_is_horizontal()
 
 	for enemy in hits:
 		var id: int = enemy.get_instance_id()
@@ -1051,16 +1050,14 @@ func _check_dash_hits() -> void:
 		_apply_skill_hit(enemy, _skill_dir)
 		landed = true
 
-		if horizontal and enemy.is_alive() and not enemy.is_brute:
+		# The carry is independent of pitch: upward launches and downward
+		# dives scoop light enemies just like flat dashes do.
+		if enemy.is_alive() and not enemy.is_brute:
 			if enemy.begin_carry(self):
 				_skill_carried.append(enemy)
 
 	if landed:
 		_register_hit(_active_skill.hit_kind)
-
-
-func _dash_is_horizontal() -> bool:
-	return absf(_skill_dir.y) <= 0.1
 
 
 func _update_carried() -> void:
@@ -1072,9 +1069,9 @@ func _update_carried() -> void:
 		var side := camera_yaw.global_transform.basis.x
 		var lateral := side * ((float(i) - (float(count) - 1.0) * 0.5) * 0.55)
 		var desired := global_position + _skill_dir * (1.0 + float(i) * 0.25) + lateral
-		# Carried enemies ride at the player's height, so a dash over a tier
-		# edge or a rising launch keeps the enemy with the player instead of
-		# dropping it to the floor below. The spot is only adjusted when it
+		# Carried enemies ride along the dash direction, so a launch, a dive,
+		# a tier-edge drop, or a stair climb keeps the enemy with the player
+		# instead of dropping it. The spot is only adjusted when it
 		# would place the enemy inside arena geometry: a stair ramp lifts the
 		# enemy onto the slope, and anything taller than the raise range
 		# (walls, pillars, cliff faces) holds the enemy at its last valid
@@ -1094,7 +1091,7 @@ func _update_carried() -> void:
 ## capsule's leading edge along the dash direction, and the higher surface
 ## wins: on a rising ramp the leading edge rests on the slope while the back
 ## floats slightly. Spots over a drop or in front of a tall wall find no
-## floor within range and keep the player height, so the caller's raise
+## floor within range and keep the spot where it is, so the caller's raise
 ## limit rejects them.
 func _raise_carry_onto_floor(enemy: Node, spot: Vector3) -> Vector3:
 	var forward := Vector3(_skill_dir.x, 0.0, _skill_dir.z)

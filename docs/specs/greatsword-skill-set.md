@@ -216,8 +216,9 @@ independent.
 - Collide-and-slide along walls, stair lips, and platform edges; a head-on wall
   still blocks forward progress. The dash ends at its normal travel distance.
 - Damage every enemy contacted with a 1.2 m radius, once per dash.
-- Carry living light enemies on horizontal dashes; upward dashes deal damage
-  without lifting them. Never carry the brute.
+- Carry living light enemies however the dash is aimed, including upward
+  launches and downward dives; they ride along the dash direction. Never carry
+  the brute.
 - Release carried enemies at the endpoint.
 - The 0.3 s travel is committed and cannot be cancelled by dodge or another
   skill.

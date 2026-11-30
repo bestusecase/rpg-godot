@@ -28,7 +28,7 @@ clear all thirteen enemies to win:
 - `LMB` equipped weapon combo; air slash with the greatsword, continuing arrows with the bow
 - `Shift` dodge / hold to sprint
 - `1`–`5` equipped weapon skills
-- `X` swap between the greatsword and bow
+- `` ` `` swap between the greatsword and bow
 - `R` reload after death or clear
 - `Esc` cancel Arrow Storm aiming and toggle mouse capture
 

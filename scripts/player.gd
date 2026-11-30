@@ -5,7 +5,7 @@ extends CharacterBody3D
 ## LMB: three-hit combo (greatsword arc or bow arrows)
 ## Shift: dodge with i-frames; hold through it to sprint
 ## 1-5: data-driven weapon skills from the equipped weapon
-## X: swap between the greatsword and the bow
+## `: swap between the greatsword and the bow
 
 signal health_changed(current: float, maximum: float)
 signal skill_state_changed(ratios: Array[float], remaining: Array[float])

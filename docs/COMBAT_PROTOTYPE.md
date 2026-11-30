@@ -3,7 +3,7 @@
 A playable 3D over-the-shoulder combat arena built to tune the fast greatsword
 and bow archetypes before the classless skill system exists. Godot **4.7.2**
 (Forward+). The equipped weapon owns the combo, the five skill slots, the
-air-attack mode, and the visible weapon; `X` swaps between the greatsword and
+air-attack mode, and the visible weapon; `` ` `` swaps between the greatsword and
 the bow.
 
 ## Run
@@ -33,7 +33,7 @@ scene:
 | `LMB` | Equipped weapon's three-hit combo; greatsword air slash or airborne bow combo |
 | `Shift` | Press: dodge with i-frames (2 charges, 4 s each). Hold: sprint after the dodge |
 | `1`–`5` | Equipped weapon's skills (see below) |
-| `X` | Swap between the greatsword and bow |
+| `` ` `` | Swap between the greatsword and bow |
 | `R` | Reload the arena on the death / clear screen |
 | `Esc` | Cancel Arrow Storm aiming and toggle the mouse cursor capture |
 
@@ -69,7 +69,7 @@ scene:
 
 ## Weapons and swapping
 
-The player carries an ordered weapon list and starts on the greatsword. `X`
+The player carries an ordered weapon list and starts on the greatsword. `` ` ``
 exchanges the greatsword and bow. Swapping is allowed in the normal state and
 during cancelable attack, air-slash, or skill windup and recovery phases. It is
 blocked during active damage frames, dodge, death, and committed dash or

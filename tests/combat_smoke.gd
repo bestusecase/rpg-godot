@@ -53,6 +53,7 @@ func _run() -> void:
 	await _test_dash_directions()
 	await _test_dash_slide()
 	await _test_dash_carry_slight_up()
+	await _test_dash_carry_dive()
 	await _test_vertical_hit_bands()
 	await _test_air_slash()
 	await _test_enemy_jump_over_swing()
@@ -906,17 +907,27 @@ func _test_dash_directions() -> void:
 	_check(player.global_position.y < start.y - 2.5, "airborne dash dives with the camera (dy=%.2f)" % (player.global_position.y - start.y))
 	await _reset_all()
 
-	# Upward dashes damage without scooping enemies into a vertical stack.
+	# Upward dashes carry too: the carry is independent of pitch.
 	var grunt: Node = _enemy("Grunt2")
 	_stage_enemy(grunt, Vector3(0.0, 2.6, -1.0))
 	player.camera_pitch.rotation.x = deg_to_rad(60.0)
 	player._pitch = player.camera_pitch.rotation.x
 	player._skill_cooldowns[0] = 0.0
-	await _press("skill_1")
-	await _wait(0.5)
+	Input.action_press("skill_1")
+	await _wait(0.02)
+	Input.action_release("skill_1")
+	var carried := false
+	var closest := INF
+	for _i in range(20):
+		await get_tree().physics_frame
+		if grunt.state == EnemyScript.State.CARRIED:
+			carried = true
+			closest = minf(closest, grunt.global_position.distance_to(player.global_position))
 	_check(grunt.health == 55.0, "upward dash damages the enemy (hp=%.1f)" % grunt.health)
-	_check(grunt.state != EnemyScript.State.CARRIED, "upward dash does not carry the enemy")
-	_check(not player.is_carrying_enemies(), "upward dash leaves no carried enemies")
+	_check(carried, "upward dash carries the enemy")
+	_check(closest < 2.0, "upward-carried enemy rides with the dash (d=%.2f)" % closest)
+	await _wait(0.4)
+	_check(not player.is_carrying_enemies(), "upward dash releases its carry at the endpoint")
 	await _reset_all()
 
 	# Jump is unavailable during a dash.
@@ -979,6 +990,41 @@ func _test_dash_carry_slight_up() -> void:
 	player._pitch = 0.0
 	player.camera_pitch.rotation.x = 0.0
 	await _wait(0.4)
+	await _reset_all()
+
+
+func _test_dash_carry_dive() -> void:
+	await _reset_all()
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.0, 2.5, -1.27))
+	player.global_position = Vector3(0.0, 6.0, 0.0)
+	player.velocity = Vector3.ZERO
+	player.camera_yaw.rotation.y = 0.0
+	player._pitch = deg_to_rad(-70.0)
+	player.camera_pitch.rotation.x = player._pitch
+	player._skill_cooldowns[0] = 0.0
+	await _wait(0.1)
+
+	Input.action_press("skill_1")
+	await _wait(0.02)
+	Input.action_release("skill_1")
+
+	# A downward dive must carry the enemy along the dash direction too.
+	var carried := false
+	var closest := INF
+	for _i in range(24):
+		await get_tree().physics_frame
+		if grunt.state == EnemyScript.State.CARRIED:
+			carried = true
+			closest = minf(closest, grunt.global_position.distance_to(player.global_position))
+
+	_check(carried, "dive dash carries the enemy")
+	_check(closest < 2.0, "dive-carried enemy rides with the dash (d=%.2f)" % closest)
+	await _wait(0.4)
+	_check(not player.is_carrying_enemies(), "dive dash releases its carry at the endpoint")
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
 	await _reset_all()
 
 

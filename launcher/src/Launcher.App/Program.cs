@@ -72,6 +72,9 @@ namespace Launcher.App
                 string section = DiagnosticsReport.ExpectedSections[i];
                 ok &= Check("diagnostics section: " + section, report.ContainsSection(section));
             }
+            // The Log section always shows the bounded recent-line view, even
+            // when the rolling log does not exist yet.
+            ok &= Check("diagnostics includes recent log lines", text.Contains("Recent lines:"));
 
             Console.WriteLine();
             Console.WriteLine(text);

@@ -207,6 +207,26 @@ namespace Launcher.Core.Tests
 
         public string LogPath { get { return LogFilePath; } }
 
+        public int ReadRecentLogLinesCalls { get; private set; }
+        public int LastRecentLogLineCount { get; private set; }
+        public bool ReadRecentLogLinesThrows { get; set; }
+
+        public IReadOnlyList<string> ReadRecentLogLines(int count)
+        {
+            ReadRecentLogLinesCalls++;
+            LastRecentLogLineCount = count;
+            if (ReadRecentLogLinesThrows)
+            {
+                throw new IOException("corrupt log");
+            }
+            List<string> recent = new List<string>();
+            for (int i = System.Math.Max(0, LogLines.Count - count); i < LogLines.Count; i++)
+            {
+                recent.Add(LogLines[i]);
+            }
+            return recent;
+        }
+
         public void AppendLog(string line)
         {
             LogLines.Add(line);

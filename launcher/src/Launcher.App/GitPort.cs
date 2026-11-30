@@ -202,6 +202,179 @@ namespace Launcher.App
             }
         }
 
+        // The only mutating Git operation the launcher offers. It re-checks the
+        // checkout immediately before acting, fetches from the canonical origin
+        // without terminal prompts, and moves main only when Git can do so as a
+        // fast-forward. It never stashes, resets, cleans, rebases, force-checks
+        // out, or creates a merge commit.
+        public UpdateOutcome FastForward(
+            string path,
+            IProgress<string> progress,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return UpdateOutcome.Failure("No repository path was supplied.");
+            }
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return UpdateOutcome.Cancellation();
+            }
+            string git = UsableGit();
+            if (git == null)
+            {
+                return UpdateOutcome.Failure(
+                    "Git was not found on PATH, under Git for Windows, or under GitHub Desktop.");
+            }
+
+            RepositoryInspection inspection = InspectRepository(path);
+            if (!inspection.IsRepository)
+            {
+                return UpdateOutcome.Failure("The chosen folder is not a Git repository.");
+            }
+            if (!inspection.HasCanonicalOrigin)
+            {
+                return UpdateOutcome.Failure("The repository origin is not the canonical project.");
+            }
+            if (!string.Equals(inspection.Branch, "main", StringComparison.OrdinalIgnoreCase))
+            {
+                return UpdateOutcome.Failure(
+                    "Update only fast-forwards main. Switch branches in GitHub Desktop.");
+            }
+            if (!inspection.IsWorkingTreeClean)
+            {
+                return UpdateOutcome.Failure(
+                    "The working tree is not clean. Commit or discard changes in GitHub Desktop.");
+            }
+            if (inspection.IsOperationInProgress)
+            {
+                return UpdateOutcome.Failure(
+                    "A Git operation is in progress. Finish it in GitHub Desktop first.");
+            }
+
+            string atPath = GitAtPath(path);
+            if (progress != null)
+            {
+                progress.Report("Fetching origin...");
+            }
+            GitCommandResult fetch = RunGitCommand(
+                git,
+                atPath + " -c credential.helper= -c core.autocrlf=false fetch --prune origin",
+                progress,
+                cancellationToken);
+            if (fetch.Canceled)
+            {
+                return UpdateOutcome.Cancellation();
+            }
+            if (fetch.ExitCode != 0)
+            {
+                return UpdateOutcome.Failure(
+                    "git fetch failed (exit " + fetch.ExitCode + "): " + GitError(fetch));
+            }
+
+            if (progress != null)
+            {
+                progress.Report("Fast-forwarding main...");
+            }
+            GitCommandResult merge = RunGitCommand(
+                git,
+                atPath + " -c core.autocrlf=false merge --ff-only origin/main",
+                progress,
+                cancellationToken);
+            if (merge.Canceled)
+            {
+                return UpdateOutcome.Cancellation();
+            }
+            if (merge.ExitCode != 0)
+            {
+                return UpdateOutcome.Failure(
+                    "git merge --ff-only failed (exit " + merge.ExitCode + "): " + GitError(merge));
+            }
+
+            string combined = (merge.StandardOutput ?? string.Empty) + "\n" + (merge.StandardError ?? string.Empty);
+            if (combined.IndexOf("Already up to date", StringComparison.OrdinalIgnoreCase) >= 0
+                || combined.IndexOf("Already up-to-date", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return UpdateOutcome.UpToDate("main is already up to date.");
+            }
+            return UpdateOutcome.Updated("Fast-forwarded main from origin.");
+        }
+
+        private sealed class GitCommandResult
+        {
+            public GitCommandResult(int exitCode, string standardOutput, string standardError, bool canceled)
+            {
+                ExitCode = exitCode;
+                StandardOutput = standardOutput ?? string.Empty;
+                StandardError = standardError ?? string.Empty;
+                Canceled = canceled;
+            }
+
+            public int ExitCode { get; private set; }
+            public string StandardOutput { get; private set; }
+            public string StandardError { get; private set; }
+            public bool Canceled { get; private set; }
+        }
+
+        private static GitCommandResult RunGitCommand(
+            string git,
+            string arguments,
+            IProgress<string> progress,
+            CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return new GitCommandResult(-1, string.Empty, string.Empty, true);
+            }
+            try
+            {
+                ProcessStartInfo start = CreateStartInfo(git, arguments);
+
+                using (Process process = new Process())
+                {
+                    process.StartInfo = start;
+                    if (!process.Start())
+                    {
+                        return new GitCommandResult(
+                            -1, string.Empty, "Could not start Git at " + git + ".", false);
+                    }
+
+                    Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+                    Task<string> stderr = Task.Factory.StartNew<string>(
+                        () => ReadProgress(process.StandardError, progress));
+
+                    using (CancellationTokenRegistration registration =
+                        cancellationToken.Register(delegate { Kill(process); }))
+                    {
+                        process.WaitForExit();
+                    }
+
+                    string error = stderr.GetAwaiter().GetResult();
+                    string output = stdout.GetAwaiter().GetResult();
+                    return new GitCommandResult(
+                        process.ExitCode, output, error, cancellationToken.IsCancellationRequested);
+                }
+            }
+            catch (Exception ex)
+            {
+                return new GitCommandResult(
+                    -1, string.Empty, ex.Message, cancellationToken.IsCancellationRequested);
+            }
+        }
+
+        private static string GitError(GitCommandResult result)
+        {
+            string text = string.IsNullOrWhiteSpace(result.StandardError)
+                ? result.StandardOutput
+                : result.StandardError;
+            text = (text ?? string.Empty).Trim();
+            if (text.Length > 2000)
+            {
+                text = text.Substring(text.Length - 2000);
+            }
+            return text.Length == 0 ? "(no Git output)" : text;
+        }
+
         private bool TryCandidate(
             string executablePath,
             GitDiscoverySource source,

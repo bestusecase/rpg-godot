@@ -1,6 +1,6 @@
 namespace Launcher.Core.Ports
 {
-    // Observation of a tracked game process. A null exit code means the
+    // Observation of a tracked game or editor process. A null exit code means the
     // process ended but its code could not be read, which is still recorded so
     // the launcher never sits in Running forever.
     public sealed class GameProcessStatus

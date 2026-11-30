@@ -37,7 +37,7 @@ namespace Launcher.App
         private readonly Button _updateButton;
         private readonly Button _folderButton;
         private readonly Button _diagnosticsButton;
-        private readonly System.Windows.Forms.Timer _gameTimer;
+        private readonly System.Windows.Forms.Timer _processTimer;
         private string _downloadUrl = string.Empty;
         private CancellationTokenSource _cancellation;
         private bool _busy;
@@ -90,14 +90,16 @@ namespace Launcher.App
             _cancelButton.Click += CancelClicked;
             _retryButton.Click += RetryClicked;
             _playButton.Click += PlayClicked;
+            _editorButton.Click += EditorClicked;
             _folderButton.Click += OpenFolderClicked;
             _diagnosticsButton.Click += DiagnosticsClicked;
 
-            // Polls only while Play has a tracked process, so the exit code and
-            // log path appear promptly and duplicate launches stay disabled.
-            _gameTimer = new System.Windows.Forms.Timer();
-            _gameTimer.Interval = 1000;
-            _gameTimer.Tick += GameTimerTick;
+            // Polls only while the launcher owns a game or editor process, so
+            // the exit code and log appear promptly and duplicate launches stay
+            // disabled. Activation refresh also observes the same process.
+            _processTimer = new System.Windows.Forms.Timer();
+            _processTimer.Interval = 1000;
+            _processTimer.Tick += ProcessTimerTick;
 
             // Returning from GitHub Desktop can change the branch and working
             // tree. The core re-reads the checkout (read-only) on activation;
@@ -237,16 +239,11 @@ namespace Launcher.App
         private async void PlayClicked(object sender, EventArgs e)
         {
             // The version re-check happens off the UI thread; the core refuses
-            // a second Play while one is launching or running.
+            // a second launch while one is starting or running.
             _playButton.Enabled = false;
             try
             {
-                LauncherSnapshot snapshot = await Task.Run(() => _core.Play());
-                if (snapshot.State == LauncherState.Running && !_gameTimer.Enabled)
-                {
-                    _gameTimer.Start();
-                }
-                Render(snapshot);
+                await LaunchAsync(_core.Play);
             }
             catch (Exception ex)
             {
@@ -254,13 +251,36 @@ namespace Launcher.App
             }
         }
 
-        private void GameTimerTick(object sender, EventArgs e)
+        private async void EditorClicked(object sender, EventArgs e)
+        {
+            _editorButton.Enabled = false;
+            try
+            {
+                await LaunchAsync(_core.OpenEditor);
+            }
+            catch (Exception ex)
+            {
+                Render(_core.ReportFailure("open-editor", ex.Message));
+            }
+        }
+
+        private async Task LaunchAsync(Func<LauncherSnapshot> launch)
+        {
+            LauncherSnapshot snapshot = await Task.Run(launch);
+            if (snapshot.State == LauncherState.Running && !_processTimer.Enabled)
+            {
+                _processTimer.Start();
+            }
+            Render(snapshot);
+        }
+
+        private void ProcessTimerTick(object sender, EventArgs e)
         {
             LauncherSnapshot snapshot = _core.RefreshGameProcess();
             Render(snapshot);
-            if (snapshot.State != LauncherState.Running && _gameTimer.Enabled)
+            if (snapshot.State != LauncherState.Running && _processTimer.Enabled)
             {
-                _gameTimer.Stop();
+                _processTimer.Stop();
             }
         }
 
@@ -328,7 +348,11 @@ namespace Launcher.App
             {
                 return;
             }
-            _core.RefreshStatus();
+            LauncherSnapshot refreshed = _core.RefreshStatus();
+            if (refreshed.State != LauncherState.Running && _processTimer.Enabled)
+            {
+                _processTimer.Stop();
+            }
             RefreshState();
         }
 

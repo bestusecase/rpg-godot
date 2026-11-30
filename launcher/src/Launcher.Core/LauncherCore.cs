@@ -112,10 +112,14 @@ namespace Launcher.Core
 
         // Called when the window is activated. Re-reads the checkout so a
         // branch switch, commit, or dirty tree made in GitHub Desktop shows up
-        // without restarting. This is read-only: engine and manifest facts stay
-        // as they were, and an in-progress operation or failure is preserved.
+        // without restarting, and re-observes the game/editor the launcher
+        // started so an exit re-enables the actions immediately. This is
+        // read-only: engine and manifest facts stay as they were, and an
+        // in-progress operation or failure is preserved.
         public LauncherSnapshot RefreshStatus()
         {
+            PollTrackedProcess();
+
             string path = _facts.RepositoryPath;
             if (!_facts.PrerequisitesAvailable || !IsUsableFolderPath(path))
             {
@@ -773,54 +777,72 @@ namespace Launcher.Core
             return BuildSnapshot();
         }
 
-        // -- Play -----------------------------------------------------------
+        // -- Play and Open Editor -------------------------------------------
 
         // Runs the pinned engine against the current checkout from source. It
-        // is offline: the manifest, main scene, and engine already live on disk.
-        // Nothing is exported, and an engine that cannot prove its version is
-        // never launched. The process handle is retained so a second Play is a
-        // no-op until the game exits.
+        // is offline: the manifest and engine already live on disk. Nothing is
+        // exported, and an engine that cannot prove its version is never
+        // launched. The process handle is retained so a second launch is a
+        // no-op until the game/editor exits.
         public LauncherSnapshot Play()
         {
+            return LaunchEngine(false);
+        }
+
+        // One click opens the current checkout in the manifest's pinned editor.
+        // --editor keeps the engine in editor mode instead of running the main
+        // scene, and the editor executable (not the game wrapper) is launched.
+        public LauncherSnapshot OpenEditor()
+        {
+            return LaunchEngine(true);
+        }
+
+        private LauncherSnapshot LaunchEngine(bool editorMode)
+        {
+            string step = editorMode ? "open-editor" : "play";
+            string actionLabel = editorMode ? "Open Editor" : "Play";
             if (_state != LauncherState.Ready || _facts.IsGameOrEditorRunning)
             {
                 return BuildSnapshot();
             }
             if (_manifest == null)
             {
-                return FailSetupStep("play",
-                    "Play needs a validated engine manifest. Run Setup before playing.");
+                return FailSetupStep(step,
+                    actionLabel + " needs a validated engine manifest. Run Setup first.");
             }
             if (!_facts.ManifestValid || !_facts.EngineInstalled || !_facts.EngineMatchesRequired
                 || !string.Equals(
                     _facts.InstalledEngineVersion, _manifest.EngineVersion,
                     StringComparison.Ordinal))
             {
-                return FailSetupStep("play",
-                    "Play needs the verified engine " + _manifest.EngineVersion +
-                    ". Run Setup before playing.");
+                return FailSetupStep(step,
+                    actionLabel + " needs the verified engine " + _manifest.EngineVersion +
+                    ". Run Setup first.");
             }
 
+            string executableName = editorMode
+                ? _manifest.EditorExecutable
+                : _manifest.ConsoleExecutable;
             string executable;
             try
             {
-                // The console wrapper lives in the per-version install folder,
-                // not beside the installer's working directory.
+                // The manifest's executables live in the per-version install
+                // folder, not beside the installer's working directory.
                 string versionPath = _ports.FileSystem.EngineInstallPath(
                     _facts.InstalledEngineVersion);
                 executable = _ports.FileSystem.EngineExecutablePath(
-                    versionPath, _manifest.ConsoleExecutable);
+                    versionPath, executableName);
             }
             catch (Exception ex)
             {
-                return FailSetupStep("play", "Could not locate the pinned engine: " + ex.Message);
+                return FailSetupStep(step, "Could not locate the pinned engine: " + ex.Message);
             }
             if (string.IsNullOrWhiteSpace(executable)
                 || !_ports.FileSystem.FileExists(executable))
             {
-                return FailSetupStep("play",
+                return FailSetupStep(step,
                     "The pinned engine executable '" + Display(executable) +
-                    "' is missing. Run Setup before playing.");
+                    "' is missing. Run Setup first.");
             }
 
             // Re-verify at launch time: a cache folder alone is not proof that
@@ -828,40 +850,56 @@ namespace Launcher.Core
             string reported = _ports.Processes.ReadEngineVersion(executable);
             if (!IsExpectedEngineVersion(reported, _manifest.EngineVersion))
             {
-                return FailSetupStep("play",
+                return FailSetupStep(step,
                     "The engine at '" + executable + "' reports version '" + Display(reported) +
                     "' instead of the pinned " + _manifest.EngineVersion +
                     ". It was not launched. Run Setup to install the required engine.");
             }
 
-            string scene;
             string logPath;
             try
             {
-                scene = _ports.FileSystem.ReadMainScene(_facts.RepositoryPath);
                 logPath = _ports.FileSystem.CreateGameLogPath();
             }
             catch (Exception ex)
             {
-                return FailSetupStep("play",
-                    "Could not prepare the game launch: " + ex.Message);
-            }
-            if (!IsUsableMainScene(scene))
-            {
-                return FailSetupStep("play",
-                    "The checkout has no configured main scene (run/main_scene) " +
-                    "in project.godot. Nothing was launched.");
+                return FailSetupStep(step,
+                    "Could not prepare the launch log: " + ex.Message);
             }
             if (string.IsNullOrWhiteSpace(logPath))
             {
-                return FailSetupStep("play", "No per-launch log path was available. Nothing was launched.");
+                return FailSetupStep(step, "No per-launch log path was available. Nothing was launched.");
             }
 
             // Godot runs the checkout directly. --path keeps the working tree
-            // authoritative (including a feature branch); the scene argument is
-            // the one configured in project.godot, never an exported build.
-            string sceneArgument = scene.IndexOf(' ') >= 0 ? Quote(scene) : scene;
-            string arguments = "--path " + Quote(_facts.RepositoryPath) + " " + sceneArgument;
+            // authoritative (including a feature branch). Play adds the main
+            // scene from project.godot; Open Editor passes --editor so the
+            // engine never starts the game. Neither uses an exported build.
+            string arguments = "--path " + Quote(_facts.RepositoryPath);
+            if (editorMode)
+            {
+                arguments += " --editor";
+            }
+            else
+            {
+                string scene;
+                try
+                {
+                    scene = _ports.FileSystem.ReadMainScene(_facts.RepositoryPath);
+                }
+                catch (Exception ex)
+                {
+                    return FailSetupStep(step,
+                        "Could not read the checkout's main scene: " + ex.Message);
+                }
+                if (!IsUsableMainScene(scene))
+                {
+                    return FailSetupStep(step,
+                        "The checkout has no configured main scene (run/main_scene) " +
+                        "in project.godot. Nothing was launched.");
+                }
+                arguments += " " + (scene.IndexOf(' ') >= 0 ? Quote(scene) : scene);
+            }
             string command = executable + " " + arguments;
             GameLaunchRequest request = new GameLaunchRequest(
                 executable, arguments, _facts.RepositoryPath, logPath, command);
@@ -870,9 +908,10 @@ namespace Launcher.Core
             _gameCommand = command;
             _gameLogPath = logPath;
             _gameExitCode = null;
-            _progressMessage = "Game starting. Output: " + logPath;
-            AppendLog("play: command -> " + command);
-            AppendLog("play: log -> " + logPath);
+            string processLabel = editorMode ? "Editor" : "Game";
+            _progressMessage = processLabel + " starting. Output: " + logPath;
+            AppendLog(step + ": command -> " + command);
+            AppendLog(step + ": log -> " + logPath);
 
             GameProcessHandle handle;
             try
@@ -881,25 +920,34 @@ namespace Launcher.Core
             }
             catch (Exception ex)
             {
-                return FailSetupStep("play", "Could not start the game: " + ex.Message);
+                return FailSetupStep(step, "Could not start the " +
+                    processLabel.ToLowerInvariant() + ": " + ex.Message);
             }
             if (handle == null)
             {
-                return FailSetupStep("play", "The process port did not return a game process.");
+                return FailSetupStep(step, "The process port did not return a " +
+                    processLabel.ToLowerInvariant() + " process.");
             }
 
             _gameHandle = handle;
-            _progressMessage = "Game running. Output: " + logPath;
-            AppendLog("play: started process " + handle.Id.ToString(CultureInfo.InvariantCulture) +
+            _progressMessage = processLabel + " running. Output: " + logPath;
+            AppendLog(step + ": started process " + handle.Id.ToString(CultureInfo.InvariantCulture) +
                 "; log -> " + logPath);
             MarkRunning();
             return BuildSnapshot();
         }
 
-        // Polls the tracked game. While it runs the launcher stays in Running;
-        // on exit the code and log path are recorded and the launcher returns
-        // to the state its preserved facts support.
+        // The timer-facing name from the Play ticket. It now polls the one
+        // launcher-owned process, whether that process is a game or an editor.
         public LauncherSnapshot RefreshGameProcess()
+        {
+            return PollTrackedProcess();
+        }
+
+        // While the tracked process runs the launcher stays in Running; on exit
+        // the code and log path are recorded and the launcher returns to the
+        // state its preserved facts support.
+        private LauncherSnapshot PollTrackedProcess()
         {
             if (_gameHandle == null || _state != LauncherState.Running)
             {
@@ -913,7 +961,7 @@ namespace Launcher.Core
             }
             catch (Exception ex)
             {
-                AppendLog("play: could not check the game process: " + ex.Message);
+                AppendLog("process: could not check the tracked process: " + ex.Message);
                 return BuildSnapshot();
             }
             if (status == null || !status.HasExited)
@@ -926,8 +974,8 @@ namespace Launcher.Core
             string code = status.ExitCode.HasValue
                 ? status.ExitCode.Value.ToString(CultureInfo.InvariantCulture)
                 : "unknown";
-            _progressMessage = "Game exited with code " + code + ". Output log: " + _gameLogPath;
-            AppendLog("play: exited with code " + code + "; log -> " + _gameLogPath);
+            _progressMessage = "Game or editor exited with code " + code + ". Output log: " + _gameLogPath;
+            AppendLog("process: exited with code " + code + "; log -> " + _gameLogPath);
             CompleteTransient();
             return BuildSnapshot();
         }
@@ -1166,6 +1214,12 @@ namespace Launcher.Core
                 }
             }
 
+            // A process the launcher started owns the checkout: no second game
+            // or editor may be launched from it until that process exits.
+            if (_facts.IsGameOrEditorRunning)
+            {
+                ApplyRunningProcessGuard(enabled, disabled);
+            }
             if (_state == LauncherState.Ready)
             {
                 ApplyUpdateGuard(enabled, disabled);
@@ -1189,6 +1243,33 @@ namespace Launcher.Core
                 _state, policy.Reason, enabled, disabled, status, _failure, _launcherVersion,
                 policy.PrerequisiteDownloadLabel, policy.PrerequisiteDownloadUrl,
                 _repositorySource, _folderIsSuggested, LogPath, _progressMessage);
+        }
+
+        // Play and Open Editor share one guard: while a launcher-started game
+        // or editor is alive, neither may start another process from the same
+        // checkout. This applies in every state, not just Running, so facts
+        // arriving from an adapter cannot make a launch look available.
+        private static void ApplyRunningProcessGuard(
+            List<LauncherAction> enabled, Dictionary<LauncherAction, string> disabled)
+        {
+            RemoveForRunningProcess(LauncherAction.Play, "Play", enabled, disabled);
+            RemoveForRunningProcess(LauncherAction.OpenEditor, "Open Editor", enabled, disabled);
+            RemoveForRunningProcess(LauncherAction.Update, "Update", enabled, disabled);
+        }
+
+        private static void RemoveForRunningProcess(
+            LauncherAction action,
+            string label,
+            List<LauncherAction> enabled,
+            Dictionary<LauncherAction, string> disabled)
+        {
+            if (!enabled.Contains(action))
+            {
+                return;
+            }
+            enabled.Remove(action);
+            disabled[action] = label +
+                " is disabled while the game or editor the launcher started is still running.";
         }
 
         // Update is intentionally conservative: clean main, no in-progress Git

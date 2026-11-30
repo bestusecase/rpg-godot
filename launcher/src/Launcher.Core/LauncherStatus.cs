@@ -40,9 +40,10 @@ namespace Launcher.Core
         public bool IsGameOrEditorRunning { get; private set; }
         public GitDiscoveryResult GitDiscovery { get; private set; }
 
-        // Details of the last game Play launched: the exact command, its
-        // per-launch output log, and the exit code once the process has ended.
-        // These survive the return to Ready so a crash stays diagnosable.
+        // Details of the last game or editor the launcher started: the exact
+        // command, its per-launch output log, and the exit code once the process
+        // has ended. These survive the return to Ready so a crash stays
+        // diagnosable.
         public string GameCommand { get; private set; }
         public string GameLogPath { get; private set; }
         public int? GameExitCode { get; private set; }

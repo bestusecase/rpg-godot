@@ -47,7 +47,9 @@ for controls, stats, and architecture.
 
 ### Skills
 
-**Status:** Design note — not yet implemented.
+**Status:** The greatsword's basic five-skill weapon move set is implemented in
+the combat prototype. Skill acquisition, progression trees, and the classless
+character-skill system remain design notes.
 
 Skills are divided into two categories: **Weapon Skills** and **Character
 Skills**.

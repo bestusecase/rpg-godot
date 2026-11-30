@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="SkillDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/skill_def.gd" id="1_4xanj"]
+
+[resource]
+script = ExtResource("1_4xanj")
+id = &"weakening_overhead"
+display_name = "Overhead"
+color = Color(0.62, 0.42, 0.9, 1)
+behavior = 2
+damage = 20.0
+hit_kind = "overhead"
+stun_time = 0.6
+knockback_speed = 1.5
+weakness_duration = 6.0
+range = 2.8
+windup_time = 0.28
+active_time = 0.1
+recovery_time = 0.35

@@ -42,12 +42,14 @@ var state_timer := 0.0
 var attack_cd := 0.0
 var target: Node3D
 var knockback := Vector3.ZERO
+var weakness_time := 0.0
 
 var _dead := false
 var _body_mat: StandardMaterial3D
 var _weapon_mat: StandardMaterial3D
 var _health_bar: Sprite3D
 var _health_fill: Sprite3D
+var _weak_label: Label3D
 var _bar_width := 90.0
 var _flash_token := 0
 var _weapon_tween: Tween
@@ -59,6 +61,7 @@ func _ready() -> void:
 	target = get_tree().get_first_node_in_group("player")
 	_setup_visuals()
 	_setup_health_bar()
+	_setup_weakness_label()
 
 
 func _setup_visuals() -> void:
@@ -139,7 +142,47 @@ func _white_texture() -> ImageTexture:
 	return ImageTexture.create_from_image(image)
 
 
+func _setup_weakness_label() -> void:
+	_weak_label = Label3D.new()
+	_weak_label.text = ""
+	_weak_label.font_size = 32
+	_weak_label.pixel_size = 0.01
+	_weak_label.modulate = Color(0.78, 0.58, 1.0, 1.0)
+	_weak_label.outline_modulate = Color(0.05, 0.02, 0.09, 0.9)
+	_weak_label.outline_size = 6
+	_weak_label.position = Vector3(0.0, body_height + 0.62, 0.0)
+	_weak_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_weak_label.no_depth_test = true
+	_weak_label.render_priority = 4
+	_weak_label.visible = false
+	add_child(_weak_label)
+
+
+func _tick_weakness(delta: float) -> void:
+	if weakness_time <= 0.0:
+		return
+	weakness_time = maxf(weakness_time - delta, 0.0)
+	_update_weakness_label()
+
+
+func _update_weakness_label() -> void:
+	if _weak_label == null:
+		return
+	var active := weakness_time > 0.0 and not _dead
+	_weak_label.visible = active
+	if active:
+		_weak_label.text = "WEAK %.1fs" % weakness_time
+
+
+func apply_weakness(duration: float) -> void:
+	if _dead or duration <= 0.0:
+		return
+	weakness_time += duration
+	_update_weakness_label()
+
+
 func _physics_process(delta: float) -> void:
+	_tick_weakness(delta)
 	if state == State.DEAD or state == State.CARRIED:
 		return
 
@@ -309,6 +352,8 @@ func apply_hit(amount: float, stun_time: float, knockback_velocity: Vector3, kin
 	if _dead or state == State.CARRIED:
 		return
 
+	if weakness_time > 0.0:
+		amount *= 2.0
 	health = maxf(health - amount, 0.0)
 	_update_health_bar()
 	_flash()
@@ -355,7 +400,7 @@ func begin_carry(_carrier: Node3D) -> bool:
 	return true
 
 
-func release_from_carry(direction: Vector3) -> void:
+func release_from_carry(direction: Vector3, stun_time: float = -1.0) -> void:
 	if _dead:
 		return
 	var flat := Vector3(direction.x, 0.0, direction.z)
@@ -365,7 +410,7 @@ func release_from_carry(direction: Vector3) -> void:
 	collision_layer = 4
 	collision_mask = 1
 	state = State.STUN
-	state_timer = carried_release_stun
+	state_timer = carried_release_stun if stun_time < 0.0 else stun_time
 	_apply_body_color()
 
 
@@ -446,6 +491,8 @@ func _die() -> void:
 		_health_bar.visible = false
 	if _health_fill != null:
 		_health_fill.visible = false
+	if _weak_label != null:
+		_weak_label.visible = false
 	died.emit()
 
 	var tween := create_tween()

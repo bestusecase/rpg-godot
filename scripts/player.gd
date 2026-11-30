@@ -3,22 +3,34 @@ extends CharacterBody3D
 ## Over-the-shoulder Warrior prototype.
 ## LMB: three-hit combo (two fast reticle-targeted hits, one planted arc finisher)
 ## Shift: dodge with i-frames; hold through it to sprint
-## 1: camera-aimed dash attack that carries light enemies
+## 1-5: data-driven weapon skills from the equipped WeaponSkillSet
 
 signal health_changed(current: float, maximum: float)
-signal dash_state_changed(ratio: float, remaining: float)
+signal skill_state_changed(ratios: Array[float], remaining: Array[float])
+signal skill_set_changed(new_set: WeaponSkillSet)
 signal hit_landed(kind: String)
 signal hurt
 signal died
 
-enum State { NORMAL, DODGE, DASH, DEAD }
+enum State { NORMAL, DODGE, SKILL, DEAD }
 enum AttackPhase { WINDUP, ACTIVE, RECOVERY }
+enum SkillPhase { WINDUP, CHARGE, ACTIVE, RECOVERY, HOP_UP, DROP, DIVE, IMPACT }
 
 const ENEMY_LAYER := 4
 const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
+const SLAM_BOX_HEIGHT := 3.0
 
 @export_group("Health")
 @export var max_health: float = 100.0
+
+@export_group("Skills")
+@export var skill_set: WeaponSkillSet:
+	set(value):
+		skill_set = value
+		if is_node_ready():
+			_init_skill_cooldowns()
+			_emit_skill_state()
+			skill_set_changed.emit(skill_set)
 
 @export_group("Movement")
 @export var walk_speed: float = 5.5
@@ -64,14 +76,6 @@ const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 @export var finisher_stun: float = 1.0
 @export var finisher_knockback: float = 10.0
 
-@export_group("Dash Attack")
-@export var dash_damage: float = 25.0
-@export var dash_distance: float = 8.0
-@export var dash_duration: float = 0.3
-@export var dash_cooldown_time: float = 3.0
-@export var dash_hit_radius: float = 1.2
-@export var dash_release_stun: float = 0.8
-
 @onready var visual: Node3D = $Visual
 @onready var body_mesh: MeshInstance3D = $Visual/Body
 @onready var facing_mesh: MeshInstance3D = $Visual/Facing
@@ -98,11 +102,15 @@ var _attack_timer := 0.0
 var _attack_buffer := 0.0
 var _combo_grace := 0.0
 
-var _dash_dir := Vector3.FORWARD
-var _dash_timer := 0.0
-var _dash_cooldown := 0.0
-var _dash_hit_ids := {}
-var _dash_carried: Array = []
+var _skill_cooldowns: Array[float] = []
+var _active_skill_slot := -1
+var _active_skill: SkillDef
+var _skill_phase := SkillPhase.WINDUP
+var _skill_timer := 0.0
+var _skill_dir := Vector3.FORWARD
+var _skill_target: Node3D
+var _skill_hit_ids := {}
+var _skill_carried: Array = []
 
 var _swing_tween: Tween
 var _body_mat: StandardMaterial3D
@@ -116,6 +124,7 @@ var _shake_amplitude := 0.0
 func _ready() -> void:
 	health = max_health
 	_setup_visuals()
+	_init_skill_cooldowns()
 	sword_pivot.rotation = SWORD_REST
 	camera_yaw.position = Vector3(0.0, camera_height, 0.0)
 	spring_arm.position = Vector3(shoulder_offset, 0.0, 0.0)
@@ -123,7 +132,15 @@ func _ready() -> void:
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	health_changed.emit(health, max_health)
-	dash_state_changed.emit(1.0, 0.0)
+	_emit_skill_state()
+
+
+func _init_skill_cooldowns() -> void:
+	_skill_cooldowns.clear()
+	if skill_set == null:
+		return
+	_skill_cooldowns.resize(skill_set.skills.size())
+	_skill_cooldowns.fill(0.0)
 
 
 func _setup_visuals() -> void:
@@ -185,20 +202,18 @@ func _physics_process(delta: float) -> void:
 	if state == State.DEAD:
 		return
 
-	_dash_cooldown = maxf(_dash_cooldown - delta, 0.0)
 	_dodge_cooldown = maxf(_dodge_cooldown - delta, 0.0)
 	_invuln_timer = maxf(_invuln_timer - delta, 0.0)
 	_attack_buffer = maxf(_attack_buffer - delta, 0.0)
 	_combo_grace = maxf(_combo_grace - delta, 0.0)
+	_tick_skill_cooldowns(delta)
+	_emit_skill_state()
 
 	if _combo_grace <= 0.0 and not _attack_active:
 		_attack_index = 0
 
-	var dash_ratio := 1.0 - (_dash_cooldown / dash_cooldown_time) if dash_cooldown_time > 0.0 else 1.0
-	dash_state_changed.emit(clampf(dash_ratio, 0.0, 1.0), _dash_cooldown)
-
-	if state == State.DASH:
-		_process_dash(delta)
+	if state == State.SKILL:
+		_process_skill(delta)
 		return
 	if state == State.DODGE:
 		_process_dodge(delta)
@@ -212,6 +227,40 @@ func _physics_process(delta: float) -> void:
 	_move(delta)
 
 
+func _tick_skill_cooldowns(delta: float) -> void:
+	for i in range(_skill_cooldowns.size()):
+		_skill_cooldowns[i] = maxf(_skill_cooldowns[i] - delta, 0.0)
+
+
+func _emit_skill_state() -> void:
+	skill_state_changed.emit(get_skill_ratios(), get_skill_remaining())
+
+
+func get_skill_ratios() -> Array[float]:
+	var ratios: Array[float] = []
+	for i in range(_skill_cooldowns.size()):
+		var remaining := _skill_cooldowns[i]
+		var skill := _skill_at(i)
+		if skill == null or skill.cooldown <= 0.0:
+			ratios.append(1.0)
+		else:
+			ratios.append(clampf(1.0 - remaining / skill.cooldown, 0.0, 1.0))
+	return ratios
+
+
+func get_skill_remaining() -> Array[float]:
+	var remaining: Array[float] = []
+	for value in _skill_cooldowns:
+		remaining.append(value)
+	return remaining
+
+
+func _skill_at(slot: int) -> SkillDef:
+	if skill_set == null or slot < 0 or slot >= skill_set.skills.size():
+		return null
+	return skill_set.skills[slot]
+
+
 func _handle_actions() -> void:
 	var move_dir := _input_dir()
 
@@ -220,8 +269,7 @@ func _handle_actions() -> void:
 			_start_dodge(move_dir)
 			return
 
-	if Input.is_action_just_pressed("dash_attack") and _dash_cooldown <= 0.0 and not _attack_active:
-		_start_dash()
+	if _try_start_skill():
 		return
 
 	if Input.is_action_just_pressed("attack") and is_on_floor():
@@ -232,6 +280,317 @@ func _handle_actions() -> void:
 			if _combo_grace > 0.0 and _attack_index < 2:
 				next_index = _attack_index + 1
 			_start_attack(next_index)
+
+
+func _try_start_skill() -> bool:
+	if state == State.DEAD or state == State.DODGE:
+		return false
+	if _attack_active and _attack_phase == AttackPhase.ACTIVE:
+		return false
+
+	for slot in range(mini(_skill_cooldowns.size(), 5)):
+		if not Input.is_action_just_pressed("skill_%d" % (slot + 1)):
+			continue
+		if _skill_cooldowns[slot] > 0.0:
+			continue
+		var skill := _skill_at(slot)
+		if skill == null:
+			continue
+		_start_skill(slot, skill)
+		return true
+	return false
+
+
+func _start_skill(slot: int, skill: SkillDef) -> void:
+	_cancel_attack()
+	_cancel_skill()
+	state = State.SKILL
+	_active_skill_slot = slot
+	_active_skill = skill
+	_skill_dir = _flat_camera_forward()
+	_skill_target = null
+	_skill_hit_ids.clear()
+	_skill_carried.clear()
+	_skill_timer = 0.0
+	_invuln_timer = 0.0
+	_skill_cooldowns[slot] = skill.cooldown
+	velocity = Vector3.ZERO
+	visual.rotation.y = _yaw_for_dir(_skill_dir)
+
+	match skill.behavior:
+		SkillDef.Behavior.DASH:
+			_skill_phase = SkillPhase.ACTIVE
+			_skill_timer = skill.dash_duration
+		SkillDef.Behavior.JUMP_SLAM:
+			if is_on_floor():
+				_skill_phase = SkillPhase.HOP_UP
+				_skill_timer = skill.hop_up_time
+				velocity.y = skill.hop_height / maxf(skill.hop_up_time, 0.001)
+			else:
+				_skill_phase = SkillPhase.DIVE
+				_skill_timer = 0.0
+				velocity.y = -skill.dive_speed
+		SkillDef.Behavior.CHARGED_ARC:
+			_skill_phase = SkillPhase.CHARGE
+			_skill_timer = skill.charge_time
+		_:
+			_skill_phase = SkillPhase.WINDUP
+			_skill_timer = skill.windup_time
+
+	if skill.behavior != SkillDef.Behavior.DASH:
+		_play_skill_swing(skill)
+
+
+func _process_skill(delta: float) -> void:
+	if Input.is_action_just_pressed("dodge") and is_on_floor() and _dodge_cooldown <= 0.0:
+		if _skill_cancelable():
+			_start_dodge(_input_dir())
+			return
+
+	if _skill_cancelable() and _try_start_skill():
+		return
+
+	match _active_skill.behavior:
+		SkillDef.Behavior.DASH:
+			_process_dash_skill(delta)
+		SkillDef.Behavior.JUMP_SLAM:
+			_process_jump_slam(delta)
+		_:
+			_process_timed_skill(delta)
+
+
+func _skill_cancelable() -> bool:
+	if state != State.SKILL or _active_skill == null:
+		return true
+	match _active_skill.behavior:
+		SkillDef.Behavior.DASH:
+			return false
+		SkillDef.Behavior.JUMP_SLAM:
+			return _skill_phase == SkillPhase.HOP_UP or _skill_phase == SkillPhase.RECOVERY
+		_:
+			return _skill_phase == SkillPhase.WINDUP \
+				or _skill_phase == SkillPhase.CHARGE \
+				or _skill_phase == SkillPhase.RECOVERY
+
+
+func _process_timed_skill(delta: float) -> void:
+	if _skill_phase == SkillPhase.WINDUP or _skill_phase == SkillPhase.CHARGE:
+		_rotate_visual_toward(_flat_camera_forward(), delta)
+
+	_skill_timer -= delta
+	if _skill_timer <= 0.0:
+		match _skill_phase:
+			SkillPhase.WINDUP, SkillPhase.CHARGE:
+				if _skill_phase == SkillPhase.CHARGE:
+					_skill_dir = _flat_camera_forward()
+				_skill_phase = SkillPhase.ACTIVE
+				_skill_timer = _active_skill.active_time
+				visual.rotation.y = _yaw_for_dir(_skill_dir)
+				_perform_skill_hit()
+			SkillPhase.ACTIVE:
+				_skill_phase = SkillPhase.RECOVERY
+				_skill_timer = _active_skill.recovery_time
+			SkillPhase.RECOVERY:
+				_finish_skill()
+				return
+
+	_plant_and_fall(delta)
+
+
+func _process_dash_skill(delta: float) -> void:
+	var speed := _active_skill.dash_distance / maxf(_active_skill.dash_duration, 0.001)
+	var collision := move_and_collide(_skill_dir * speed * delta)
+	_check_dash_hits()
+	_update_carried()
+	_skill_timer -= delta
+
+	if _skill_timer <= 0.0 or collision != null:
+		_finish_skill()
+
+
+func _check_dash_hits() -> void:
+	var hits := _enemies_in_radius(_active_skill.dash_hit_radius)
+	var landed := false
+
+	for enemy in hits:
+		var id: int = enemy.get_instance_id()
+		if _skill_hit_ids.has(id):
+			continue
+		_skill_hit_ids[id] = true
+
+		_apply_skill_hit(enemy, _skill_dir)
+		landed = true
+
+		if enemy.is_alive() and not enemy.is_brute:
+			if enemy.begin_carry(self):
+				_skill_carried.append(enemy)
+
+	if landed:
+		_register_hit(_active_skill.hit_kind)
+
+
+func _update_carried() -> void:
+	var count := _skill_carried.size()
+	for i in range(count):
+		var enemy = _skill_carried[i]
+		if not is_instance_valid(enemy):
+			continue
+		var side := camera_yaw.global_transform.basis.x
+		var lateral := side * ((float(i) - (float(count) - 1.0) * 0.5) * 0.55)
+		enemy.global_position = global_position + _skill_dir * (1.0 + float(i) * 0.25) + lateral
+
+
+func _process_jump_slam(delta: float) -> void:
+	var skill := _active_skill
+	velocity.x = 0.0
+	velocity.z = 0.0
+
+	match _skill_phase:
+		SkillPhase.HOP_UP:
+			velocity.y = skill.hop_height / maxf(skill.hop_up_time, 0.001)
+			move_and_slide()
+			_skill_timer -= delta
+			if _skill_timer <= 0.0:
+				_skill_phase = SkillPhase.DROP
+				_skill_timer = skill.hop_down_time
+				velocity.y = -skill.hop_height / maxf(skill.hop_down_time, 0.001)
+		SkillPhase.DROP:
+			velocity.y = -skill.hop_height / maxf(skill.hop_down_time, 0.001)
+			move_and_slide()
+			_skill_timer -= delta
+			if is_on_floor() or _skill_timer <= 0.0:
+				_enter_slam_impact()
+		SkillPhase.DIVE:
+			velocity.y = -skill.dive_speed
+			move_and_slide()
+			if is_on_floor():
+				_enter_slam_impact()
+		SkillPhase.IMPACT:
+			_skill_timer -= delta
+			_plant_and_fall(delta)
+			if _skill_timer <= 0.0:
+				_skill_phase = SkillPhase.RECOVERY
+				_skill_timer = skill.recovery_time
+		SkillPhase.RECOVERY:
+			_skill_timer -= delta
+			_plant_and_fall(delta)
+			if _skill_timer <= 0.0:
+				_finish_skill()
+
+
+func _enter_slam_impact() -> void:
+	_skill_phase = SkillPhase.IMPACT
+	_skill_timer = _active_skill.active_time
+	velocity = Vector3.ZERO
+	_perform_slam_hit()
+
+
+func _perform_slam_hit() -> void:
+	var skill := _active_skill
+	var params := PhysicsShapeQueryParameters3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(skill.line_width, SLAM_BOX_HEIGHT, skill.line_length)
+	params.shape = box
+	var center := global_position \
+		+ _skill_dir * (skill.line_offset + skill.line_length * 0.5) \
+		+ Vector3.UP * (SLAM_BOX_HEIGHT * 0.5 - 0.5)
+	params.transform = Transform3D(Basis(Vector3.UP, _yaw_for_dir(_skill_dir)), center)
+	params.collision_mask = ENEMY_LAYER
+	params.collide_with_bodies = true
+	params.collide_with_areas = false
+
+	var hit_any := false
+	for hit in get_world_3d().direct_space_state.intersect_shape(params, 32):
+		var enemy = hit.get("collider")
+		if enemy == null or not enemy.has_method("apply_hit"):
+			continue
+		_apply_skill_hit(enemy, _skill_dir)
+		hit_any = true
+
+	if hit_any:
+		_register_hit(skill.hit_kind)
+
+
+func _apply_skill_hit(enemy: Node, dir: Vector3) -> void:
+	enemy.apply_hit(
+		_active_skill.damage,
+		_active_skill.stun_time,
+		dir * _active_skill.knockback_speed,
+		_active_skill.hit_kind
+	)
+
+
+func _perform_skill_hit() -> void:
+	var skill := _active_skill
+	match skill.behavior:
+		SkillDef.Behavior.RADIAL:
+			var hit_any := false
+			for enemy in _enemies_within(skill.radius):
+				var dir := _flat_dir_to(enemy.global_position)
+				_apply_skill_hit(enemy, dir)
+				hit_any = true
+			if hit_any:
+				_register_hit(skill.hit_kind)
+		SkillDef.Behavior.OVERHEAD:
+			_skill_target = _best_aim_target(_enemies_within(skill.range), skill.aim_assist_radius)
+			if _skill_target != null:
+				var dir := _flat_dir_to(_skill_target.global_position)
+				_apply_skill_hit(_skill_target, dir)
+				if skill.weakness_duration > 0.0 and _skill_target.has_method("apply_weakness"):
+					_skill_target.apply_weakness(skill.weakness_duration)
+				_register_hit(skill.hit_kind)
+		SkillDef.Behavior.CHARGED_ARC:
+			var min_dot := cos(deg_to_rad(skill.arc_degrees * 0.5))
+			var hit_any := false
+			for enemy in _enemies_within(skill.range):
+				var dir := _flat_dir_to(enemy.global_position)
+				if _skill_dir.dot(dir) < min_dot:
+					continue
+				_apply_skill_hit(enemy, dir)
+				hit_any = true
+			if hit_any:
+				_register_hit(skill.hit_kind)
+
+
+func _plant_and_fall(delta: float) -> void:
+	velocity.x = 0.0
+	velocity.z = 0.0
+	if is_on_floor():
+		velocity.y = -0.5
+	else:
+		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
+	move_and_slide()
+
+
+func _finish_skill() -> void:
+	_release_carried()
+	state = State.NORMAL
+	velocity = Vector3.ZERO
+	_clear_skill_state()
+
+
+func _cancel_skill() -> void:
+	_release_carried()
+	_clear_skill_state()
+
+
+func _clear_skill_state() -> void:
+	_active_skill_slot = -1
+	_active_skill = null
+	_skill_target = null
+	_skill_hit_ids.clear()
+	_skill_phase = SkillPhase.WINDUP
+	_skill_timer = 0.0
+
+
+func _release_carried() -> void:
+	var release_stun := -1.0
+	if _active_skill != null and _active_skill.behavior == SkillDef.Behavior.DASH:
+		release_stun = _active_skill.dash_release_stun
+	for enemy in _skill_carried:
+		if is_instance_valid(enemy):
+			enemy.release_from_carry(_skill_dir, release_stun)
+	_skill_carried.clear()
 
 
 func _start_attack(index: int) -> void:
@@ -292,6 +651,7 @@ func _perform_hit() -> void:
 func _start_dodge(move_dir: Vector3) -> void:
 	state = State.DODGE
 	_cancel_attack()
+	_cancel_skill()
 	_dodge_dir = move_dir.normalized() if move_dir.length_squared() > 0.001 else -_flat_camera_forward()
 	_dodge_dir.y = 0.0
 	_dodge_dir = _dodge_dir.normalized()
@@ -310,79 +670,6 @@ func _process_dodge(delta: float) -> void:
 	if _dodge_timer <= 0.0:
 		state = State.NORMAL
 		velocity = Vector3.ZERO
-
-
-func _start_dash() -> void:
-	state = State.DASH
-	_cancel_attack()
-	# Keep the dash on the floor plane. Using the full camera vector made a
-	# downward glance drive the dash straight into the ground and stop instantly.
-	_dash_dir = _flat_camera_forward()
-	_dash_timer = dash_duration
-	_dash_cooldown = dash_cooldown_time
-	_dash_hit_ids.clear()
-	_dash_carried.clear()
-	_invuln_timer = 0.0
-	velocity = Vector3.ZERO
-
-	visual.rotation.y = _yaw_for_dir(_dash_dir)
-
-
-func _process_dash(delta: float) -> void:
-	var speed := dash_distance / maxf(dash_duration, 0.001)
-	var collision := move_and_collide(_dash_dir * speed * delta)
-	_check_dash_hits()
-	_update_carried()
-	_dash_timer -= delta
-
-	if _dash_timer <= 0.0 or collision != null:
-		_finish_dash()
-
-
-func _check_dash_hits() -> void:
-	var hits := _enemies_in_radius(dash_hit_radius)
-	var landed := false
-
-	for enemy in hits:
-		var id: int = enemy.get_instance_id()
-		if _dash_hit_ids.has(id):
-			continue
-		_dash_hit_ids[id] = true
-
-		enemy.apply_hit(dash_damage, dash_release_stun, _dash_dir * 4.0, "dash")
-		landed = true
-
-		if enemy.is_alive() and not enemy.is_brute:
-			if enemy.begin_carry(self):
-				_dash_carried.append(enemy)
-
-	if landed:
-		_register_hit("dash")
-
-
-func _update_carried() -> void:
-	var count := _dash_carried.size()
-	for i in range(count):
-		var enemy = _dash_carried[i]
-		if not is_instance_valid(enemy):
-			continue
-		var side := camera_yaw.global_transform.basis.x
-		var lateral := side * ((float(i) - (float(count) - 1.0) * 0.5) * 0.55)
-		enemy.global_position = global_position + _dash_dir * (1.0 + float(i) * 0.25) + lateral
-
-
-func _finish_dash() -> void:
-	_release_carried()
-	state = State.NORMAL
-	velocity = Vector3.ZERO
-	_dash_hit_ids.clear()
-
-
-func _release_carried() -> void:
-	for enemy in _dash_carried:
-		if is_instance_valid(enemy):
-			enemy.release_from_carry(_dash_dir)
-	_dash_carried.clear()
 
 
 func _cancel_attack() -> void:
@@ -490,12 +777,23 @@ func _enemies_in_radius(radius: float) -> Array:
 	return found
 
 
+## Enemies whose root is inside the radius, not merely touching the query
+## sphere. Radial and arc skills use this so their listed range is the range.
+func _enemies_within(radius: float) -> Array:
+	var found: Array = []
+	for enemy in _enemies_in_radius(radius):
+		if global_position.distance_to(enemy.global_position) <= radius:
+			found.append(enemy)
+	return found
+
+
 ## Picks the in-range enemy closest to the centre reticle. Falls back to the
 ## nearest enemy so point-blank swings still connect when the crosshair is off.
-func _best_aim_target(enemies: Array) -> Node:
+func _best_aim_target(enemies: Array, assist_radius: float = -1.0) -> Node:
 	if enemies.is_empty():
 		return null
 
+	var assist := aim_assist_radius if assist_radius < 0.0 else assist_radius
 	var viewport_size := get_viewport().get_visible_rect().size
 	var screen_center := viewport_size * 0.5
 	var aim_origin := camera.project_ray_origin(screen_center)
@@ -508,7 +806,7 @@ func _best_aim_target(enemies: Array) -> Node:
 		var center_height: float = clampf(enemy.body_height * 0.5, 0.5, 1.2)
 		var aim_point: Vector3 = enemy.global_position + Vector3.UP * center_height
 		var perpendicular := _aim_perpendicular(aim_point, aim_origin, aim_dir)
-		if perpendicular > aim_assist_radius + enemy.body_radius:
+		if perpendicular > assist + enemy.body_radius:
 			continue
 		var distance := global_position.distance_squared_to(enemy.global_position)
 		if perpendicular < best_perp - 0.05 or (absf(perpendicular - best_perp) <= 0.05 and distance < best_distance):
@@ -576,6 +874,38 @@ func _play_swing(index: int) -> void:
 	_swing_tween.tween_property(sword_pivot, "rotation", SWORD_REST, recovery)
 
 
+func _play_skill_swing(skill: SkillDef) -> void:
+	if _swing_tween != null and _swing_tween.is_valid():
+		_swing_tween.kill()
+	_swing_tween = create_tween()
+
+	var strike_time := 0.2
+	var recovery := 0.25
+	match skill.behavior:
+		SkillDef.Behavior.RADIAL:
+			strike_time = skill.windup_time + skill.active_time
+			recovery = skill.recovery_time
+			sword_pivot.rotation = Vector3(0.1, -0.9, -0.6)
+			_swing_tween.tween_property(sword_pivot, "rotation", Vector3(0.1, PI + 0.9, -0.6), strike_time)
+		SkillDef.Behavior.OVERHEAD:
+			strike_time = skill.windup_time + skill.active_time
+			recovery = skill.recovery_time
+			sword_pivot.rotation = Vector3(1.7, 0.0, -0.15)
+			_swing_tween.tween_property(sword_pivot, "rotation", Vector3(-1.2, 0.0, 0.1), strike_time)
+		SkillDef.Behavior.JUMP_SLAM:
+			strike_time = skill.hop_up_time + skill.hop_down_time + skill.active_time
+			recovery = skill.recovery_time
+			sword_pivot.rotation = Vector3(1.9, 0.0, -0.1)
+			_swing_tween.tween_property(sword_pivot, "rotation", Vector3(-1.35, 0.0, 0.05), strike_time)
+		SkillDef.Behavior.CHARGED_ARC:
+			strike_time = skill.charge_time + skill.active_time
+			recovery = skill.recovery_time
+			sword_pivot.rotation = Vector3(0.25, 1.15, 0.35)
+			_swing_tween.tween_property(sword_pivot, "rotation", Vector3(0.1, -1.35, -0.35), strike_time)
+
+	_swing_tween.tween_property(sword_pivot, "rotation", SWORD_REST, recovery)
+
+
 func _reset_sword() -> void:
 	if _swing_tween != null and _swing_tween.is_valid():
 		_swing_tween.kill()
@@ -591,6 +921,14 @@ func _register_hit(kind: String) -> void:
 			_shake(0.05)
 		"dash":
 			_shake(0.03)
+		"spin":
+			_shake(0.035)
+		"overhead":
+			_shake(0.03)
+		"slam":
+			_shake(0.05)
+		"charged":
+			_shake(0.06)
 
 
 func take_damage(amount: float, _from_position: Vector3 = Vector3.ZERO) -> void:
@@ -617,7 +955,7 @@ func _die() -> void:
 	if state == State.DEAD:
 		return
 	state = State.DEAD
-	_release_carried()
+	_cancel_skill()
 	_cancel_attack()
 	velocity = Vector3.ZERO
 	collision_layer = 0

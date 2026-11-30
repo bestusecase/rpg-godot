@@ -11,7 +11,11 @@ func _enter_tree() -> void:
 	_key("move_left", KEY_A)
 	_key("move_right", KEY_D)
 	_key("dodge", KEY_SHIFT)
-	_key("dash_attack", KEY_1)
+	_key("skill_1", KEY_1)
+	_key("skill_2", KEY_2)
+	_key("skill_3", KEY_3)
+	_key("skill_4", KEY_4)
+	_key("skill_5", KEY_5)
 	_key("reload", KEY_R)
 	_mouse("attack", MOUSE_BUTTON_LEFT)
 

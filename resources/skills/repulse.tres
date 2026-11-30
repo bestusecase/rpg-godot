@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="SkillDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/skill_def.gd" id="1_ud3as"]
+
+[resource]
+script = ExtResource("1_ud3as")
+id = &"repulse"
+display_name = "Repulse"
+color = Color(0.86, 0.6, 0.18, 1)
+behavior = 1
+damage = 24.0
+hit_kind = "spin"
+stun_time = 0.6
+knockback_speed = 9.0
+radius = 3.2
+windup_time = 0.18
+active_time = 0.12
+recovery_time = 0.3

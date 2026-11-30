@@ -3,7 +3,8 @@
 The project's default level is a seeded coastal town blockout. It is a combat
 slice dressed as a settlement: an occupying force holds four districts, and
 killing all thirteen enemies shows **AREA CLEARED**. Falling into the harbour
-shows **YOU DIED**. Both end screens accept `R` to reload the town.
+shows **YOU DIED**. Both end screens accept `R` to restart the town in
+place without pausing or reloading the shared simulation.
 
 Run it with `./run.sh`. The original arena remains available directly:
 
@@ -48,12 +49,19 @@ carry rules. Each enemy is leashed to the position where it spawned.
 
 ## Architecture
 
-- `scripts/level_base.gd` is the shared level driver. It owns environment
-  construction and tuning, geometry and spawn hooks, post capture, runtime
-  navmesh baking, HUD wiring, enemy-clear tracking, hitstop, end screens, and
-  `R` reload.
+- `scripts/simulation/level_simulation.gd` is the authoritative shared
+  simulation. It owns environment construction and tuning, geometry and spawn
+  hooks, player and enemy slots, post capture, runtime navmesh baking,
+  enemy-clear tracking, deaths, and world ticking. It has no HUD, hitstop, or
+  input dependency.
+- `scripts/client/local_presentation.gd` is the local client adapter. It wires
+  the HUD, shows end overlays, applies client-local hitstop, owns mouse capture,
+  and turns `R` into an in-place simulation reset.
 - `scripts/town.gd` builds the ground, water, cliffs, districts, and spawn
-  layout. It also animates the fountain water and runs the water kill check.
+  layout. It also animates the fountain water and runs the water kill check
+  against the player and enemy slots.
+- See [`SIMULATION.md`](SIMULATION.md) for the simulation/presentation seam and
+  the headless zero-player workflow.
 - `scripts/building_kit.gd` composes reusable builders for houses, stalls,
   fountains, towers, piers, and trees.
 - `scripts/blockout_kit.gd` provides the shared box, cylinder, roof-prism, and
@@ -76,4 +84,5 @@ animation, all thirteen enemies and their stats, camera collision at a house
 wall, navmesh paths from every leash post to the plaza, navmesh paths from
 street level to both tower parapets, the absence of walkable navmesh in the
 water, AREA CLEARED on a full clear, YOU DIED after falling into the harbour,
-and R reloading the town back to its starting state.
+the zero-player headless tick/reset path, and R restarting the town
+in place without a pause.

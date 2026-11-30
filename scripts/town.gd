@@ -1,4 +1,4 @@
-extends "res://scripts/level_base.gd"
+extends "res://scripts/simulation/level_simulation.gd"
 
 ## A seeded coastal town blockout: plaza with an animated fountain, market
 ## street, two climbable towers, piers over the water, and a field strip.
@@ -370,19 +370,15 @@ func _build_fields() -> void:
 
 
 func _layout_spawns() -> void:
-	player.global_position = PLAYER_SPAWN
-	_place_enemies("PlazaGrunt", PLAZA_GRUNT_SPAWNS)
-	_place_enemies("MarketGrunt", MARKET_GRUNT_SPAWNS)
-	_place_enemies("DocksGrunt", DOCKS_GRUNT_SPAWNS)
-	_place_enemies("FieldGrunt", FIELD_GRUNT_SPAWNS)
-	get_node("PlazaBrute").global_position = PLAZA_BRUTE_SPAWN
-	get_node("DocksBrute").global_position = DOCKS_BRUTE_SPAWN
-	get_node("FieldBrute").global_position = FIELD_BRUTE_SPAWN
-
-
-func _place_enemies(prefix: String, positions: Array) -> void:
-	for i in range(positions.size()):
-		get_node("%s%d" % [prefix, i + 1]).global_position = positions[i]
+	if spawn_local_player:
+		spawn_player_slot(0, PLAYER_SPAWN)
+	spawn_grunt_group("PlazaGrunt", PLAZA_GRUNT_SPAWNS)
+	spawn_grunt_group("MarketGrunt", MARKET_GRUNT_SPAWNS)
+	spawn_grunt_group("DocksGrunt", DOCKS_GRUNT_SPAWNS)
+	spawn_grunt_group("FieldGrunt", FIELD_GRUNT_SPAWNS)
+	spawn_enemy("PlazaBrute", PLAZA_BRUTE_SPAWN, true)
+	spawn_enemy("DocksBrute", DOCKS_BRUTE_SPAWN, true)
+	spawn_enemy("FieldBrute", FIELD_BRUTE_SPAWN, true)
 
 
 func _process(delta: float) -> void:
@@ -391,14 +387,15 @@ func _process(delta: float) -> void:
 		_fountain.animate(_fountain_time)
 
 
-func _physics_process(_delta: float) -> void:
-	if ended:
-		return
-	if player.global_position.y < WATER_KILL_Y:
-		player.take_damage(player.max_health + 1.0, player.global_position + Vector3.UP)
-		return
+## Environmental death belongs to the simulation, not to the local HUD or
+## scene driver. It keeps running after a run ends so the world stays live.
+func _simulate(_delta: float) -> void:
+	for body in players:
+		if body.is_alive() and body.global_position.y < WATER_KILL_Y:
+			body.take_damage(body.max_health + 1.0, body.global_position + Vector3.UP)
 	# A shove off a pier must still count toward the clear, otherwise a drowned
 	# enemy would leave the district permanently uncleared.
-	for enemy in get_tree().get_nodes_in_group("enemies"):
-		if enemy.is_alive() and enemy.global_position.y < WATER_KILL_Y:
+	for enemy in enemies:
+		if is_instance_valid(enemy) and enemy.is_alive() \
+			and enemy.global_position.y < WATER_KILL_Y:
 			enemy.apply_hit(enemy.max_health + 1.0, 0.0, Vector3.ZERO, "finisher")

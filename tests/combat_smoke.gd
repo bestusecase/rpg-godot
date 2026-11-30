@@ -2646,12 +2646,12 @@ func _test_storm_persists_through_death() -> void:
 	player._invuln_timer = 0.0
 	player.take_damage(999.0, Vector3.ZERO)
 	await _wait(0.1)
-	_check(get_tree().paused, "player death pauses the run with a storm active")
+	_check(arena.ended, "player death ends the local run")
+	_check(not get_tree().paused, "player death keeps the shared simulation running")
 	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm survives player death")
-	get_tree().paused = false
 	Engine.time_scale = 1.0
 	await _wait(0.2)
-	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm keeps existing after the run unpauses")
+	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm keeps existing while the world runs")
 	for zone in get_tree().get_nodes_in_group("arrow_storms"):
 		zone.queue_free()
 	await _wait(0.1)
@@ -2670,10 +2670,9 @@ func _test_vertical_death_flow() -> void:
 	_check(player.get_active_skill_slot() == -1, "death cancels the active skill")
 	_check(not player.is_carrying_enemies(), "death releases carried enemies")
 	_check(arena.ended, "death ends the run")
-	_check(get_tree().paused, "death pauses the game")
+	_check(not get_tree().paused, "death does not pause the shared simulation")
 	_check(hud.overlay.visible, "death overlay is visible")
 	_check(hud.title_label.text == "YOU DIED", "death title is YOU DIED")
-	get_tree().paused = false
 	Engine.time_scale = 1.0
 
 
@@ -2685,10 +2684,9 @@ func _test_vertical_clear_flow() -> void:
 	await _wait(0.2)
 	_check(arena.enemies_alive == 0, "all seven enemies are dead")
 	_check(arena.ended, "clearing all enemies ends the run")
-	_check(get_tree().paused, "clear pauses the game")
+	_check(not get_tree().paused, "clear does not pause the shared simulation")
 	_check(hud.overlay.visible, "clear overlay is visible")
 	_check(hud.title_label.text == "AREA CLEARED", "clear title is AREA CLEARED")
-	get_tree().paused = false
 	Engine.time_scale = 1.0
 
 

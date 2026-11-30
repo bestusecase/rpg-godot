@@ -497,5 +497,10 @@ func show_end(title: String, color: Color) -> void:
 	overlay.visible = true
 	title_label.text = title
 	title_label.add_theme_color_override("font_color", color)
-	subtitle_label.text = "Press R to reload"
+	subtitle_label.text = "Press R to restart"
 	crosshair.visible = false
+
+
+func hide_end() -> void:
+	overlay.visible = false
+	crosshair.visible = true

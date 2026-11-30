@@ -107,6 +107,10 @@ var finisher_stun := 0.0
 ## Player melee attacks only reach targets within this vertical gap.
 @export var vertical_hit_band: float = 1.2
 
+## When false the body is a simulation-owned actor (a future server slot) and
+## must not capture the mouse or consume local input.
+var local_control := true
+
 ## Compatibility accessor for the existing HUD/arena contract. Assigning a set
 ## overrides the active weapon for this player without mutating the shared
 ## WeaponDef resource.
@@ -220,7 +224,8 @@ func _ready() -> void:
 	camera_yaw.position = Vector3(0.0, camera_height, 0.0)
 	spring_arm.position = Vector3(shoulder_offset, 0.0, 0.0)
 	camera_pitch.rotation.x = _pitch
-	if DisplayServer.get_name() != "headless":
+	camera.current = local_control
+	if local_control and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	health_changed.emit(health, max_health)
 	_emit_skill_state()
@@ -388,6 +393,8 @@ func _perform_swap() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not local_control:
+		return
 	if event.is_action_pressed("ui_cancel") and state != State.DEAD:
 		get_viewport().set_input_as_handled()
 		if _storm_aiming:
@@ -2126,7 +2133,8 @@ func _die() -> void:
 	collision_layer = 0
 	collision_mask = 0
 	visual.rotation.z = PI * 0.5
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if local_control:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	died.emit()
 
 

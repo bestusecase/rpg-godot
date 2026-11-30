@@ -30,7 +30,7 @@ namespace Launcher.Core
 
             _ports = ports;
             _launcherVersion = string.IsNullOrWhiteSpace(launcherVersion)
-                ? LauncherVersion.Value
+                ? global::Launcher.Core.LauncherVersion.Value
                 : launcherVersion;
             _facts = new LauncherFacts();
             _state = AssessState(_facts);

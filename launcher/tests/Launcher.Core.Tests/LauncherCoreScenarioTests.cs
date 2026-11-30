@@ -275,7 +275,7 @@ namespace Launcher.Core.Tests
 
             Assert.Equal("0.0.0-test", core.Snapshot.LauncherVersion);
             Assert.False(string.IsNullOrWhiteSpace(core.LauncherVersion));
-            Assert.False(string.IsNullOrWhiteSpace(Launcher.Core.LauncherVersion.Value));
+            Assert.False(string.IsNullOrWhiteSpace(global::Launcher.Core.LauncherVersion.Value));
         }
     }
 }

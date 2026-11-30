@@ -254,5 +254,10 @@ namespace Launcher.App
         {
             return Path.Combine(root, Path.Combine(child1, Path.Combine(child2, GitExe)));
         }
+
+        private static string Combine(string root, string child1, string child2, string child3)
+        {
+            return Path.Combine(root, Combine(child1, child2, child3));
+        }
     }
 }

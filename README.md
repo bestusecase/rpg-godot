@@ -49,6 +49,34 @@ godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
 ```
 
+## Builds
+
+Tracked export presets produce a Windows client, a Linux client, and a Linux
+dedicated server. Install the pinned Godot 4.7.2 editor and matching export
+templates, then run:
+
+```sh
+./scripts/export-builds.sh
+```
+
+Artifacts land in `build/` (ignored by Git). Every exported binary reports its
+build, protocol, content-schema, and mode identity:
+
+```sh
+./build/linux-client/RpgGodot.x86_64 --headless -- --print-build-info
+./build/linux-server/rpg-godot-server.x86_64 --headless -- --print-build-info
+```
+
+The dedicated-server preset carries the `dedicated_server` feature tag and is
+run with `--headless`. `scripts/export-builds.sh` honours `GODOT_BIN` for
+non-default engine installs.
+
+CI (`.github/workflows/godot.yml`) pins and verifies Godot 4.7.2 and its export
+templates by SHA-256, runs both smoke scenarios, exports all three presets,
+starts the Linux client, Linux dedicated server, and Windows client to verify
+their build identity, and uploads the artifacts. It runs on pull requests,
+pushes to `main`, and manually from the Actions tab.
+
 ## Getting started
 
 1. Install [Godot 4](https://godotengine.org/) (the prototype targets 4.7.2, Forward+).

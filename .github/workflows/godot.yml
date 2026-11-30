@@ -1,0 +1,194 @@
+name: Godot
+
+# Runs the headless smoke scenarios, produces the three tracked export
+# artifacts, and proves the Linux client and dedicated server start in their
+# expected modes with a build/protocol identity. The Windows artifact is built
+# and started natively on a Windows runner.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_RELEASE: "4.7.2-stable"
+  GODOT_LINUX_SHA256: "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4"
+  GODOT_WINDOWS_SHA256: "731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953"
+  GODOT_TEMPLATES_SHA256: "f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011"
+
+jobs:
+  linux-smoke-and-export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache pinned Godot toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/godot-${{ env.GODOT_VERSION }}
+            ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_LINUX_SHA256 }}-${{ env.GODOT_TEMPLATES_SHA256 }}
+
+      - name: Install pinned Godot editor and export templates
+        run: |
+          set -euo pipefail
+          install_dir="/tmp/godot-${GODOT_VERSION}"
+          mkdir -p "$install_dir"
+          if [[ ! -x "$install_dir/godot" ]]; then
+            curl -fsSL -o /tmp/godot.zip \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+            echo "${GODOT_LINUX_SHA256}  /tmp/godot.zip" | sha256sum -c -
+            unzip -q -o /tmp/godot.zip -d "$install_dir"
+            binary="$(find "$install_dir" -maxdepth 1 -name 'Godot_v*-linux.x86_64' | head -1)"
+            chmod +x "$binary"
+            ln -sf "$binary" "$install_dir/godot"
+          fi
+          templates_dir="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          if [[ ! -f "$templates_dir/version.txt" ]]; then
+            curl -fsSL -o /tmp/templates.tpz \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+            echo "${GODOT_TEMPLATES_SHA256}  /tmp/templates.tpz" | sha256sum -c -
+            rm -rf /tmp/godot-templates
+            unzip -q -o /tmp/templates.tpz -d /tmp/godot-templates
+            mkdir -p "$templates_dir"
+            cp -r /tmp/godot-templates/templates/. "$templates_dir/"
+          fi
+          echo "$install_dir/godot" >> "$GITHUB_PATH"
+
+      - name: Import resources
+        run: godot --headless --path . --import
+
+      - name: Town smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/town_smoke.tscn 2>&1 | tee town-smoke.log
+          grep -q "TOWN SMOKE: PASS" town-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" town-smoke.log
+
+      - name: Combat smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/combat_smoke.tscn 2>&1 | tee combat-smoke.log
+          grep -q "SMOKE: PASS" combat-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" combat-smoke.log
+
+      - name: Export Linux client and dedicated server
+        run: scripts/export-builds.sh
+        env:
+          GODOT_BIN: /tmp/godot-4.7.2/godot
+
+      - name: Linux client build identity
+        run: |
+          set -o pipefail
+          ./build/linux-client/RpgGodot.x86_64 --headless -- --print-build-info \
+            | tee linux-client-build-info.log
+          grep -q '"mode":"client"' linux-client-build-info.log
+          grep -q '"protocol":1' linux-client-build-info.log
+
+      - name: Linux dedicated server build identity
+        run: |
+          set -o pipefail
+          ./build/linux-server/rpg-godot-server.x86_64 --headless -- --print-build-info \
+            | tee linux-server-build-info.log
+          grep -q '"mode":"dedicated_server"' linux-server-build-info.log
+          grep -q '"protocol":1' linux-server-build-info.log
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpg-godot-linux-${{ github.run_number }}
+          path: |
+            build/linux-client/**
+            build/linux-server/**
+            linux-client-build-info.log
+            linux-server-build-info.log
+          if-no-files-found: error
+
+      - name: Upload smoke logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-smoke-logs-${{ github.run_number }}
+          path: |
+            town-smoke.log
+            combat-smoke.log
+          if-no-files-found: ignore
+
+  windows-export:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache pinned Godot toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\godot-4.7.2
+            C:\Users\runneradmin\AppData\Roaming\Godot\export_templates\4.7.2.stable
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_WINDOWS_SHA256 }}-${{ env.GODOT_TEMPLATES_SHA256 }}
+
+      - name: Install pinned Godot editor and export templates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installDir = "C:\godot-4.7.2"
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+          $editor = Join-Path $installDir "Godot_v4.7.2-stable_win64_console.exe"
+          if (-not (Test-Path $editor)) {
+            Invoke-WebRequest -UseBasicParsing -OutFile "$env:TEMP\godot.zip" `
+              "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_win64.exe.zip"
+            $hash = (Get-FileHash "$env:TEMP\godot.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne "$env:GODOT_WINDOWS_SHA256") { throw "Godot editor hash mismatch: $hash" }
+            Expand-Archive -Path "$env:TEMP\godot.zip" -DestinationPath $installDir -Force
+          }
+
+          $templatesDir = Join-Path $env:APPDATA "Godot\export_templates\4.7.2.stable"
+          if (-not (Test-Path (Join-Path $templatesDir "version.txt"))) {
+            Invoke-WebRequest -UseBasicParsing -OutFile "$env:TEMP\templates.zip" `
+              "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
+            $hash = (Get-FileHash "$env:TEMP\templates.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne "$env:GODOT_TEMPLATES_SHA256") { throw "Godot templates hash mismatch: $hash" }
+            Expand-Archive -Path "$env:TEMP\templates.zip" -DestinationPath "$env:TEMP\godot-templates" -Force
+            New-Item -ItemType Directory -Force -Path $templatesDir | Out-Null
+            Copy-Item "$env:TEMP\godot-templates\templates\*" $templatesDir -Recurse -Force
+          }
+
+      - name: Import resources
+        shell: pwsh
+        run: |
+          & "C:\godot-4.7.2\Godot_v4.7.2-stable_win64_console.exe" --headless --path . --import
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Export Windows client
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/windows-client | Out-Null
+          & "C:\godot-4.7.2\Godot_v4.7.2-stable_win64_console.exe" --headless --path . `
+            --export-release "Windows Client" build/windows-client/RpgGodot.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Windows client build identity
+        shell: pwsh
+        run: |
+          $outFile = Join-Path $env:RUNNER_TEMP "windows-client-build-info.out.txt"
+          $errFile = Join-Path $env:RUNNER_TEMP "windows-client-build-info.err.txt"
+          $proc = Start-Process -FilePath "build\windows-client\RpgGodot.exe" `
+            -ArgumentList "--headless", "--", "--print-build-info" -Wait -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+          $output = Get-Content -Path $outFile -Raw
+          Write-Host $output
+          if ($proc.ExitCode -ne 0) { throw "Windows client exited with $($proc.ExitCode)" }
+          if ($output -notmatch '"mode":"client"') { throw "Windows client did not report client mode" }
+          if ($output -notmatch '"protocol":1') { throw "Windows client did not report protocol 1" }
+          $output | Out-File -FilePath "windows-client-build-info.log" -Encoding utf8
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpg-godot-windows-${{ github.run_number }}
+          path: |
+            build/windows-client/**
+            windows-client-build-info.log
+          if-no-files-found: error

@@ -23,6 +23,8 @@ namespace Launcher.Core
         public bool IsWorkingTreeClean { get; set; }
         public bool IsMainBranch { get; set; }
         public bool IsOperationInProgress { get; set; }
+        public int? AheadBy { get; set; }
+        public int? BehindBy { get; set; }
         public bool IsGameOrEditorRunning { get; set; }
 
         public LauncherFacts Copy()
@@ -42,6 +44,8 @@ namespace Launcher.Core
             copy.IsWorkingTreeClean = IsWorkingTreeClean;
             copy.IsMainBranch = IsMainBranch;
             copy.IsOperationInProgress = IsOperationInProgress;
+            copy.AheadBy = AheadBy;
+            copy.BehindBy = BehindBy;
             copy.IsGameOrEditorRunning = IsGameOrEditorRunning;
             return copy;
         }

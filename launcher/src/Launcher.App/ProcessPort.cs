@@ -18,6 +18,28 @@ namespace Launcher.App
                    (TimeoutMilliseconds / 1000) + "s timeout).";
         }
 
+        // Opens the chosen checkout in Windows Explorer without a shell menu
+        // and without inheriting the launcher's console. The core gates the
+        // call; the path is quoted so spaces in the folder are safe.
+        public void OpenFolder(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+            string folder = path.Trim();
+            // Windows folder names cannot contain a quote; refusing one keeps a
+            // corrupt setting from turning into extra explorer arguments.
+            if (folder.IndexOf('"') >= 0)
+            {
+                throw new ArgumentException("The repository path contains an invalid character.");
+            }
+            ProcessStartInfo start = new ProcessStartInfo("explorer.exe", "\"" + folder + "\"");
+            start.UseShellExecute = false;
+            start.CreateNoWindow = true;
+            Process.Start(start);
+        }
+
         public string ReadEngineVersion(string executablePath)
         {
             try

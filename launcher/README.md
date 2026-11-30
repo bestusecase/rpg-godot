@@ -104,3 +104,22 @@ Git. If no usable Git is found, the snapshot stays in `PrerequisitesMissing`,
 setup is disabled (and setup steps refuse to start), and
 `PrerequisiteDownloadLabel` / `PrerequisiteDownloadUrl` carry the GitHub Desktop
 link so the window can offer it before any download begins.
+
+## Live status and Open Folder (issue #61)
+
+`LauncherStatus` now carries `AheadBy` / `BehindBy` (both `null` when Git cannot
+report an upstream, with `HasAheadBehind` for a single check) alongside the
+branch, clean/dirty flag, repository path, installed/required engine versions,
+and `LauncherSnapshot.LauncherVersion`. Every disabled action has a sentence
+through `WhyDisabled(action)`: the state's general reason with the action name,
+or a specific reason such as the Update guard's branch/dirty/operation/running
+explanation.
+
+`RefreshStatus()` re-reads the checkout through `IGitPort.InspectRepository`
+(read-only) and updates branch, clean/dirty, tracking counts, and in-progress
+operation facts. The window calls it on `Activated`, so work done in GitHub
+Desktop appears without a restart; an in-progress setup is left alone and a
+failure is never silently cleared. `OpenFolder()` asks `IProcessPort` to open
+`Status.RepositoryPath` in Explorer only while `OpenFolder` is enabled; the
+window simply renders the returned snapshot. Status, disabled reasons, and Open
+Folder are covered by `StatusScenarioTests` through the facade with fake ports.

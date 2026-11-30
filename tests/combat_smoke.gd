@@ -51,6 +51,7 @@ func _run() -> void:
 	await _test_sprint_jump()
 	await _test_dash_directions()
 	await _test_dash_slide()
+	await _test_dash_carry_slight_up()
 	await _test_vertical_hit_bands()
 	await _test_air_slash()
 	await _test_enemy_jump_over_swing()
@@ -68,6 +69,7 @@ func _run() -> void:
 	await _test_vertical_return_to_post()
 	await _test_attack_cover()
 	await _test_dash_carry_wall_block()
+	await _test_dash_carry_tier_edge()
 	await _test_enemy_vertical_band()
 	await _test_vertical_death_flow()
 	await _test_vertical_clear_flow()
@@ -901,6 +903,40 @@ func _test_dash_slide() -> void:
 	await _reset_all()
 
 
+func _test_dash_carry_slight_up() -> void:
+	await _reset_all()
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	grunt.global_position = Vector3(0.0, 0.05, -4.0)
+	grunt.health = 80.0
+	grunt.state = EnemyScript.State.IDLE
+	grunt.velocity = Vector3.ZERO
+	grunt.knockback = Vector3.ZERO
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.camera_yaw.rotation.y = 0.0
+	player._pitch = deg_to_rad(5.0)
+	player.camera_pitch.rotation.x = player._pitch
+	player._skill_cooldowns[0] = 0.0
+	await _wait(0.1)
+
+	Input.action_press("skill_1")
+	await _wait(0.02)
+	Input.action_release("skill_1")
+
+	# The carried grunt must ride the launch at the player's height, not be
+	# pinned to the floor below the carry spot.
+	var max_grunt_y := -INF
+	for _i in range(20):
+		await get_tree().physics_frame
+		max_grunt_y = maxf(max_grunt_y, grunt.global_position.y)
+
+	_check(max_grunt_y > 0.3, "carried grunt rides the slight-up dash (max y=%.2f)" % max_grunt_y)
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	await _wait(0.4)
+	await _reset_all()
+
+
 func _test_vertical_hit_bands() -> void:
 	await _reset_all()
 	var high: Node = _enemy("Grunt2")
@@ -1207,6 +1243,33 @@ func _test_dash_carry_wall_block() -> void:
 	_check(grunt.is_stunned(), "the blocked dash releases the grunt stunned")
 	_check(not player.is_carrying_enemies(), "the blocked dash clears the carried list")
 	_check(grunt.global_position.x < 12.0, "carried grunt is not ejected through the pillar (x=%.2f)" % grunt.global_position.x)
+
+
+func _test_dash_carry_tier_edge() -> void:
+	var grunt: Node = _enemy("Grunt1")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.0, 2.25, -15.5), EnemyScript.State.IDLE, false)
+	await _teleport_player(Vector3(0.0, 2.25, -14.0), 0.0)
+	player._skill_cooldowns[0] = 0.0
+	await _wait(0.1)
+
+	Input.action_press("skill_1")
+	await _wait(0.02)
+	Input.action_release("skill_1")
+	await _wait(0.25)
+
+	_check(player.get_active_skill_slot() == 0, "dash is still running over the tier edge")
+	_check(player.global_position.y > 1.9, "player flies over the drop at tier height (y=%.2f)" % player.global_position.y)
+	_check(grunt.state == EnemyScript.State.CARRIED, "grunt is still carried mid-dash")
+	_check(
+		grunt.global_position.distance_to(player.global_position) < 2.0,
+		"carried grunt stays with the player over the drop (d=%.2f)" % grunt.global_position.distance_to(player.global_position)
+	)
+	_check(
+		absf(grunt.global_position.y - player.global_position.y) < 0.5,
+		"carried grunt keeps the player's height over the drop (dy=%.2f)" % (grunt.global_position.y - player.global_position.y)
+	)
+	await _wait(0.4)
 
 
 func _test_enemy_vertical_band() -> void:

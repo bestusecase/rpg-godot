@@ -170,6 +170,11 @@ namespace Launcher.Core.Tests
         public string LastManifestPath { get; private set; }
         public readonly HashSet<string> ExistingFiles =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public string MainScene { get; set; } = string.Empty;
+        public string GameLogPathValue { get; set; } =
+            @"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\logs\game-test.log";
+        public string LastMainScenePath { get; private set; }
+        public readonly List<string> CreatedGameLogPaths = new List<string>();
 
         public string LastSavedSetting
         {
@@ -241,6 +246,20 @@ namespace Launcher.Core.Tests
             return ManifestText;
         }
 
+        public string ReadMainScene(string repositoryPath)
+        {
+            Operations.Add("read-main-scene");
+            LastMainScenePath = repositoryPath;
+            return MainScene;
+        }
+
+        public string CreateGameLogPath()
+        {
+            Operations.Add("create-game-log");
+            CreatedGameLogPaths.Add(GameLogPathValue);
+            return GameLogPathValue;
+        }
+
         public string EngineInstallPath(string version)
         {
             return System.IO.Path.Combine(@"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\engines", version);
@@ -302,6 +321,11 @@ namespace Launcher.Core.Tests
             LastCommitStaging = stagingPath;
             LastCommitVersion = versionPath;
             ExistingDirectories.Add(versionPath);
+            // A committed install carries the verified executables with it.
+            for (int i = 0; i < LastExtractedEntries.Count; i++)
+            {
+                ExistingFiles.Add(EngineExecutablePath(versionPath, LastExtractedEntries[i]));
+            }
         }
 
         public void DeleteFile(string path)
@@ -330,6 +354,12 @@ namespace Launcher.Core.Tests
         public string Description { get; set; } = "DIAG-PROC: fake process probe";
         public string EngineVersionOutput { get; set; } = "4.7.2.stable.official.[96d4f267e]";
         public readonly List<string> VersionChecks = new List<string>();
+        public int LaunchCalls { get; private set; }
+        public GameLaunchRequest LastLaunchRequest { get; private set; }
+        public GameProcessHandle LastHandle { get; private set; }
+        public int StatusChecks { get; private set; }
+        public bool GameHasExited { get; set; }
+        public int GameExitCode { get; set; }
         public int OpenFolderCalls { get; private set; }
         public string LastOpenedFolder { get; private set; }
         public bool OpenFolderThrows { get; set; }
@@ -350,6 +380,28 @@ namespace Launcher.Core.Tests
             Operations.Add("verify-version");
             VersionChecks.Add(executablePath);
             return EngineVersionOutput;
+        }
+
+        public GameProcessHandle LaunchGame(GameLaunchRequest request)
+        {
+            Operations.Add("launch-game");
+            LaunchCalls++;
+            LastLaunchRequest = request;
+            LastHandle = new GameProcessHandle(4242 + LaunchCalls);
+            return LastHandle;
+        }
+
+        public GameProcessStatus GetGameProcessStatus(GameProcessHandle handle)
+        {
+            Operations.Add("check-game-process");
+            StatusChecks++;
+            if (handle == null)
+            {
+                return GameProcessStatus.Exited(null);
+            }
+            return GameHasExited
+                ? GameProcessStatus.Exited(GameExitCode)
+                : GameProcessStatus.Running();
         }
 
         public string Describe()

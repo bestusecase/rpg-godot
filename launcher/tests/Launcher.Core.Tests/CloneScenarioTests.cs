@@ -164,7 +164,7 @@ namespace Launcher.Core.Tests
         public void CloneFailure_NamesTheStepPointsToTheLogAndCanBeRetried()
         {
             TestPorts ports = ConfiguredPorts();
-            ports.Git.NextCloneOutcome = CloneOutcome.Failed(
+            ports.Git.NextCloneOutcome = CloneOutcome.Failure(
                 "fatal: unable to access the repository: Could not resolve host");
             LauncherCore core = CreateCore(ports);
             core.InitializeRepositoryFolder();
@@ -183,7 +183,7 @@ namespace Launcher.Core.Tests
             Assert.Contains("Retry", failed.Reason);
             Assert.Equal(LauncherState.SetupNeeded, core.Retry().State);
 
-            ports.Git.NextCloneOutcome = CloneOutcome.Succeeded("done");
+            ports.Git.NextCloneOutcome = CloneOutcome.Success("done");
             LauncherSnapshot recovered = core.CloneRepository(
                 ChosenFolder, new ProgressCapture(), CancellationToken.None);
 
@@ -197,7 +197,7 @@ namespace Launcher.Core.Tests
         {
             TestPorts ports = ConfiguredPorts();
             CancellationTokenSource cancellation = new CancellationTokenSource();
-            ports.Git.NextCloneOutcome = CloneOutcome.Canceled();
+            ports.Git.NextCloneOutcome = CloneOutcome.Cancellation();
             ports.Git.DuringClone = delegate { cancellation.Cancel(); };
             LauncherCore core = CreateCore(ports);
             core.InitializeRepositoryFolder();

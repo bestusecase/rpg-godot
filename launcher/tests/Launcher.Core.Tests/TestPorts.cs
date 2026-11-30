@@ -29,7 +29,7 @@ namespace Launcher.Core.Tests
         public GitDiscoveryResult Discovery { get; set; } = GitDiscoveryResult.NotFound(false);
         public int DiscoverCalls { get; private set; }
         public RepositoryInspection Inspection { get; set; } = RepositoryInspection.NotRepository();
-        public CloneOutcome NextCloneOutcome { get; set; } = CloneOutcome.Succeeded("done");
+        public CloneOutcome NextCloneOutcome { get; set; } = CloneOutcome.Success("done");
         public Action DuringClone { get; set; }
         public bool EmitProgress { get; set; } = true;
         public int CloneCalls { get; private set; }

@@ -111,16 +111,16 @@ namespace Launcher.App
         {
             if (request == null)
             {
-                return CloneOutcome.Failed("No clone request was supplied.");
+                return CloneOutcome.Failure("No clone request was supplied.");
             }
             if (cancellationToken.IsCancellationRequested)
             {
-                return CloneOutcome.Canceled();
+                return CloneOutcome.Cancellation();
             }
             string git = UsableGit();
             if (git == null)
             {
-                return CloneOutcome.Failed("Git was not found on PATH, under Git for Windows, or under GitHub Desktop.");
+                return CloneOutcome.Failure("Git was not found on PATH, under Git for Windows, or under GitHub Desktop.");
             }
 
             string arguments = CloneArguments(request);
@@ -133,7 +133,7 @@ namespace Launcher.App
                     process.StartInfo = start;
                     if (!process.Start())
                     {
-                        return CloneOutcome.Failed("Could not start Git at " + git + ".");
+                        return CloneOutcome.Failure("Could not start Git at " + git + ".");
                     }
 
                     Task<string> stdout = process.StandardOutput.ReadToEndAsync();
@@ -150,7 +150,7 @@ namespace Launcher.App
                     string standardOutput = stdout.GetAwaiter().GetResult();
                     if (cancellationToken.IsCancellationRequested)
                     {
-                        return CloneOutcome.Canceled();
+                        return CloneOutcome.Cancellation();
                     }
                     if (process.ExitCode != 0)
                     {
@@ -160,15 +160,15 @@ namespace Launcher.App
                         {
                             error = error.Substring(error.Length - 2000);
                         }
-                        return CloneOutcome.Failed(
+                        return CloneOutcome.Failure(
                             "git clone failed (exit " + process.ExitCode + "): " + error);
                     }
-                    return CloneOutcome.Succeeded("Cloned " + request.Destination);
+                    return CloneOutcome.Success("Cloned " + request.Destination);
                 }
             }
             catch (Exception ex)
             {
-                return CloneOutcome.Failed("git clone could not run: " + ex.Message);
+                return CloneOutcome.Failure("git clone could not run: " + ex.Message);
             }
         }
 

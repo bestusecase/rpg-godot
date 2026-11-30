@@ -11,17 +11,17 @@ namespace Launcher.Core.Ports
             Message = message ?? string.Empty;
         }
 
-        public static CloneOutcome Succeeded(string message)
+        public static CloneOutcome Success(string message)
         {
             return new CloneOutcome(true, false, message);
         }
 
-        public static CloneOutcome Failed(string message)
+        public static CloneOutcome Failure(string message)
         {
             return new CloneOutcome(false, false, message);
         }
 
-        public static CloneOutcome Canceled()
+        public static CloneOutcome Cancellation()
         {
             return new CloneOutcome(false, true, "Clone canceled.");
         }

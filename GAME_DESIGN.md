@@ -19,6 +19,17 @@ The game is envisioned as a hybrid inspired by **Guild Wars 2** and
 This is a directional target rather than locked scope; the specific systems
 borrowed from each reference will be decided as they are designed.
 
+### Characters
+
+Characters are **anthropomorphic animals** presented in a
+**Disney/Pixar-inspired** visual style. The first four species planned for the
+cast are:
+
+- **Wolf**
+- **Cat**
+- **Frog**
+- **Falcon**
+
 ---
 
 ## Playable Prototype
@@ -108,13 +119,27 @@ and player actions can spawn, redirect, or resolve later events.
 **Status:** Design note — not yet implemented.
 
 The open world is interspersed with **cities belonging to different
-civilizations**. These cities act as **safe zones** where players can take a
-break from adventuring and:
+civilizations**. Cities range from **diverse, multi-species hubs** to
+**monorace settlements**, giving each its own identity. These cities act as
+**safe zones** where players can take a break from adventuring and:
 
 - Craft items.
 - Buy and sell items.
 - Unwind and prepare for the next expedition.
 
 Different civilizations provide a natural basis for distinct architecture,
-culture, and available goods, giving each city its own identity within the
-world.
+culture, and available goods.
+
+### The Wilds
+
+**Status:** Design note — not yet implemented.
+
+The lands between the cities are known as **The Wilds**. They are populated by
+loose collections of:
+
+- Tribes.
+- Families.
+- Adventurers.
+- Settlements belonging to the city-states.
+
+By default, player characters are part of The Wilds.

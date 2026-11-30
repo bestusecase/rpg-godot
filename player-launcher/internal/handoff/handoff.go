@@ -35,7 +35,9 @@ const (
 	// DefaultTTL is how long the descriptor and token remain valid.
 	DefaultTTL = 60 * time.Second
 	// DefaultHandshakeTimeout bounds how long the launcher waits for Godot.
-	DefaultHandshakeTimeout = 10 * time.Second
+	// It matches the token lifetime so a cold engine start is not killed while
+	// the token is still valid.
+	DefaultHandshakeTimeout = 60 * time.Second
 
 	tokenBytes     = 32
 	maxHelloBytes  = 512

@@ -141,7 +141,7 @@ func renderScreen(w io.Writer, state *shell.State) {
 		fmt.Fprintln(w, "Offline play will run the same local services against an isolated database.")
 	case shell.ScreenDiagnostics:
 		fmt.Fprintf(w, "Launcher: %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
-		fmt.Fprintln(w, "Handoff: loopback-only, single-use, 60-second token lifetime")
+		fmt.Fprintln(w, "Handoff: loopback-only, single-use, 60-second token lifetime and handshake deadline")
 		fmt.Fprintln(w, "Credentials: not handled by this shell")
 	}
 	if state.Started() {

@@ -100,9 +100,7 @@ func _perform(descriptor_path: String) -> Dictionary:
 
 
 func _descriptor_path_from_args() -> String:
-	var args := OS.get_cmdline_user_args()
-	args.append_array(OS.get_cmdline_args())
-	for arg in args:
+	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--handoff-file="):
 			return arg.substr("--handoff-file=".length())
 	return ""

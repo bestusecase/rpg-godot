@@ -10,6 +10,8 @@ import (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	os.Exit(app.MainContext(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	code := app.MainContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	// os.Exit skips deferred calls, so release the signal handler explicitly.
+	stop()
+	os.Exit(code)
 }

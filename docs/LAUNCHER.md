@@ -85,15 +85,19 @@ The launcher invokes Godot as:
 <godot> --path <game-dir> [engine args] -- --handoff-file=<descriptor> --launcher-mode=<online|offline>
 ```
 
-Godot reads `OS.get_cmdline_user_args()` for `--handoff-file=`. The GDScript
-stub is `scripts/net/handoff_client.gd`.
+Godot reads `OS.get_cmdline_user_args()` for `--handoff-file=`. The
+`HandoffBootstrap` autoload (`scripts/net/handoff_bootstrap.gd`) runs the
+GDScript client (`scripts/net/handoff_client.gd`) on startup whenever that
+argument is present. Without the argument (editor runs, `./run.sh`, smoke
+tests) the autoload stays inert. A missing, expired, or denied descriptor makes
+the game exit nonzero so the launcher reports a failed start.
 
 1. Godot checks that the descriptor exists, is at most 4 KiB, and has the
    supported version and protocol. It rejects an expired or malformed
    descriptor before connecting.
 2. Godot connects to `127.0.0.1:<port>` with `StreamPeerTCP`.
 3. Godot sends exactly `HELLO rpg-godot-handoff-v1 <token>\n`.
-4. The launcher accepts one connection within 10 seconds, reads at most
+4. The launcher accepts one connection within 60 seconds, reads at most
    512 bytes, and compares the token in constant time.
 5. The launcher replies `OK\n` or `DENY\n`.
 6. On every terminal outcome the launcher removes the descriptor, removes the
@@ -139,7 +143,7 @@ Mitigations:
   environment, or logs.
 - Listener is bound explicitly to IPv4 loopback, never a public interface.
 - Single accept and single use; constant-time token comparison; short TTL
-  (60 seconds) and a 10-second handshake deadline.
+  (60 seconds) and a matching 60-second handshake deadline.
 - Descriptor and directory removed after success, denial, timeout, or normal
   shutdown.
 

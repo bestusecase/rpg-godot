@@ -22,7 +22,7 @@ The first playable slice is a 3D over-the-shoulder arena:
 - `WASD` move, mouse aim
 - `LMB` three-hit combo
 - `Shift` dodge / hold to sprint
-- `1` full-3D dash attack
+- `1` dash attack
 - `R` reload after death or clear
 - `Esc` release the mouse
 

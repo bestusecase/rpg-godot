@@ -26,8 +26,11 @@ func _ready() -> void:
 func _run() -> void:
 	await _spawn_arena()
 	await _test_combo()
+	await _test_camera_framing()
+	await _test_reticle_targeting()
 	await _test_brute_stun_rules()
 	await _test_dash_carry()
+	await _test_dash_down_aim()
 	await _test_dash_brute_exclusion()
 	await _test_dodge_iframes()
 	await _test_enemy_attack()
@@ -87,6 +90,87 @@ func _test_combo() -> void:
 	_check(brute.health == 160.0, "parked brute was not hit")
 
 
+func _test_camera_framing() -> void:
+	_park_all_except([])
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.camera_pitch.rotation.x = 0.0
+	player._pitch = 0.0
+	player._cancel_attack()
+	await _wait(0.1)
+
+	var center: Vector2 = get_viewport().get_visible_rect().size * 0.5
+	var reference := Vector2.ZERO
+	for yaw in [0.0, 1.2, 2.4, -1.7]:
+		player.camera_yaw.rotation.y = yaw
+		await _wait(0.05)
+		var screen: Vector2 = player.camera.unproject_position(player.global_position + Vector3.UP * 1.0)
+		_check(screen.x < center.x - 60.0, "character stays left of the reticle at yaw %.1f (x=%.0f)" % [yaw, screen.x])
+		_check(screen.y > center.y + 40.0, "character stays below the reticle at yaw %.1f (y=%.0f)" % [yaw, screen.y])
+		if yaw == 0.0:
+			reference = screen
+		else:
+			_check(screen.distance_to(reference) < 2.0, "character screen anchor is stable at yaw %.1f" % yaw)
+	player.camera_yaw.rotation.y = 0.0
+	await _wait(0.05)
+
+	# Strafing must not turn the body away from the aim.
+	player.camera_yaw.rotation.y = 1.0
+	Input.action_press("move_right")
+	await _wait(0.3)
+	Input.action_release("move_right")
+	await _wait(0.05)
+	var yaw_error := absf(angle_difference(player.visual.rotation.y, player.camera_yaw.rotation.y))
+	_check(yaw_error < 0.05, "character faces the camera aim while strafing (error %.3f rad)" % yaw_error)
+	player.camera_yaw.rotation.y = 0.0
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.05)
+
+
+func _test_reticle_targeting() -> void:
+	_park_all_except([])
+	player._cancel_attack()
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.camera_yaw.rotation.y = 0.0
+	player.visual.rotation.y = 0.0
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	await _wait(0.1)
+
+	var far: Node = _enemy("Grunt2")
+	var near: Node = _enemy("Grunt3")
+	far.global_position = Vector3(0.75, 0.05, -2.2)
+	near.global_position = Vector3(0.0, 0.05, -1.2)
+	far.health = 40.0
+	near.health = 40.0
+	far.state = 0
+	near.state = 0
+
+	# Aim at the far grunt's chest, as a player would.
+	var chest: Vector3 = far.global_position + Vector3.UP * 0.75
+	var to_chest: Vector3 = chest - player.camera.global_position
+	var pitch := atan2(to_chest.y, Vector2(to_chest.x, to_chest.z).length())
+	player._pitch = pitch
+	player.camera_pitch.rotation.x = pitch
+	await _wait(0.05)
+
+	var screen: Vector2 = player.camera.unproject_position(chest)
+	var center: Vector2 = get_viewport().get_visible_rect().size * 0.5
+	_check(screen.distance_to(center) < 80.0, "aimed grunt sits under the reticle")
+	_check(player.global_position.distance_to(far.global_position) > 2.0, "target is beyond the old 1.6 m light range")
+
+	await _press("attack")
+	await _wait(0.35)
+	_check(far.health == 28.0, "light hits the reticle target at range (got %.1f)" % far.health)
+	_check(near.health == 40.0, "light ignores the closer enemy that is off the reticle")
+
+	player._cancel_attack()
+	player._combo_grace = 0.0
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	await _wait(0.1)
+
+
 func _test_brute_stun_rules() -> void:
 	var brute: Node = _enemy("Brute")
 	_park_all_except([brute])
@@ -133,6 +217,34 @@ func _test_dash_carry() -> void:
 	await _press("dash_attack")
 	await _wait(0.15)
 	_check(player.global_position.distance_to(before) < 0.5, "dash cannot fire during cooldown")
+
+
+func _test_dash_down_aim() -> void:
+	await _wait_until_attack_idle()
+	var grunt: Node = _enemy("Grunt3")
+	_park_all_except([grunt])
+	grunt.health = 40.0
+	grunt.state = 0
+	grunt.global_position = Vector3(0.0, 0.05, -3.0)
+
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.velocity = Vector3.ZERO
+	player.camera_yaw.rotation.y = 0.0
+	player._pitch = deg_to_rad(-25.0)
+	player.camera_pitch.rotation.x = player._pitch
+	player._dash_cooldown = 0.0
+	await _wait(0.1)
+
+	await _press("dash_attack")
+	await _wait(0.7)
+
+	_check(player.global_position.z < -5.0, "dash still travels while aiming down (z=%.2f)" % player.global_position.z)
+	_check(grunt.health == 15.0, "downward-aimed dash damages the enemy in its path (got %.1f)" % grunt.health)
+	_check(player._dash_carried.is_empty(), "downward-aimed dash releases its carry at the endpoint")
+
+	player._pitch = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	await _wait(0.1)
 
 
 func _test_dash_brute_exclusion() -> void:

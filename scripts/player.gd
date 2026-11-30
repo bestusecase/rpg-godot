@@ -1,9 +1,9 @@
 extends CharacterBody3D
 
 ## Over-the-shoulder Warrior prototype.
-## LMB: three-hit combo (two fast single-target hits, one planted arc finisher)
+## LMB: three-hit combo (two fast reticle-targeted hits, one planted arc finisher)
 ## Shift: dodge with i-frames; hold through it to sprint
-## 1: full-3D camera-aimed dash attack that carries light enemies
+## 1: camera-aimed dash attack that carries light enemies
 
 signal health_changed(current: float, maximum: float)
 signal dash_state_changed(ratio: float, remaining: float)
@@ -29,6 +29,13 @@ const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 @export var mouse_sensitivity: float = 0.0028
 @export var min_pitch_deg: float = -70.0
 @export var max_pitch_deg: float = 75.0
+@export var turn_speed: float = 16.0
+
+@export_group("Camera")
+## The yaw/pitch pivot sits on the character so it never drifts across the
+## screen while turning. The shoulder offset is applied to the arm instead.
+@export var camera_height: float = 1.65
+@export var shoulder_offset: float = 0.75
 
 @export_group("Dodge")
 @export var dodge_distance: float = 4.0
@@ -40,8 +47,10 @@ const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 @export var light1_damage: float = 12.0
 @export var light2_damage: float = 14.0
 @export var finisher_damage: float = 35.0
-@export var light_range: float = 1.6
-@export var finisher_range: float = 2.8
+@export var light_range: float = 2.4
+@export var finisher_range: float = 3.2
+## How far from the centre reticle an enemy can be and still count as aimed at.
+@export var aim_assist_radius: float = 0.9
 @export var light_windup: float = 0.12
 @export var light_active: float = 0.10
 @export var light_recovery: float = 0.25
@@ -70,6 +79,7 @@ const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 @onready var sword_mesh: MeshInstance3D = $Visual/SwordPivot/Sword
 @onready var camera_yaw: Node3D = $CameraYaw
 @onready var camera_pitch: Node3D = $CameraYaw/CameraPitch
+@onready var spring_arm: SpringArm3D = $CameraYaw/CameraPitch/SpringArm3D
 @onready var camera: Camera3D = $CameraYaw/CameraPitch/SpringArm3D/Camera3D
 
 var health: float
@@ -107,6 +117,8 @@ func _ready() -> void:
 	health = max_health
 	_setup_visuals()
 	sword_pivot.rotation = SWORD_REST
+	camera_yaw.position = Vector3(0.0, camera_height, 0.0)
+	spring_arm.position = Vector3(shoulder_offset, 0.0, 0.0)
 	camera_pitch.rotation.x = _pitch
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -261,14 +273,7 @@ func _perform_hit() -> void:
 	var enemies := _enemies_in_range(finisher_range if _attack_index == 2 else light_range, -0.1 if _attack_index == 2 else 0.1)
 
 	if _attack_index < 2:
-		var nearest: Node = null
-		var best_distance := INF
-		for enemy in enemies:
-			var distance := global_position.distance_squared_to(enemy.global_position)
-			if distance < best_distance:
-				best_distance = distance
-				nearest = enemy
-
+		var nearest := _best_aim_target(enemies)
 		if nearest != null:
 			var dir := _flat_dir_to(nearest.global_position)
 			var damage := light1_damage if _attack_index == 0 else light2_damage
@@ -310,7 +315,9 @@ func _process_dodge(delta: float) -> void:
 func _start_dash() -> void:
 	state = State.DASH
 	_cancel_attack()
-	_dash_dir = (-camera.global_transform.basis.z).normalized()
+	# Keep the dash on the floor plane. Using the full camera vector made a
+	# downward glance drive the dash straight into the ground and stop instantly.
+	_dash_dir = _flat_camera_forward()
 	_dash_timer = dash_duration
 	_dash_cooldown = dash_cooldown_time
 	_dash_hit_ids.clear()
@@ -318,9 +325,7 @@ func _start_dash() -> void:
 	_invuln_timer = 0.0
 	velocity = Vector3.ZERO
 
-	var flat := Vector3(_dash_dir.x, 0.0, _dash_dir.z)
-	if flat.length_squared() > 0.001:
-		visual.rotation.y = _yaw_for_dir(flat.normalized())
+	visual.rotation.y = _yaw_for_dir(_dash_dir)
 
 
 func _process_dash(delta: float) -> void:
@@ -418,8 +423,10 @@ func _move(delta: float) -> void:
 	else:
 		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
 
-	if not _attack_active and input.length_squared() > 0.001:
-		_rotate_visual_toward(input, delta)
+	# Face the reticle rather than the movement stick, so strafing keeps the
+	# character aligned with the camera. Tracking stays live during windup.
+	if not _attack_active or _attack_phase == AttackPhase.WINDUP:
+		_rotate_visual_toward(_flat_camera_forward(), delta)
 
 	move_and_slide()
 
@@ -447,9 +454,9 @@ func _flat_camera_forward() -> Vector3:
 
 
 func _attack_forward() -> Vector3:
-	var forward := -visual.global_transform.basis.z
-	forward.y = 0.0
-	return forward.normalized()
+	# Attacks aim down the camera's flat forward, which is also the direction
+	# the character faces. The old visual-basis version lagged behind the mouse.
+	return _flat_camera_forward()
 
 
 func _flat_dir_to(point: Vector3) -> Vector3:
@@ -483,6 +490,49 @@ func _enemies_in_radius(radius: float) -> Array:
 	return found
 
 
+## Picks the in-range enemy closest to the centre reticle. Falls back to the
+## nearest enemy so point-blank swings still connect when the crosshair is off.
+func _best_aim_target(enemies: Array) -> Node:
+	if enemies.is_empty():
+		return null
+
+	var viewport_size := get_viewport().get_visible_rect().size
+	var screen_center := viewport_size * 0.5
+	var aim_origin := camera.project_ray_origin(screen_center)
+	var aim_dir := camera.project_ray_normal(screen_center).normalized()
+
+	var best: Node = null
+	var best_perp := INF
+	var best_distance := INF
+	for enemy in enemies:
+		var center_height: float = clampf(enemy.body_height * 0.5, 0.5, 1.2)
+		var aim_point: Vector3 = enemy.global_position + Vector3.UP * center_height
+		var perpendicular := _aim_perpendicular(aim_point, aim_origin, aim_dir)
+		if perpendicular > aim_assist_radius + enemy.body_radius:
+			continue
+		var distance := global_position.distance_squared_to(enemy.global_position)
+		if perpendicular < best_perp - 0.05 or (absf(perpendicular - best_perp) <= 0.05 and distance < best_distance):
+			best = enemy
+			best_perp = perpendicular
+			best_distance = distance
+
+	if best == null:
+		for enemy in enemies:
+			var distance := global_position.distance_squared_to(enemy.global_position)
+			if distance < best_distance:
+				best = enemy
+				best_distance = distance
+	return best
+
+
+func _aim_perpendicular(point: Vector3, origin: Vector3, dir: Vector3) -> float:
+	var to_point := point - origin
+	var along := to_point.dot(dir)
+	if along <= 0.0:
+		return INF
+	return (to_point - dir * along).length()
+
+
 func _shape_query(radius: float) -> Array:
 	var space := get_world_3d().direct_space_state
 	var params := PhysicsShapeQueryParameters3D.new()
@@ -498,7 +548,7 @@ func _shape_query(radius: float) -> Array:
 
 func _rotate_visual_toward(dir: Vector3, delta: float) -> void:
 	var target_yaw := _yaw_for_dir(dir)
-	visual.rotation.y = lerp_angle(visual.rotation.y, target_yaw, clampf(12.0 * delta, 0.0, 1.0))
+	visual.rotation.y = lerp_angle(visual.rotation.y, target_yaw, clampf(turn_speed * delta, 0.0, 1.0))
 
 
 func _yaw_for_dir(dir: Vector3) -> float:

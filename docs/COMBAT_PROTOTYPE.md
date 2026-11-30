@@ -32,17 +32,23 @@ The script uses `$HOME/Applications/godot/godot`. Override it with
 | Walk / sprint | 5.5 / 8.0 m/s |
 | Dodge | 4 m over 0.25 s, 0.35 s i-frames, 0.5 s cooldown |
 | Light 1 / 2 | 12 / 14 damage, 0.12 / 0.10 / 0.25 s windup / active / recovery |
-| Finisher | 35 damage, 0.35 / 0.12 / 0.45 s, 180° arc at 2.8 m, 4 m knockback |
+| Finisher | 35 damage, 0.35 / 0.12 / 0.45 s, 180° arc at 3.2 m, 4 m knockback |
 | Dash attack | 25 damage, 8 m over 0.3 s, 3 s cooldown, 1.2 m hit radius |
 
-- Lights target the nearest enemy inside a 1.6 m front sphere. The finisher hits
-  everything in its arc.
+- Lights target the enemy closest to the centre reticle within a 2.4 m front
+  sphere, with 0.9 m of aim assist. The finisher hits everything in its 3.2 m
+  forward arc.
+- The character always faces the camera aim, including while strafing.
 - Light attacks allow strafing at 60% walk speed. The finisher is planted.
 - Dodge cancels an attack during windup or recovery, never during active damage
   frames.
 - Combo window is 0.6 s after recovery; attack inputs buffer for 0.3 s.
-- Dash attack is aimed with the full camera vector (pitch included), locks its
-  direction on press, and works mid-air. Gravity resumes when it ends.
+- The camera yaw pivot sits on the character and the shoulder offset is applied
+  to the spring arm, so the character stays anchored to the lower-left of the
+  reticle instead of drifting across the screen while turning.
+- Dash attack follows the flat camera aim (pitch is ignored, so looking down
+  never drives it into the floor), locks its direction on press, and works
+  mid-air. Gravity resumes when it ends.
 - The dash scoops every light enemy it contacts, carries them with collision
   disabled, and releases them at the endpoint or when the player hits geometry.
   The brute is never carried.
@@ -97,7 +103,9 @@ godot --headless --path . res://tests/combat_smoke.tscn
 ```
 
 The smoke test covers combo targeting, the finisher arc, brute stun rules,
-dash damage/carry/release, cooldown gating, dodge i-frames, and both end screens.
+dash damage/carry/release, downward-aimed dash movement, camera framing across
+yaw angles, reticle-based light targeting, cooldown gating, dodge i-frames, and
+both end screens.
 
 ## Deferred
 

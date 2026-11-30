@@ -31,6 +31,7 @@ func _run() -> void:
 	await _test_hit_zone_nodes()
 	await _test_skill_resources()
 	await _test_combo()
+	await _test_basic_attack_movement()
 	await _test_light_hit_zones()
 	await _test_camera_framing()
 	await _test_reticle_targeting()
@@ -203,6 +204,47 @@ func _test_combo() -> void:
 	_check(grunt3.health == 45.0, "finisher hits grunt 3 in the arc (got %.1f)" % grunt3.health)
 	_check(not grunt2.is_stunned(), "finisher does not stun the grunts")
 	_check(brute.health == 320.0, "parked brute was not hit")
+
+
+func _test_basic_attack_movement() -> void:
+	await _reset_all()
+	_park_all_except([])
+	var start_pos: Vector3 = player.global_position
+	Input.action_press("move_forward")
+	player._start_attack(2)
+	await _wait(0.25)
+	var horizontal := Vector2(player.velocity.x, player.velocity.z).length()
+	_check(
+		horizontal >= 2.8 and horizontal <= 3.6,
+		"greatsword finisher moves near 60%% walk speed (got %.2f m/s)" % horizontal
+	)
+	var moved := Vector2(
+		player.global_position.x - start_pos.x,
+		player.global_position.z - start_pos.z
+	).length()
+	_check(moved > 0.1, "greatsword finisher keeps the player moving (moved %.2f m)" % moved)
+	_check(player.is_attacking(), "greatsword finisher is still active while strafing")
+	Input.action_release("move_forward")
+
+	await _reset_all()
+	await _select_bow()
+	start_pos = player.global_position
+	Input.action_press("move_forward")
+	player._start_attack(2)
+	await _wait(0.2)
+	horizontal = Vector2(player.velocity.x, player.velocity.z).length()
+	_check(
+		horizontal >= 2.8 and horizontal <= 3.6,
+		"bow heavy moves near 60%% walk speed (got %.2f m/s)" % horizontal
+	)
+	moved = Vector2(
+		player.global_position.x - start_pos.x,
+		player.global_position.z - start_pos.z
+	).length()
+	_check(moved > 0.1, "bow heavy keeps the player moving (moved %.2f m)" % moved)
+	_check(player.is_attacking(), "bow heavy is still active while strafing")
+	Input.action_release("move_forward")
+	await _reset_all()
 
 
 func _test_light_hit_zones() -> void:

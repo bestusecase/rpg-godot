@@ -40,7 +40,7 @@ enum VisualStyle {
 @export var finisher_windup: float = 0.35
 @export var finisher_active: float = 0.12
 @export var finisher_recovery: float = 0.45
-## Horizontal speed multiplier while the first two attacks are active.
+## Horizontal speed multiplier while any basic attack is active.
 @export var light_strafe_multiplier: float = 0.6
 @export var light_stun: float = 0.0
 @export var finisher_stun: float = 0.0

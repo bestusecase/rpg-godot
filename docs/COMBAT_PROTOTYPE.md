@@ -86,7 +86,7 @@ and the hotbar reads the active weapon's arrays when you swap back.
 | Finisher | 35 damage, 0.35 / 0.12 / 0.45 s, 180° arc at 3.2 m, 10 m/s push |
 | Air slash | 12 damage, 2.5 knockback, one per airtime |
 | Lights | 2.4 m front sphere, 0.9 m aim assist, 2.5 m/s push |
-| Strafing | Lights at 60% walk speed; finisher planted |
+| Strafing | All three hits at 60% walk speed |
 | Stun | None on the basic combo |
 
 - Lights target the enemy closest to the centre reticle within their front
@@ -105,7 +105,7 @@ and the hotbar reads the active weapon's arrays when you swap back.
 | Heavy | 30 damage, 0.30 / 0.10 / 0.35 s, 5 m/s push, stops at the first enemy |
 | Arrow | 45 m/s, no gravity drop, no aim assist or homing |
 | Lifetime | 3 s safety valve; arrows otherwise fly until they hit something |
-| Strafing | Lights at 60% walk speed; heavy planted |
+| Strafing | All three hits at 60% walk speed |
 | Stun | None on the basic combo |
 | Air attack | Airborne LMB continues the normal combo; the bow has no air slash |
 

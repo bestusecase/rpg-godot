@@ -23,9 +23,9 @@ position = Vector3(4, 0.05, -8)
 
 [node name="Brute" parent="." instance=ExtResource("3_enemy")]
 position = Vector3(0, 0.05, 8)
-max_health = 160.0
+max_health = 320.0
 move_speed = 2.4
-damage = 20.0
+damage = 40.0
 attack_range = 2.4
 windup_time = 0.9
 active_time = 0.2

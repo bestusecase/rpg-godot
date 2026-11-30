@@ -110,6 +110,24 @@ state is `Running` and both Play and Update are disabled; on exit the launcher
 returns to `Ready` with the code and log still recorded. The window polls once a
 second while a game it started is alive.
 
+## Open Editor and launcher-owned processes (issue #58)
+
+`OpenEditor()` runs the manifest's **editor** executable with
+`--path <checkout> --editor`, so the pinned editor opens the current checkout in
+editor mode instead of running the configured main scene. It shares Play's
+offline safety checks (validated manifest, verified engine version at launch
+time, fresh per-launch log, recorded command) and the same process port: the
+window no longer presses Play and Open Editor separately wired to different
+tracking paths.
+
+Both game and editor launches are tracked through the same handle. While any
+launcher-started process is alive, Play and Open Editor are both disabled with a
+"still running" reason, duplicate presses launch nothing, and Update stays
+blocked. `RefreshStatus()` — the method the window calls on `Activated` — also
+polls that process, so closing the editor or game while GitHub Desktop has focus
+is reflected when the launcher window is activated. The per-launch command and
+exit code remain visible after the return to `Ready`.
+
 ## Git prerequisites
 
 `DiscoverGit()` asks `IGitPort.Discover()` for a `GitDiscoveryResult` and

@@ -1,8 +1,9 @@
 namespace Launcher.Core.Ports
 {
-    // The exact command Play asks the process port to run. The core builds it
-    // from the validated manifest and the current checkout; the adapter only
-    // starts it and redirects its output. No UI or process types cross here.
+    // The exact command a Play or Open Editor press asks the process port to
+    // run. The core builds it from the validated manifest and the current
+    // checkout; the adapter only starts it and redirects its output. No UI or
+    // process types cross here.
     public sealed class GameLaunchRequest
     {
         public GameLaunchRequest(

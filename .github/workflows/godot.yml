@@ -88,7 +88,7 @@ jobs:
           ./build/linux-client/RpgGodot.x86_64 --headless -- --print-build-info \
             | tee linux-client-build-info.log
           grep -q '"build":"0.1.0"' linux-client-build-info.log
-          grep -q '"mode":"client"}' linux-client-build-info.log
+          grep -q '"mode":"client"' linux-client-build-info.log
           grep -q '"protocol":1}' linux-client-build-info.log
 
       - name: Linux dedicated server build identity
@@ -97,7 +97,7 @@ jobs:
           ./build/linux-server/rpg-godot-server.x86_64 --headless -- --print-build-info \
             | tee linux-server-build-info.log
           grep -q '"build":"0.1.0"' linux-server-build-info.log
-          grep -q '"mode":"dedicated_server"}' linux-server-build-info.log
+          grep -q '"mode":"dedicated_server"' linux-server-build-info.log
           grep -q '"protocol":1}' linux-server-build-info.log
 
       - name: Upload Linux artifacts

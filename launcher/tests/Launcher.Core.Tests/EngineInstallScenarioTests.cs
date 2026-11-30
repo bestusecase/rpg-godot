@@ -381,7 +381,7 @@ namespace Launcher.Core.Tests
             string versionPath = ports.FileSystem.EngineInstallPath("4.7.2");
             ports.FileSystem.ExistingDirectories.Add(versionPath);
             ports.FileSystem.ExistingFiles.Add(
-                ports.FileSystem.EngineExecutablePath("4.7.2", EditorExe));
+                ports.FileSystem.EngineExecutablePath(versionPath, EditorExe));
             LauncherCore core = CreateCore(ports);
             core.ReadEngineManifest();
 

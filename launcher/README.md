@@ -21,7 +21,18 @@ dotnet test tests/Launcher.Core.Tests/Launcher.Core.Tests.csproj -c Release
 ```
 
 CI (`.github/workflows/launcher-windows.yml`) builds, tests, publishes, runs the
-headless smoke test, and uploads a PR artifact. Releases are a separate ticket.
+headless smoke test, and uploads a PR artifact.
+
+## Release (issue #63)
+
+Pushing a `launcher-v*` tag runs the same Windows build and then a release job
+that publishes the stable-named `RpgGodotLauncher.exe` and its
+`RpgGodotLauncher.exe.sha256` checksum from that artifact. Tags containing
+`-rc`, `-beta`, or `-pre` are marked prerelease. Release notes come from
+`launcher/RELEASE_NOTES.md` and explain the unsigned SmartScreen warning and the
+manual fallback. The tag version is embedded in the executable and checked
+against `--self-test` before publishing; there is no launcher self-update.
+
 
 ## Public core seam for later tickets
 

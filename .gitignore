@@ -26,6 +26,11 @@ mono_crash.*.json
 # Agent worktrees created inside the repo
 .worktrees/
 
+# Go player launcher build output
+/player-launcher/dist/
+/player-launcher/player-launcher
+/player-launcher/player-launcher.exe
+
 # Generated content-validation fixtures (the test cleans these up)
 /tests/.content_registry_tmp/
 

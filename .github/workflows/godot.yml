@@ -86,6 +86,13 @@ jobs:
       - name: Content manifest validation
         run: godot --headless --path . -s res://scripts/content/validate_content_cli.gd
 
+      - name: Handoff smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/handoff_smoke.tscn 2>&1 | tee handoff-smoke.log
+          grep -q "HANDOFF SMOKE: PASS" handoff-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" handoff-smoke.log
+
       - name: Export Linux client and dedicated server
         run: scripts/export-builds.sh
         env:
@@ -129,6 +136,7 @@ jobs:
           path: |
             town-smoke.log
             combat-smoke.log
+            handoff-smoke.log
             content-smoke.log
           if-no-files-found: ignore
 

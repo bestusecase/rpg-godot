@@ -57,7 +57,7 @@ jobs:
             mkdir -p "$templates_dir"
             cp -r /tmp/godot-templates/templates/. "$templates_dir/"
           fi
-          echo "$install_dir/godot" >> "$GITHUB_PATH"
+          echo "$install_dir" >> "$GITHUB_PATH"
 
       - name: Import resources
         run: godot --headless --path . --import

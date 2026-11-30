@@ -47,6 +47,7 @@ func _run() -> void:
 	await _test_hit_zone_cancels()
 	await _test_hotbar()
 	await _test_dodge_iframes()
+	await _test_dodge_charges()
 	await _test_health_regen()
 	await _test_enemy_attack()
 	await _test_enemy_hit_zones()
@@ -456,6 +457,78 @@ func _test_dodge_iframes() -> void:
 	await _wait(0.4)
 	player.take_damage(10.0, Vector3.ZERO)
 	_check(player.health == 90.0, "damage lands after i-frames expire")
+
+
+func _test_dodge_charges() -> void:
+	await _reset_all()
+	_check(
+		is_equal_approx(player.dodge_charge_time, 4.0),
+		"dodge charge time defaults to 4 s"
+	)
+	_check(player.dodge_max_charges == 2, "dodge exports two maximum charges")
+	_check(player.get_dodge_charges() == 2, "dodge starts with both charges")
+	_check(hud.dodge_pips.charges == 2, "HUD shows two full dodge pips")
+
+	var default_charge_time: float = player.dodge_charge_time
+	player.dodge_charge_time = 2.0
+	player._dodge_charges = player.dodge_max_charges
+	player._dodge_recharge_timer = 0.0
+	player._dodge_cooldown = 0.0
+	await _wait(0.1)
+
+	await _press("dodge")
+	_check(player.get_dodge_charges() == 1, "first dodge spends one charge")
+	_check(hud.dodge_pips.charges == 1, "HUD drops one dodge pip after the first dodge")
+
+	# The next press lands well inside the 0.5 s gate.
+	await _press("dodge")
+	_check(player.get_dodge_charges() == 1, "immediate second dodge is blocked by the 0.5 s gate")
+	_check(player._dodge_cooldown > 0.0, "the 0.5 s gate is still running after the blocked dodge")
+
+	await _wait(0.35)
+	await _press("dodge")
+	_check(player.get_dodge_charges() == 0, "second dodge after the gate spends the last charge")
+	_check(
+		player._dodge_recharge_timer > 0.5,
+		"spending the second charge keeps the shared recharge progress"
+	)
+	_check(hud.dodge_pips.charges == 0, "HUD shows both dodge pips spent")
+	_check(
+		hud.dodge_pips.recharge_ratio > 0.0 and hud.dodge_pips.recharge_ratio < 1.0,
+		"the recharging dodge pip shows partial fill"
+	)
+
+	# Let the dodge and its gate end before testing the zero-charge block.
+	await _wait(0.4)
+	await _press("dodge")
+	_check(player.get_dodge_charges() == 0, "third dodge is blocked at zero charges")
+	_check(player._dodge_timer <= 0.0, "third dodge did not start while out of charges")
+
+	var waited := 0.0
+	while player.get_dodge_charges() < 1 and waited < 3.0:
+		await _wait(0.05)
+		waited += 0.05
+	_check(player.get_dodge_charges() == 1, "first charge returns after one interval")
+	_check(hud.dodge_pips.charges == 1, "HUD shows the first returned charge")
+	_check(
+		hud.dodge_pips.recharge_ratio < 0.35,
+		"HUD starts a fresh fill for the second charge"
+	)
+
+	await _wait(0.8)
+	_check(
+		player.get_dodge_charges() == 1,
+		"second charge waits for another full interval"
+	)
+
+	waited = 0.0
+	while player.get_dodge_charges() < 2 and waited < 3.0:
+		await _wait(0.05)
+		waited += 0.05
+	_check(player.get_dodge_charges() == 2, "second charge returns after the next interval")
+	_check(hud.dodge_pips.charges == 2, "HUD shows both charges when full")
+
+	player.dodge_charge_time = default_charge_time
 
 
 func _test_health_regen() -> void:
@@ -2451,6 +2524,8 @@ func _reset_all() -> void:
 	player._invuln_timer = 0.0
 	player._dodge_cooldown = 0.0
 	player._dodge_timer = 0.0
+	player._dodge_charges = player.dodge_max_charges
+	player._dodge_recharge_timer = 0.0
 	player._cancel_storm_aim()
 	player._cancel_attack()
 	player._cancel_air_slash()

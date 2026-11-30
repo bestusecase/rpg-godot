@@ -31,7 +31,7 @@ scene:
 | Mouse | Aim the camera and attacks |
 | `Space` | Jump; press again in midair for the single air jump |
 | `LMB` | Equipped weapon's three-hit combo; greatsword air slash or airborne bow combo |
-| `Shift` | Press: dodge with i-frames. Hold: sprint after the dodge |
+| `Shift` | Press: dodge with i-frames (2 charges, 4 s each). Hold: sprint after the dodge |
 | `1`–`5` | Equipped weapon's skills (see below) |
 | `X` | Swap between the greatsword and bow |
 | `R` | Reload the arena on the death / clear screen |
@@ -48,11 +48,13 @@ scene:
 | Air jump | one per airtime, ~1.2 m additional apex |
 | Double jump | ~2.7 m total; resets only on landing |
 | Coyote / jump buffer | 0.1 s / 0.1 s |
-| Dodge | 4 m over 0.25 s, 0.35 s i-frames, 0.5 s cooldown |
+| Dodge | 4 m over 0.25 s, 0.35 s i-frames, 2 charges, 4 s per charge, 0.5 s minimum between dodges |
 
 - The character always faces the camera aim, including while strafing.
 - Dodge cancels an attack during windup or recovery, never during active damage
-  frames. Dodge remains ground-only.
+  frames. Dodge remains ground-only. It starts with two charges and refills one
+  charge every 4 s; the shared refill timer keeps running while dodging, using
+  skills, and airborne, and sprinting still works at zero charges.
 - Combo window is 0.6 s after recovery; attack inputs buffer for 0.3 s.
 - The camera yaw pivot sits on the character and the shoulder offset is applied
   to the spring arm, so the character stays anchored to the lower-left of the

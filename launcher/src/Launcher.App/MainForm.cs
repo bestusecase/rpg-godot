@@ -11,8 +11,9 @@ namespace Launcher.App
 {
     // One window, built entirely in code (no designer file). It renders the
     // core snapshot and drives repository setup: choose a folder, clone or
-    // reuse a canonical checkout, watch progress, cancel, and retry. Play and
-    // the other primary actions stay inert until later tickets wire them.
+    // reuse a canonical checkout, then download, verify, and install the pinned
+    // engine. Progress, cancel, and retry cover both setup steps. Play and the
+    // other primary actions stay inert until later tickets wire them.
     public sealed class MainForm : Form
     {
         private readonly LauncherCore _core;
@@ -195,14 +196,14 @@ namespace Launcher.App
             {
                 return;
             }
-            StartClone();
+            StartSetup();
         }
 
         private void RetryClicked(object sender, EventArgs e)
         {
             LauncherSnapshot retried = _core.Retry();
             Render(retried);
-            StartClone();
+            StartSetup();
         }
 
         private void CancelClicked(object sender, EventArgs e)
@@ -210,17 +211,17 @@ namespace Launcher.App
             if (_cancellation != null)
             {
                 _cancellation.Cancel();
-                _progressLabel.Text = "Canceling clone...";
+                _progressLabel.Text = "Canceling setup...";
                 _cancelButton.Enabled = false;
             }
         }
 
-        private async void StartClone()
+        private async void StartSetup()
         {
             string folder = _core.Snapshot.Status.RepositoryPath;
             _busy = true;
             _errorLabel.Text = string.Empty;
-            _progressLabel.Text = "Starting clone...";
+            _progressLabel.Text = "Starting repository setup...";
             _setupButton.Enabled = false;
             _changeFolderButton.Enabled = false;
             _retryButton.Enabled = false;
@@ -232,15 +233,29 @@ namespace Launcher.App
 
             try
             {
-                LauncherSnapshot result = await Task.Run(
+                LauncherSnapshot cloneResult = await Task.Run(
                     () => _core.CloneRepository(folder, reporter, _cancellation.Token));
+                if (cloneResult.Failure != null
+                    || _cancellation.IsCancellationRequested
+                    || !_core.Facts.RepositoryReady)
+                {
+                    _busy = false;
+                    Render(cloneResult);
+                    return;
+                }
+
+                // The manifest lives in the checkout, so it can only be read
+                // after the clone/reuse step succeeded. The core reads and
+                // validates it before any download and installs atomically.
+                LauncherSnapshot installResult = await Task.Run(
+                    () => _core.InstallEngine(reporter, _cancellation.Token));
                 _busy = false;
-                Render(result);
+                Render(installResult);
             }
             catch (Exception ex)
             {
                 _busy = false;
-                Render(_core.ReportFailure("clone", ex.Message));
+                Render(_core.ReportFailure("setup", ex.Message));
             }
         }
 
@@ -289,7 +304,9 @@ namespace Launcher.App
                 _setupButton.Enabled = snapshot.IsEnabled(LauncherAction.Setup);
                 _retryButton.Enabled = snapshot.State == LauncherState.Failed;
             }
-            _cancelButton.Enabled = _busy || snapshot.State == LauncherState.Cloning;
+            _cancelButton.Enabled = _busy
+                || snapshot.State == LauncherState.Cloning
+                || snapshot.State == LauncherState.InstallingEngine;
             _playButton.Enabled = snapshot.IsEnabled(LauncherAction.Play);
             _editorButton.Enabled = snapshot.IsEnabled(LauncherAction.OpenEditor);
             _updateButton.Enabled = snapshot.IsEnabled(LauncherAction.Update);

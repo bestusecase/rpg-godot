@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Launcher.Core.Internal;
 using Launcher.Core.Ports;
@@ -20,6 +21,7 @@ namespace Launcher.Core
         private bool _folderIsSuggested = true;
         private RepositorySource _repositorySource = RepositorySource.None;
         private string _progressMessage = string.Empty;
+        private EngineManifest _manifest;
 
         public LauncherCore(LauncherPorts ports)
             : this(ports, null)
@@ -359,24 +361,31 @@ namespace Launcher.Core
             return path[1] == ':' || path[0] == '\\' || path[0] == '/';
         }
 
-        // Forwards Git's progress to the window and into the rolling log while
-        // keeping the latest line on the snapshot for assertions.
+        // Forwards an adapter's progress to the window and into the rolling log
+        // while keeping the latest line on the snapshot for assertions.
         private sealed class ProgressForwarder : IProgress<string>
         {
             private readonly LauncherCore _owner;
             private readonly IProgress<string> _inner;
+            private readonly string _step;
 
             public ProgressForwarder(LauncherCore owner, IProgress<string> inner)
+                : this(owner, inner, "clone")
+            {
+            }
+
+            public ProgressForwarder(LauncherCore owner, IProgress<string> inner, string step)
             {
                 _owner = owner;
                 _inner = inner;
+                _step = step;
             }
 
             public void Report(string value)
             {
                 string text = value ?? string.Empty;
                 _owner._progressMessage = text;
-                _owner.AppendLog("clone-progress: " + text);
+                _owner.AppendLog(_step + "-progress: " + text);
                 if (_inner != null)
                 {
                     _inner.Report(text);
@@ -391,6 +400,280 @@ namespace Launcher.Core
                 return BuildSnapshot();
             }
             return Enter(LauncherState.InstallingEngine);
+        }
+
+        // -- Engine manifest and install ------------------------------------
+
+        // Reads the manifest from the repository checkout and applies it only
+        // after every field has been validated. A manifest from a newer schema
+        // gets its own failure step and an explicit "newer launcher" message.
+        public LauncherSnapshot ReadEngineManifest()
+        {
+            string text;
+            try
+            {
+                text = _ports.FileSystem.ReadEngineManifest(_facts.RepositoryPath ?? string.Empty);
+            }
+            catch (Exception ex)
+            {
+                return FailSetupStep("manifest", "Could not read the engine manifest: " + ex.Message);
+            }
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return FailSetupStep("manifest",
+                    "The engine manifest is missing from the repository checkout.");
+            }
+
+            EngineManifest parsed;
+            try
+            {
+                parsed = EngineManifestReader.Parse(text);
+            }
+            catch (ManifestException ex)
+            {
+                _manifest = null;
+                _facts.ManifestValid = false;
+                return FailSetupStep(ex.IsNewerSchema ? "manifest-schema" : "manifest", ex.Message);
+            }
+
+            _manifest = parsed;
+            _facts.ManifestValid = true;
+            _facts.RequiredEngineVersion = parsed.EngineVersion;
+            AppendLog("manifest: valid schema " + parsed.SchemaVersion +
+                ", engine " + parsed.EngineVersion);
+            ReassessIfStable();
+            return BuildSnapshot();
+        }
+
+        // Downloads the pinned archive to a temporary file, checks its byte size
+        // and SHA-256 before extracting anything, verifies the executable's
+        // version, and only then moves it into a per-version cache. All partial
+        // artifacts are discarded, so a retry never needs manual cleanup.
+        public LauncherSnapshot InstallEngine(
+            IProgress<string> progress,
+            CancellationToken cancellationToken)
+        {
+            if (!CanStartSetup())
+            {
+                return BuildSnapshot();
+            }
+            if (_manifest == null)
+            {
+                LauncherSnapshot reading = ReadEngineManifest();
+                if (_manifest == null)
+                {
+                    return reading;
+                }
+            }
+
+            BeginEngineInstall();
+            string version = _manifest.EngineVersion;
+            string tempPath = null;
+            string stagingPath = null;
+            _progressMessage = "Preparing Godot " + version;
+            AppendLog("engine-install: start -> " + version);
+
+            try
+            {
+                string versionPath = _ports.FileSystem.EngineInstallPath(version);
+                string editorPath = _ports.FileSystem.EngineExecutablePath(
+                    version, _manifest.EditorExecutable);
+
+                // Cache versions rather than overwriting: a complete cached
+                // version is reused after its executable proves its version.
+                if (_ports.FileSystem.DirectoryExists(versionPath)
+                    && _ports.FileSystem.FileExists(editorPath))
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        return CancelEngineInstall();
+                    }
+                    string cached = _ports.Processes.ReadEngineVersion(editorPath);
+                    if (!IsExpectedEngineVersion(cached, version))
+                    {
+                        return FailSetupStep("engine-install",
+                            "The cached engine at '" + versionPath +
+                            "' reports version '" + Display(cached) + "' instead of " + version +
+                            ". It was left untouched; install the required version instead.");
+                    }
+                    AcceptInstalledEngine(version);
+                    _progressMessage = "Using the verified cached engine " + version + ".";
+                    AppendLog("engine-install: reused cached engine at " + versionPath);
+                    return CompleteTransient();
+                }
+
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return CancelEngineInstall();
+                }
+
+                tempPath = _ports.FileSystem.CreateTemporaryFile("godot-" + version + "-");
+                _progressMessage = "Downloading Godot " + version + "...";
+                AppendLog("engine-install: downloading " + _manifest.Url + " -> " + tempPath);
+                DownloadOutcome download = _ports.Http.Download(
+                    _manifest.Url,
+                    tempPath,
+                    new ProgressForwarder(this, progress, "engine-download"),
+                    cancellationToken);
+
+                if (download == null)
+                {
+                    return FailSetupStep("engine-install", "The download returned no result.");
+                }
+                if (download.Canceled || cancellationToken.IsCancellationRequested)
+                {
+                    return CancelEngineInstall();
+                }
+                if (!download.Succeeded)
+                {
+                    return FailSetupStep("engine-install", download.Message);
+                }
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return CancelEngineInstall();
+                }
+
+                // Verification happens before extraction. Nothing from the
+                // archive is unpacked until both checks pass.
+                _progressMessage = "Verifying the downloaded archive...";
+                long actualSize = _ports.FileSystem.FileLength(tempPath);
+                if (actualSize != _manifest.ByteSize)
+                {
+                    return FailSetupStep("engine-install",
+                        "The download byte size is " + actualSize + " bytes but the manifest declares " +
+                        _manifest.ByteSize + ". The archive was discarded before extraction.");
+                }
+                string actualHash = _ports.FileSystem.ComputeSha256(tempPath);
+                if (!string.Equals(actualHash, _manifest.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    return FailSetupStep("engine-install",
+                        "The download's SHA-256 does not match the manifest checksum. " +
+                        "The archive was discarded before extraction.");
+                }
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return CancelEngineInstall();
+                }
+
+                stagingPath = _ports.FileSystem.CreateStagingDirectory("godot-" + version + "-stage-");
+                _progressMessage = "Extracting the verified Godot archive...";
+                _ports.FileSystem.ExtractArchive(tempPath, stagingPath, _manifest.ExpectedEntries);
+
+                string stagedEditor = _ports.FileSystem.EngineExecutablePath(
+                    stagingPath, _manifest.EditorExecutable);
+                string reported = _ports.Processes.ReadEngineVersion(stagedEditor);
+                if (!IsExpectedEngineVersion(reported, version))
+                {
+                    return FailSetupStep("engine-install",
+                        "The extracted engine reports version '" + Display(reported) +
+                        "' instead of the required " + version +
+                        ". The partial install was discarded.");
+                }
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return CancelEngineInstall();
+                }
+
+                // Atomic publish: the version directory appears only when the
+                // staged tree is complete and verified. An existing cache entry
+                // is never overwritten.
+                _progressMessage = "Installing Godot " + version + "...";
+                if (_ports.FileSystem.DirectoryExists(versionPath))
+                {
+                    // Another setup run may have finished while this one was
+                    // downloading. Verify that cached executable before using it.
+                    string existingEditor = _ports.FileSystem.EngineExecutablePath(
+                        versionPath, _manifest.EditorExecutable);
+                    string existingVersion = _ports.FileSystem.FileExists(existingEditor)
+                        ? _ports.Processes.ReadEngineVersion(existingEditor)
+                        : string.Empty;
+                    if (!IsExpectedEngineVersion(existingVersion, version))
+                    {
+                        return FailSetupStep("engine-install",
+                            "A cached folder for " + version +
+                            " appeared during setup but did not verify. The staging install was discarded.");
+                    }
+                    AcceptInstalledEngine(version);
+                    _progressMessage = "Using the verified cached engine " + version + ".";
+                    AppendLog("engine-install: cache appeared during install; staging discarded");
+                    return CompleteTransient();
+                }
+                _ports.FileSystem.CommitInstall(stagingPath, versionPath);
+                AcceptInstalledEngine(version);
+                _progressMessage = "Godot " + version + " installed.";
+                AppendLog("engine-install: committed " + version + " at " + versionPath);
+                return CompleteTransient();
+            }
+            catch (Exception ex)
+            {
+                return FailSetupStep("engine-install",
+                    "Installation failed and the partial install was discarded: " + ex.Message);
+            }
+            finally
+            {
+                // A failed, canceled, or completed attempt leaves no temporary
+                // archive or staging directory behind.
+                CleanupPath(tempPath, true);
+                CleanupPath(stagingPath, false);
+            }
+        }
+
+        private static bool IsExpectedEngineVersion(string reported, string expected)
+        {
+            if (string.IsNullOrWhiteSpace(reported))
+            {
+                return false;
+            }
+            Match match = Regex.Match(reported, @"\b(\d+)\.(\d+)\.(\d+)\b");
+            if (!match.Success)
+            {
+                return false;
+            }
+            return string.Equals(
+                match.Groups[1].Value + "." + match.Groups[2].Value + "." + match.Groups[3].Value,
+                expected,
+                StringComparison.Ordinal);
+        }
+
+        private void AcceptInstalledEngine(string version)
+        {
+            _facts.ManifestValid = true;
+            _facts.RequiredEngineVersion = version;
+            _facts.EngineInstalled = true;
+            _facts.EngineMatchesRequired = true;
+            _facts.InstalledEngineVersion = version;
+        }
+
+        private LauncherSnapshot CancelEngineInstall()
+        {
+            _progressMessage = "Engine install canceled. You can retry when you are ready.";
+            AppendLog("engine-install: canceled");
+            return CompleteTransient();
+        }
+
+        private void CleanupPath(string path, bool isFile)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+            try
+            {
+                if (isFile)
+                {
+                    _ports.FileSystem.DeleteFile(path);
+                }
+                else
+                {
+                    _ports.FileSystem.DeleteDirectory(path);
+                }
+            }
+            catch
+            {
+                // Cleanup is best effort; a failure is already recorded as the
+                // step that caused it and must not mask the original error.
+            }
         }
 
         public LauncherSnapshot BeginUpdateCheck()

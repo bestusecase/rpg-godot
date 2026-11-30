@@ -69,9 +69,17 @@ The first restores a saved choice or the safe default; the second persists a
 choice per user; the third inspects the folder, reuses a canonical clone, or
 clones `LauncherProject.CanonicalOriginUrl` anonymously with terminal prompts
 and line-ending conversion disabled. A non-empty non-repository folder (or a
-repository with another origin) is refused without touching its files. Git
-progress is forwarded to the window, cancellation returns to `SetupNeeded`, and
-failures name their step and the rolling log path.
+repository with another origin) is refused without touching its files, and an
+existing canonical clone without the committed engine manifest is rejected as
+incomplete rather than reused. Git progress is forwarded to the window,
+cancellation returns to `SetupNeeded`, and failures name their step and the
+rolling log path. A canceled or failed clone removes the partial destination it
+created, so Retry starts clean.
+
+On window load `Rehydrate()` follows the folder choice: it inspects the saved
+checkout, re-reads the committed manifest, and verifies the cached engine. A
+completed setup therefore reopens as `Ready`, not `SetupNeeded`, without
+downloading or installing anything again.
 
 The four ports — `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort` —
 all expose `Describe()` for diagnostics. `IGitPort` also exposes discovery,
@@ -95,10 +103,12 @@ names. `InstallEngine(progress, token)` downloads to a temporary file, checks
 size and SHA-256 **before extracting anything**, extracts only the two declared
 entries into a staging folder, verifies the executable's `--version` output,
 and atomically publishes it into `%LOCALAPPDATA%\RPG.Godot.Launcher\engines\<version>`.
-Existing versions are reused rather than overwritten; temporary files, staging
-folders, and failed installs are discarded so retry needs no manual cleanup.
-Cancel returns to `SetupNeeded` without a failure, and success reaches `Ready`.
-Play, Open Editor, and Update are wired by their own tickets after setup.
+Existing versions are verified and reused rather than overwritten. A corrupt or
+partial cache at the expected version path is discarded and reinstalled, and
+temporary files, staging folders, and failed installs are discarded so retry
+needs no manual cleanup. Cancel returns to `SetupNeeded` without a failure, and
+success reaches `Ready`. Play, Open Editor, and Update are wired by their own
+tickets after setup.
 
 `BuildDiagnostics()` returns a plain-text `DiagnosticsReport` with the sections
 `Launcher`, `Environment`, `Git`, `Repository`, `Manifest`, `Engine`, `Network`,
@@ -200,10 +210,13 @@ or a specific reason such as the Update guard's branch/dirty/operation/running
 explanation.
 
 `RefreshStatus()` re-reads the checkout through `IGitPort.InspectRepository`
-(read-only) and updates branch, clean/dirty, tracking counts, and in-progress
-operation facts. The window calls it on `Activated`, so work done in GitHub
-Desktop appears without a restart; an in-progress setup is left alone and a
-failure is never silently cleared. `OpenFolder()` asks `IProcessPort` to open
-`Status.RepositoryPath` in Explorer only while `OpenFolder` is enabled; the
-window simply renders the returned snapshot. Status, disabled reasons, and Open
-Folder are covered by `StatusScenarioTests` through the facade with fake ports.
+(read-only) and updates branch, clean/dirty, tracking counts, in-progress
+operation facts, and the committed engine manifest. The window calls it on
+`Activated`, so work done in GitHub Desktop appears without a restart and a
+changed engine pin surfaces `EngineUpgradeRequired`; an in-progress setup is
+left alone and a failure is never silently cleared. `OpenFolder()` asks
+`IProcessPort` to open `Status.RepositoryPath` in Explorer only while
+`OpenFolder` is enabled; setup and failed states offer it whenever a checkout
+already exists, so a broken setup can still be inspected. Status, disabled
+reasons, and Open Folder are covered by `StatusScenarioTests` through the facade
+with fake ports.

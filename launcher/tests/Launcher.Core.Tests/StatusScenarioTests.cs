@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Launcher.Core.Ports;
 using Xunit;
 
@@ -15,6 +16,12 @@ namespace Launcher.Core.Tests
         private static LauncherCore CreateCore(TestPorts ports)
         {
             return new LauncherCore(ports.ToPorts(), "0.0.0-test");
+        }
+
+        private static string CommittedManifest()
+        {
+            return File.ReadAllText(
+                Path.Combine(AppContext.BaseDirectory, "engine-manifest.json"));
         }
 
         private static string Label(LauncherAction action)
@@ -176,6 +183,7 @@ namespace Launcher.Core.Tests
             facts.AheadBy = null;
             facts.BehindBy = null;
             core.ApplyFacts(facts);
+            ports.FileSystem.ManifestText = CommittedManifest();
             ports.Git.Inspection = RepositoryInspection.Existing(
                 LauncherProject.CanonicalOriginUrl, "feat/coastal-town", false, false, 3, 2);
 
@@ -193,6 +201,44 @@ namespace Launcher.Core.Tests
             Assert.Contains("repository-inspect", string.Join("|", ports.Operations));
             Assert.False(refreshed.IsEnabled(LauncherAction.Update));
             Assert.Contains("main", refreshed.WhyDisabled(LauncherAction.Update));
+        }
+
+        [Fact]
+        public void ReactivationRefresh_RereadsManifestAndSurfacesNewEnginePin()
+        {
+            TestPorts ports = new TestPorts();
+            LauncherCore core = CreateCore(ports);
+            core.ApplyFacts(FactBuilders.Ready());
+            ports.FileSystem.ManifestText = CommittedManifest().Replace(
+                "\"engineVersion\": \"4.7.2\"",
+                "\"engineVersion\": \"4.8.0\"");
+            ports.Git.Inspection = RepositoryInspection.Existing(
+                LauncherProject.CanonicalOriginUrl, "main", true, false, 0, 0);
+
+            LauncherSnapshot refreshed = core.RefreshStatus();
+
+            Assert.Equal(LauncherState.EngineUpgradeRequired, refreshed.State);
+            Assert.Equal("4.8.0", refreshed.Status.RequiredEngineVersion);
+            Assert.Equal("4.7.2", refreshed.Status.InstalledEngineVersion);
+            Assert.True(refreshed.IsEnabled(LauncherAction.Setup));
+            Assert.False(refreshed.IsEnabled(LauncherAction.Play));
+            Assert.Contains("newer", refreshed.Reason.ToLowerInvariant());
+        }
+
+        [Fact]
+        public void SetupNeededWithExistingCheckout_StillOffersOpenFolder()
+        {
+            LauncherFacts facts = FactBuilders.SetupNeeded();
+            facts.RepositoryReady = true;
+            facts.RepositoryPath = RepositoryPath;
+            LauncherCore core = CreateCore(new TestPorts());
+
+            LauncherSnapshot snapshot = core.ApplyFacts(facts);
+
+            Assert.Equal(LauncherState.SetupNeeded, snapshot.State);
+            Assert.True(snapshot.IsEnabled(LauncherAction.OpenFolder));
+            Assert.True(snapshot.IsEnabled(LauncherAction.Setup));
+            Assert.False(snapshot.IsEnabled(LauncherAction.Play));
         }
 
         [Fact]

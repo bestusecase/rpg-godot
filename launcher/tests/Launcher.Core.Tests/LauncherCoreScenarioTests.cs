@@ -34,6 +34,8 @@ namespace Launcher.Core.Tests
             Assert.False(snapshot.IsEnabled(LauncherAction.Setup));
             Assert.False(snapshot.IsEnabled(LauncherAction.Play));
             Assert.Contains("Git", snapshot.Reason);
+            Assert.Contains("Godot 4.7.2", snapshot.Reason);
+            Assert.Contains("86 MB", snapshot.Reason);
         }
 
         [Fact]
@@ -139,6 +141,7 @@ namespace Launcher.Core.Tests
 
             Assert.False(snapshot.IsEnabled(LauncherAction.Update));
             Assert.Contains("operation", snapshot.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
+            Assert.Contains("GitHub Desktop", snapshot.WhyDisabled(LauncherAction.Update));
         }
 
         [Fact]
@@ -194,6 +197,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Running, running.State);
             Assert.False(running.IsEnabled(LauncherAction.Update));
             Assert.False(running.IsEnabled(LauncherAction.Play));
+            Assert.Contains("GitHub Desktop", running.WhyDisabled(LauncherAction.Update));
             Assert.Equal(LauncherState.Running, core.BeginLaunch().State);
 
             LauncherSnapshot readyAgain = core.CompleteTransient();

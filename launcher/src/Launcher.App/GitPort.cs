@@ -259,7 +259,7 @@ namespace Launcher.App
             }
             GitCommandResult fetch = RunGitCommand(
                 git,
-                atPath + " -c credential.helper= -c core.autocrlf=false fetch --prune origin",
+                atPath + " -c credential.helper= -c core.autocrlf=false fetch origin",
                 progress,
                 cancellationToken);
             if (fetch.Canceled)
@@ -276,6 +276,9 @@ namespace Launcher.App
             {
                 progress.Report("Fast-forwarding main...");
             }
+            // --ff-only is Git's fast-forward primitive: it refuses rather than
+            // creating a merge commit. The launcher never performs a real
+            // merge, rebase, reset, stash, clean, or force-checkout.
             GitCommandResult merge = RunGitCommand(
                 git,
                 atPath + " -c core.autocrlf=false merge --ff-only origin/main",

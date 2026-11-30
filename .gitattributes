@@ -1,0 +1,45 @@
+# Normalize text in the index to LF and check it out as LF on every platform.
+# This keeps Windows checkouts from producing CRLF churn in Godot scenes and
+# scripts, and makes launcher sources consistent with the game sources.
+* text=auto eol=lf
+
+# Known text formats stay text even when content sniffing is ambiguous.
+*.cs text eol=lf
+*.csproj text eol=lf
+*.gd text eol=lf
+*.gd.uid text eol=lf
+*.godot text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.sln text eol=lf
+*.sh text eol=lf
+*.tres text eol=lf
+*.tscn text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Binary assets are never line-ending converted or shown as text diffs.
+*.bmp binary
+*.blend binary
+*.dll binary
+*.exe binary
+*.fbx binary
+*.gif binary
+*.glb binary
+*.gz binary
+*.ico binary
+*.jpeg binary
+*.jpg binary
+*.mp3 binary
+*.ogg binary
+*.otf binary
+*.pdb binary
+*.png binary
+*.psd binary
+*.res binary
+*.tga binary
+*.ttf binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.zip binary

@@ -16,6 +16,14 @@ export_presets.cfg
 data_*/
 mono_crash.*.json
 
+# Windows launcher build output (the C# source itself is tracked)
+/launcher/**/bin/
+/launcher/**/obj/
+/launcher/**/publish/
+/launcher/**/dist/
+/launcher/**/artifacts/
+/launcher/**/TestResults/
+
 # Agent worktrees created inside the repo
 .worktrees/
 

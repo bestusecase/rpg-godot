@@ -33,6 +33,11 @@ that publishes the stable-named `RpgGodotLauncher.exe` and its
 manual fallback. The tag version is embedded in the executable and checked
 against `--self-test` before publishing; there is no launcher self-update.
 
+`Launcher.Core.dll` is embedded by Costura.Fody, so the download is one exe.
+Every PR runs a single-file smoke test that copies only
+`RPG.Godot.Launcher.exe` to an empty folder and runs `--self-test` there, so a
+missing dependency fails before a tag is cut.
+
 
 ## Public core seam for later tickets
 

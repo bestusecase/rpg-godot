@@ -74,6 +74,26 @@ jobs:
             }
           }
 
+      # The release publishes one exe, so prove the exe runs alone (with no
+      # Launcher.Core.dll beside it) on every PR, not only at tag time.
+      - name: Single-file publish smoke test
+        shell: pwsh
+        run: |
+          $single = Join-Path $env:RUNNER_TEMP "single-file"
+          New-Item -ItemType Directory -Force -Path $single | Out-Null
+          $exe = Join-Path $single "RPG.Godot.Launcher.exe"
+          Copy-Item "launcher\artifacts\launcher\RPG.Godot.Launcher.exe" $exe
+          $outFile = Join-Path $env:RUNNER_TEMP "single-file-self-test.out.txt"
+          $errFile = Join-Path $env:RUNNER_TEMP "single-file-self-test.err.txt"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--self-test" -Wait -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+          $output = Get-Content -Path $outFile
+          $output | ForEach-Object { Write-Host $_ }
+          if ($proc.ExitCode -ne 0) { throw "single-file self-test exited with code $($proc.ExitCode)" }
+          if (-not ($output -match "SELF-TEST PASS")) {
+            throw "single-file self-test did not report SELF-TEST PASS"
+          }
+
       - name: Upload launcher artifact
         uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,323 @@
+class_name LevelSimulation
+extends Node3D
+
+## Authoritative, presentation-free world simulation shared by local play and
+## the future dedicated server.
+##
+## The simulation owns actor slots, world ticking, environmental rules, enemy
+## clear tracking, and player deaths. It never touches the HUD, hitstop, mouse
+## capture, or scene reloading: those live in LocalPresentation, so a headless
+## server can tick the same world with zero players attached.
+
+signal simulation_ready
+signal player_spawned(player: PlayerCharacter)
+signal player_removed(player: PlayerCharacter)
+signal player_died(player: PlayerCharacter)
+signal enemy_spawned(enemy: EnemyCharacter)
+signal enemy_died(enemy: EnemyCharacter)
+signal enemies_changed(remaining: int)
+signal hit_landed(kind: String)
+signal player_hurt
+signal run_ended(outcome: String, title: String, color: Color)
+signal run_reset
+
+const NAV_GROUP := "nav_geometry"
+const PLAYER_SCENE := preload("res://scenes/player.tscn")
+const ENEMY_SCENE := preload("res://scenes/enemy.tscn")
+const Blockout = preload("res://scripts/blockout_kit.gd")
+
+## A headless server starts without a local body. Local scenes keep this true.
+@export var spawn_local_player := true
+
+var players: Array[PlayerCharacter] = []
+var enemies: Array[EnemyCharacter] = []
+var player_slots: Dictionary = {}
+var enemy_slots: Dictionary = {}
+var enemies_alive := 0
+var ended := false
+var run_outcome := ""
+var simulation_ticks := 0
+
+
+func _ready() -> void:
+	_build_environment()
+	_build_level_geometry()
+	_layout_spawns()
+	_capture_posts()
+	_build_navmesh()
+	simulation_ready.emit()
+
+
+func _physics_process(delta: float) -> void:
+	simulation_ticks += 1
+	_simulate(delta)
+
+
+## World-rule tick. Subclasses add environmental hazards and town timelines.
+## Actor movement remains in each actor's own physics process.
+func _simulate(_delta: float) -> void:
+	pass
+
+
+## Builds the shared WorldEnvironment, procedural sky, sun, and fill. Subclasses
+## tune colors and light values in _tune_environment.
+func _build_environment() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky.sky_material = sky_mat
+	env.sky = sky
+
+	var world_environment := WorldEnvironment.new()
+	world_environment.environment = env
+	add_child(world_environment)
+
+	var sun := DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	add_child(sun)
+
+	var fill := DirectionalLight3D.new()
+	fill.shadow_enabled = false
+	add_child(fill)
+
+	_tune_environment(env, sky_mat, sun, fill)
+
+
+## Environment tuning hook. Subclasses set sky colors, ambient light, and the
+## directions and energies of the two directional lights.
+func _tune_environment(
+	_env: Environment,
+	_sky_mat: ProceduralSkyMaterial,
+	_sun: DirectionalLight3D,
+	_fill: DirectionalLight3D
+) -> void:
+	pass
+
+
+## Geometry hook. Subclasses add their floors, cover, and landmarks.
+func _build_level_geometry() -> void:
+	pass
+
+
+## Spawn hook. Subclasses create their player and enemy slots.
+func _layout_spawns() -> void:
+	pass
+
+
+## Creates one player slot. `local_control` only decides whether that body owns
+## the camera and reads local input; the simulation owns the slot either way.
+func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := true) -> PlayerCharacter:
+	if player_slots.has(slot_id):
+		push_error("Player slot %d already exists" % slot_id)
+		return player_slots[slot_id]
+	var body: PlayerCharacter = PLAYER_SCENE.instantiate()
+	body.name = "Player" if slot_id == 0 else "Player%d" % (slot_id + 1)
+	body.player_slot = slot_id
+	body.local_control = local_control
+	add_child(body)
+	body.global_position = spawn_position
+	player_slots[slot_id] = body
+	players.append(body)
+	body.died.connect(_on_player_died.bind(body))
+	body.hit_landed.connect(_on_player_hit_landed)
+	body.hurt.connect(_on_player_hurt)
+	player_spawned.emit(body)
+	return body
+
+
+func despawn_player_slot(slot_id: int) -> void:
+	if not player_slots.has(slot_id):
+		return
+	var body: PlayerCharacter = player_slots[slot_id]
+	player_slots.erase(slot_id)
+	players.erase(body)
+	_remove_actor(body)
+	player_removed.emit(body)
+
+
+## Creates one enemy slot from the shared enemy scene. Brutes use the same
+## archetype profile the scene files used to carry inline.
+func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> EnemyCharacter:
+	if enemy_slots.has(node_name):
+		push_error("Enemy slot %s already exists" % node_name)
+		return enemy_slots[node_name]
+	var body: EnemyCharacter = ENEMY_SCENE.instantiate()
+	body.name = node_name
+	if brute:
+		_apply_brute_profile(body)
+	add_child(body)
+	body.global_position = spawn_position
+	enemy_slots[node_name] = body
+	enemies.append(body)
+	enemies_alive += 1
+	body.died.connect(_on_enemy_died.bind(body))
+	enemy_spawned.emit(body)
+	enemies_changed.emit(enemies_alive)
+	return body
+
+
+func spawn_grunt_group(prefix: String, positions: Array) -> void:
+	for i in range(positions.size()):
+		spawn_enemy("%s%d" % [prefix, i + 1], positions[i])
+
+
+## Restarts the world in place: actors are replaced, geometry and navmesh stay.
+## No client is required, so a headless server can call this directly.
+func reset() -> void:
+	# Free every actor child, including a corpse still finishing its death
+	# tween that already left the active slot arrays.
+	for child in get_children():
+		if child.is_in_group("player") or child.is_in_group("enemies"):
+			_remove_actor(child)
+	players.clear()
+	enemies.clear()
+	player_slots.clear()
+	enemy_slots.clear()
+	enemies_alive = 0
+	ended = false
+	run_outcome = ""
+	simulation_ticks = 0
+	_layout_spawns()
+	_capture_posts()
+	run_reset.emit()
+
+
+func get_local_player() -> PlayerCharacter:
+	return players[0] if not players.is_empty() else null
+
+
+func get_living_players() -> Array[PlayerCharacter]:
+	var living: Array[PlayerCharacter] = []
+	for body in players:
+		if is_instance_valid(body) and body.is_alive():
+			living.append(body)
+	return living
+
+
+func is_cleared() -> bool:
+	return run_outcome == "clear"
+
+
+func _apply_brute_profile(body: EnemyCharacter) -> void:
+	body.max_health = 320.0
+	body.move_speed = 2.4
+	body.damage = 40.0
+	body.attack_range = 2.4
+	body.windup_time = 0.9
+	body.active_time = 0.2
+	body.recovery_time = 1.0
+	body.attack_interval = 1.6
+	body.is_brute = true
+	body.light_stun_immune = true
+	body.body_height = 2.6
+	body.body_radius = 0.6
+	body.body_color = Color(0.38, 0.12, 0.11, 1)
+	body.weapon_length = 1.2
+
+
+func _remove_actor(actor: Node3D) -> void:
+	if not is_instance_valid(actor):
+		return
+	# Remove immediately so a respawn can reuse the canonical node name while
+	# the freed actor is still waiting for deferred deletion.
+	if actor.get_parent() == self:
+		remove_child(actor)
+	actor.queue_free()
+
+
+func _capture_posts() -> void:
+	for enemy in enemies:
+		if enemy.has_method("set_post"):
+			enemy.set_post(enemy.global_position)
+
+
+func _build_navmesh() -> void:
+	var region := NavigationRegion3D.new()
+	region.name = "Navigation"
+
+	var nav_mesh := NavigationMesh.new()
+	nav_mesh.agent_radius = 0.75
+	nav_mesh.agent_height = 2.25
+	nav_mesh.agent_max_climb = 0.5
+	nav_mesh.agent_max_slope = 45.0
+	nav_mesh.cell_size = 0.25
+	nav_mesh.cell_height = 0.25
+	nav_mesh.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
+	nav_mesh.geometry_source_geometry_mode = NavigationMesh.SOURCE_GEOMETRY_GROUPS_WITH_CHILDREN
+	nav_mesh.geometry_source_group_name = NAV_GROUP
+	region.navigation_mesh = nav_mesh
+
+	add_child(region)
+	region.bake_navigation_mesh(false)
+
+
+func _on_player_died(player: PlayerCharacter) -> void:
+	# A dead body leaves the active slot arrays immediately but stays in the
+	# scene for its presentation until reset or the future character menu.
+	player_slots.erase(player.player_slot)
+	players.erase(player)
+	player_died.emit(player)
+	player_removed.emit(player)
+	# The run ends when the last local body dies. Future co-op slots keep the
+	# world running while another player is still alive.
+	if get_living_players().is_empty():
+		_end_run("death", "YOU DIED", Color(0.92, 0.20, 0.20))
+
+
+func _on_player_hit_landed(kind: String) -> void:
+	hit_landed.emit(kind)
+
+
+func _on_player_hurt() -> void:
+	player_hurt.emit()
+
+
+func _on_enemy_died(enemy: EnemyCharacter) -> void:
+	# The enemy frees itself after a short death tween. Drop it from the active
+	# slot immediately so world ticks never touch a freed instance.
+	enemies.erase(enemy)
+	enemy_slots.erase(String(enemy.name))
+	enemy_died.emit(enemy)
+	enemies_alive = maxi(enemies_alive - 1, 0)
+	enemies_changed.emit(enemies_alive)
+	if enemies_alive == 0 and not ended:
+		_end_run("clear", "AREA CLEARED", Color(0.96, 0.78, 0.30))
+
+
+## Marks the run outcome without pausing or reloading the shared simulation.
+## The presentation layer owns the overlay and any client-local hitstop.
+func _end_run(outcome: String, title: String, color: Color) -> void:
+	if ended:
+		return
+	ended = true
+	run_outcome = outcome
+	run_ended.emit(outcome, title, color)
+
+
+func _add_box(
+	size: Vector3,
+	pos: Vector3,
+	material: Material,
+	with_mesh: bool,
+	nav: bool = true,
+	node_name: String = "",
+	parent: Node = null
+) -> StaticBody3D:
+	return Blockout.box(
+		self if parent == null else parent,
+		size,
+		pos,
+		material,
+		with_mesh,
+		nav,
+		node_name
+	)
+
+
+func _solid_material(color: Color) -> StandardMaterial3D:
+	return Blockout.solid_material(color)
+
+
+func _checker_material(dark: Color, light: Color, repeat: float) -> StandardMaterial3D:
+	return Blockout.checker_material(dark, light, repeat)

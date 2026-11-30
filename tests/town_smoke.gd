@@ -24,6 +24,7 @@ func _ready() -> void:
 
 
 func _run() -> void:
+	await _test_zero_player_simulation()
 	await _spawn_town()
 	await _test_town_loads()
 	await _test_fountain_animates()
@@ -167,14 +168,20 @@ func _test_navmesh_paths() -> void:
 
 
 func _test_clear_flow() -> void:
+	town.hit_landed.emit("finisher")
+	await _wait(0.01)
+	_check(Engine.time_scale < 1.0, "hitstop slows the local presentation")
 	for enemy in get_tree().get_nodes_in_group("enemies"):
 		enemy.set_physics_process(false)
 		enemy.apply_hit(999.0, 1.0, Vector3.ZERO, "finisher")
 	await _wait(0.3)
-	_check(get_tree().paused, "clear pauses the game")
+	_check(town.ended, "clear ends the run")
+	_check(is_equal_approx(Engine.time_scale, 1.0), "clear cancels an active hitstop")
+	_check(town.run_outcome == "clear", "clear records the shared run outcome")
+	_check(not get_tree().paused, "clear does not pause the shared simulation")
+	_check(town.simulation_ticks > 0, "the simulation keeps ticking after clear")
 	_check(hud.overlay.visible, "clear overlay is visible")
 	_check(hud.title_label.text == "AREA CLEARED", "clear title is AREA CLEARED")
-	get_tree().paused = false
 	Engine.time_scale = 1.0
 
 
@@ -184,38 +191,83 @@ func _test_water_death() -> void:
 	var died := false
 	for _i in range(120):
 		await get_tree().physics_frame
-		if get_tree().paused:
+		if town.ended:
 			died = true
 			break
 	_check(died, "falling into the water ends the run")
 	_check(player.global_position.y < 0.0, "player fell below the town floor into the water")
-	_check(get_tree().paused, "water death pauses the game")
+	_check(town.run_outcome == "death", "environmental death is owned by the simulation")
+	_check(not get_tree().paused, "water death does not pause the shared simulation")
 	_check(hud.overlay.visible, "water death overlay is visible")
 	_check(hud.title_label.text == "YOU DIED", "water death title is YOU DIED")
-	get_tree().paused = false
 	Engine.time_scale = 1.0
 
 
 func _test_reload() -> void:
 	var old_town := town
-	old_town.reparent(get_tree().root)
-	get_tree().current_scene = old_town
+	var old_player := player
 	var event := InputEventAction.new()
 	event.action = &"reload"
 	event.pressed = true
 	Input.parse_input_event(event)
 	await _wait(0.8)
 
-	var reloaded := get_tree().current_scene
-	_check(reloaded != null and reloaded != old_town, "R reloads the town")
-	_check(not is_instance_valid(old_town), "the dead town is freed")
-	_check(not get_tree().paused, "reload unpauses the game")
-	if reloaded != null:
-		_check(reloaded.get_node_or_null("Player") != null, "reloaded town has a player")
-		_check(
-			get_tree().get_nodes_in_group("enemies").size() == 13,
-			"reloaded town restores the occupying force"
-		)
+	_check(town == old_town and is_instance_valid(old_town), "R resets the town in place")
+	_check(not get_tree().paused, "reset never pauses the game")
+	_check(not old_town.ended, "reset clears the run outcome")
+	_check(old_town.run_outcome == "", "reset clears the recorded outcome")
+	var new_player = town.get_node_or_null("Player")
+	_check(new_player != null and new_player != old_player, "reset respawns the player")
+	_check(not is_instance_valid(old_player), "reset frees the previous player")
+	_check(not hud.overlay.visible, "reset hides the end overlay")
+	_check(
+		get_tree().get_nodes_in_group("enemies").size() == 13,
+		"reset restores the occupying force"
+	)
+
+
+func _test_zero_player_simulation() -> void:
+	var sim: Node3D = load("res://scripts/town.gd").new()
+	sim.spawn_local_player = false
+	add_child(sim)
+	await _wait(0.8)
+	_check(sim.players.is_empty(), "headless town is created with zero players")
+	_check(sim.enemies.size() == 13, "headless town owns all thirteen enemy slots")
+
+	var ticks: int = sim.simulation_ticks
+	var first_enemy: Node3D = sim.enemies[0]
+	await _wait(0.2)
+	_check(sim.simulation_ticks > ticks, "headless town ticks without a client attached")
+
+	sim.reset()
+	await _wait(0.4)
+	_check(sim.players.is_empty(), "headless reset stays player-free")
+	_check(sim.enemies.size() == 13, "headless reset restores the enemy slots")
+	_check(sim.enemies[0] != first_enemy, "headless reset replaces the actors")
+	_check(not sim.ended, "headless reset clears the run state")
+	_check(sim.simulation_ticks > 0, "headless reset keeps the world ticking")
+
+	for enemy in sim.enemies:
+		enemy.set_physics_process(false)
+	var first: PlayerCharacter = sim.spawn_player_slot(0, sim.PLAYER_SPAWN, false)
+	var second: PlayerCharacter = sim.spawn_player_slot(1, sim.PLAYER_SPAWN + Vector3(2.0, 0.0, 0.0), false)
+	_check(sim.players.size() == 2, "headless town owns multiple player slots")
+	var start_xz := Vector2(first.global_position.x, first.global_position.z)
+	Input.action_press("move_right")
+	await _wait(0.3)
+	Input.action_release("move_right")
+	var moved := Vector2(first.global_position.x, first.global_position.z).distance_to(start_xz)
+	_check(moved < 0.05, "server-owned player slots ignore local input")
+	first.take_damage(999.0, Vector3.ZERO)
+	await _wait(0.05)
+	_check(not sim.ended, "one player death does not end a shared run")
+	second.take_damage(999.0, Vector3.ZERO)
+	await _wait(0.05)
+	_check(sim.ended and sim.run_outcome == "death", "the last player death ends the shared run")
+
+	remove_child(sim)
+	sim.queue_free()
+	await _wait(0.1)
 
 
 func _wait(seconds: float) -> void:

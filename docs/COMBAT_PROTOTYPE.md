@@ -370,8 +370,8 @@ grunts hold the middle ring, one grunt holds the inner ring, and the brute holds
 the tower. Ledges between rings are open for drop-downs. Low crates and stone
 blocks (0.8–1.2 m) break sightlines, a few 3 m pillars cut the long lanes, and
 18–20 m boundary cliffs plus an invisible 20 m ceiling keep the fight inside.
-Kill all seven enemies to show **AREA CLEARED**; death shows **YOU DIED**. Both
-freeze the game and accept `R` to reload the scene.
+Kill all seven enemies to show **AREA CLEARED**; death shows **YOU DIED**. Neither
+end state pauses the shared simulation. `R` resets the arena in place.
 
 The camera spring arm collides with the generated geometry, so the new tiers do
 not put the camera through floors or cliffs.
@@ -380,12 +380,13 @@ not put the camera through floors or cliffs.
 
 ```
 project.godot
-scenes/town.tscn          # default town level, player, thirteen enemies, HUD
-scenes/arena.tscn         # secondary arena, player, seven enemies, HUD
+scenes/town.tscn          # default town simulation + HUD + local client
+scenes/arena.tscn         # secondary arena simulation + HUD + local client
 scenes/player.tscn        # over-the-shoulder camera rig + weapon placeholder visuals
 scenes/enemy.tscn         # shared grunt/brute scene + NavigationAgent3D
 scenes/hud.tscn
-scripts/level_base.gd     # shared environment/spawn hooks, navmesh, run flow
+scripts/simulation/level_simulation.gd  # authoritative world, slots, navmesh, run flow
+scripts/client/local_presentation.gd    # HUD, hitstop, end screens, R reset
 scripts/town.gd           # coastal site, districts, water kill plane
 scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
 scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
@@ -445,7 +446,7 @@ return-to-post, re-aggro, spawn distribution, and the seven-enemy clear flow.
 The town smoke test covers the safe spawn, fountain animation, all thirteen
 enemies and their stats, camera collision, navmesh paths from every leash post
 to the plaza and from street level to both tower parapets, the water-free
-navmesh, AREA CLEARED, the water death flow, and R reloading the town.
+navmesh, AREA CLEARED, the water death flow, and R resetting the town in place.
 
 ## Deferred
 

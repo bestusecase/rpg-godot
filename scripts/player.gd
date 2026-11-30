@@ -29,6 +29,12 @@ const SLAM_BOX_HEIGHT := 3.0
 @export_group("Health")
 @export var max_health: float = 100.0
 
+@export_group("Regen")
+## Seconds without dealing or taking damage before health regenerates.
+@export var regen_delay: float = 10.0
+## Health restored per second once regeneration begins.
+@export var regen_per_second: float = 10.0
+
 @export_group("Skills")
 @export var skill_set: WeaponSkillSet:
 	set(value):
@@ -118,6 +124,9 @@ const SLAM_BOX_HEIGHT := 3.0
 
 var health: float
 var state := State.NORMAL
+## Time since the last hit dealt or received. Health regenerates once this
+## exceeds regen_delay.
+var _combat_timer := 0.0
 
 var _pitch := 0.0
 var _dodge_dir := Vector3.ZERO
@@ -251,6 +260,7 @@ func _physics_process(delta: float) -> void:
 	_jump_buffer = maxf(_jump_buffer - delta, 0.0)
 	_tick_skill_cooldowns(delta)
 	_emit_skill_state()
+	_tick_regen(delta)
 
 	if is_on_floor():
 		_coyote_timer = coyote_time
@@ -285,6 +295,18 @@ func _tick_skill_cooldowns(delta: float) -> void:
 
 func _emit_skill_state() -> void:
 	skill_state_changed.emit(get_skill_ratios(), get_skill_remaining())
+
+
+## After regen_delay seconds without a hit dealt or received, restores health
+## at regen_per_second until full. Damage taken and hits landed reset the timer.
+func _tick_regen(delta: float) -> void:
+	if health >= max_health:
+		return
+	_combat_timer += delta
+	if _combat_timer < regen_delay:
+		return
+	health = minf(health + regen_per_second * delta, max_health)
+	health_changed.emit(health, max_health)
 
 
 func get_skill_ratios() -> Array[float]:
@@ -1246,6 +1268,7 @@ func _reset_sword() -> void:
 
 
 func _register_hit(kind: String) -> void:
+	_combat_timer = 0.0
 	hit_landed.emit(kind)
 	match kind:
 		"light":
@@ -1269,6 +1292,7 @@ func take_damage(amount: float, _from_position: Vector3 = Vector3.ZERO) -> void:
 		return
 
 	health = maxf(health - amount, 0.0)
+	_combat_timer = 0.0
 	health_changed.emit(health, max_health)
 	_flash_timer = 0.09
 	if _body_mat != null:

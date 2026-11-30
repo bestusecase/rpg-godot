@@ -21,8 +21,67 @@ var subtitle_label: Label
 var crosshair: ColorRect
 var controls_label: Label
 var aim_prompt: Label
+var dodge_label: Label
+var dodge_pips: Control
 
 var _root: Control
+
+
+## Two pips next to the health bar. Full charges are bright, spent charges are
+## dim, and the next charge fills its pip from left to right.
+class DodgePips extends Control:
+	const PIP_WIDTH := 46.0
+	const PIP_HEIGHT := 12.0
+	const PIP_GAP := 6.0
+	const BRIGHT := Color(0.36, 0.78, 1.0)
+	const DIM := Color(0.20, 0.27, 0.34, 0.95)
+	const EMPTY := Color(0.07, 0.09, 0.12, 0.92)
+	const BORDER := Color(0.36, 0.48, 0.58, 0.95)
+
+	var charges := 2
+	var maximum := 2
+	var recharge_ratio := 1.0
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_update_size()
+
+	func set_state(new_charges: int, new_maximum: int, ratio: float) -> void:
+		maximum = maxi(new_maximum, 0)
+		charges = clampi(new_charges, 0, maximum)
+		recharge_ratio = clampf(ratio, 0.0, 1.0)
+		_update_size()
+		queue_redraw()
+
+	func _update_size() -> void:
+		var width := float(maximum) * PIP_WIDTH + float(maxi(maximum - 1, 0)) * PIP_GAP
+		custom_minimum_size = Vector2(width, PIP_HEIGHT)
+		size = custom_minimum_size
+
+	func _draw() -> void:
+		for i in range(maximum):
+			var rect := Rect2(
+				float(i) * (PIP_WIDTH + PIP_GAP),
+				0.0,
+				PIP_WIDTH,
+				PIP_HEIGHT
+			)
+			draw_rect(rect, DIM)
+			if i < charges:
+				draw_rect(rect.grow(-1.0), BRIGHT)
+			elif i == charges:
+				# The next charge fills the pip as its shared timer advances.
+				draw_rect(rect.grow(-1.0), EMPTY)
+				var fill_width := (PIP_WIDTH - 2.0) * recharge_ratio
+				if fill_width > 0.0:
+					draw_rect(
+						Rect2(
+							rect.position + Vector2.ONE,
+							Vector2(fill_width, PIP_HEIGHT - 2.0)
+						),
+						BRIGHT.darkened(0.12)
+					)
+			draw_rect(rect, BORDER, false, 1.5)
 
 
 class SkillSlot extends Control:
@@ -289,6 +348,34 @@ func _build() -> void:
 	health_bar.add_theme_stylebox_override("fill", health_fill_style)
 	_root.add_child(health_bar)
 
+	dodge_label = Label.new()
+	dodge_label.text = "DODGE"
+	dodge_label.anchor_left = 0.0
+	dodge_label.anchor_top = 1.0
+	dodge_label.anchor_right = 0.0
+	dodge_label.anchor_bottom = 1.0
+	dodge_label.offset_left = 24.0
+	dodge_label.offset_top = -126.0
+	dodge_label.offset_right = 100.0
+	dodge_label.offset_bottom = -102.0
+	dodge_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	dodge_label.add_theme_font_size_override("font_size", 14)
+	dodge_label.add_theme_color_override("font_color", Color(0.64, 0.76, 0.86, 0.9))
+	dodge_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(dodge_label)
+
+	dodge_pips = DodgePips.new()
+	dodge_pips.anchor_left = 0.0
+	dodge_pips.anchor_top = 1.0
+	dodge_pips.anchor_right = 0.0
+	dodge_pips.anchor_bottom = 1.0
+	dodge_pips.offset_left = 104.0
+	dodge_pips.offset_top = -123.0
+	dodge_pips.offset_right = 202.0
+	dodge_pips.offset_bottom = -111.0
+	_root.add_child(dodge_pips)
+	dodge_pips.set_state(2, 2, 1.0)
+
 	crosshair = ColorRect.new()
 	crosshair.color = Color(0.95, 0.97, 1.0, 0.7)
 	crosshair.set_anchors_preset(Control.PRESET_CENTER)
@@ -378,6 +465,12 @@ func set_skill_state(ratios: Array[float], remaining: Array[float]) -> void:
 		var ratio := ratios[i] if i < ratios.size() else 1.0
 		var left := remaining[i] if i < remaining.size() else 0.0
 		slot.set_state(ratio, left)
+
+
+func set_dodge_state(charges: int, maximum: int, ratio: float) -> void:
+	if dodge_pips == null:
+		return
+	dodge_pips.set_state(charges, maximum, ratio)
 
 
 func set_storm_prompt_visible(active: bool) -> void:

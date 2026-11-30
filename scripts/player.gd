@@ -10,6 +10,7 @@ extends CharacterBody3D
 signal health_changed(current: float, maximum: float)
 signal skill_state_changed(ratios: Array[float], remaining: Array[float])
 signal skill_set_changed(new_set: WeaponSkillSet)
+signal dodge_state_changed(charges: int, maximum: int, recharge_ratio: float)
 signal storm_target_changed(valid: bool)
 signal hit_landed(kind: String)
 signal hurt
@@ -93,6 +94,10 @@ var finisher_stun := 0.0
 @export var dodge_duration: float = 0.25
 @export var dodge_iframes: float = 0.35
 @export var dodge_cooldown_time: float = 0.5
+## Number of stored dodges. One shared timer refills them one after another.
+@export var dodge_max_charges: int = 2
+## Seconds to refill one dodge charge.
+@export var dodge_charge_time: float = 4.0
 
 @export_group("Combo")
 ## How far from the centre reticle an enemy can be and still count as aimed at.
@@ -143,6 +148,8 @@ var _pitch := 0.0
 var _dodge_dir := Vector3.ZERO
 var _dodge_timer := 0.0
 var _dodge_cooldown := 0.0
+var _dodge_charges := 0
+var _dodge_recharge_timer := 0.0
 var _invuln_timer := 0.0
 
 var _attack_active := false
@@ -204,6 +211,8 @@ var _shake_amplitude := 0.0
 
 func _ready() -> void:
 	health = max_health
+	_dodge_charges = dodge_max_charges
+	_dodge_recharge_timer = 0.0
 	_setup_weapons()
 	_setup_visuals()
 	_init_skill_cooldowns()
@@ -215,6 +224,7 @@ func _ready() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	health_changed.emit(health, max_health)
 	_emit_skill_state()
+	_emit_dodge_state()
 
 
 func _setup_weapons() -> void:
@@ -421,6 +431,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	_dodge_cooldown = maxf(_dodge_cooldown - delta, 0.0)
+	_tick_dodge_recharge(delta)
 	_invuln_timer = maxf(_invuln_timer - delta, 0.0)
 	_attack_buffer = maxf(_attack_buffer - delta, 0.0)
 	var preserve_air_combo := not is_on_floor() and _continues_combo_in_air()
@@ -650,7 +661,7 @@ func _handle_actions() -> void:
 	if _try_jump():
 		return
 
-	if Input.is_action_just_pressed("dodge") and is_on_floor() and _dodge_cooldown <= 0.0:
+	if Input.is_action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
 		if not (_attack_active and _attack_phase == AttackPhase.ACTIVE):
 			_start_dodge(move_dir)
 			return
@@ -879,7 +890,7 @@ func _process_storm_aim(delta: float) -> void:
 		_try_jump()
 		return
 
-	if Input.is_action_just_pressed("dodge") and is_on_floor() and _dodge_cooldown <= 0.0:
+	if Input.is_action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
 		_cancel_storm_aim()
 		_start_dodge(_input_dir())
 		return
@@ -1004,7 +1015,7 @@ func _process_skill(delta: float) -> void:
 		_try_jump()
 		return
 
-	if Input.is_action_just_pressed("dodge") and is_on_floor() and _dodge_cooldown <= 0.0:
+	if Input.is_action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
 		if _skill_cancelable():
 			_start_dodge(_input_dir())
 			return
@@ -1609,6 +1620,41 @@ func notify_projectile_hit(kind: String) -> void:
 	_register_hit(kind)
 
 
+func get_dodge_charges() -> int:
+	return _dodge_charges
+
+
+## Progress of the next charge, 0..1. Full charges report 1.0 because no
+## recharge is pending.
+func get_dodge_recharge_ratio() -> float:
+	if dodge_charge_time <= 0.0 or _dodge_charges >= dodge_max_charges:
+		return 1.0
+	return clampf(_dodge_recharge_timer / dodge_charge_time, 0.0, 1.0)
+
+
+## A dodge needs an unspent charge and the 0.5 s gate between dodge starts.
+func _has_dodge_charge() -> bool:
+	return _dodge_charges > 0 and _dodge_cooldown <= 0.0
+
+
+## One shared timer refills charges one at a time. It keeps running while the
+## player dodges, uses skills, or is airborne, and pauses once charges are full.
+func _tick_dodge_recharge(delta: float) -> void:
+	if _dodge_charges < dodge_max_charges and dodge_charge_time > 0.0:
+		_dodge_recharge_timer += delta
+		while _dodge_recharge_timer >= dodge_charge_time \
+			and _dodge_charges < dodge_max_charges:
+			_dodge_recharge_timer -= dodge_charge_time
+			_dodge_charges += 1
+	if _dodge_charges >= dodge_max_charges:
+		_dodge_recharge_timer = 0.0
+	_emit_dodge_state()
+
+
+func _emit_dodge_state() -> void:
+	dodge_state_changed.emit(_dodge_charges, dodge_max_charges, get_dodge_recharge_ratio())
+
+
 func _start_dodge(move_dir: Vector3) -> void:
 	state = State.DODGE
 	_cancel_storm_aim()
@@ -1620,6 +1666,7 @@ func _start_dodge(move_dir: Vector3) -> void:
 	_dodge_dir = _dodge_dir.normalized()
 	_dodge_timer = dodge_duration
 	_dodge_cooldown = dodge_cooldown_time
+	_dodge_charges = maxi(_dodge_charges - 1, 0)
 	_invuln_timer = dodge_iframes
 	velocity = _dodge_dir * (dodge_distance / dodge_duration)
 	visual.rotation.y = _yaw_for_dir(_dodge_dir)

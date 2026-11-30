@@ -133,6 +133,7 @@ func _build_navmesh() -> void:
 func _connect_gameplay() -> void:
 	player.health_changed.connect(hud.set_health)
 	player.skill_state_changed.connect(hud.set_skill_state)
+	player.dodge_state_changed.connect(hud.set_dodge_state)
 	player.skill_set_changed.connect(_on_skill_set_changed)
 	player.storm_target_changed.connect(hud.set_storm_prompt_visible)
 	player.hit_landed.connect(_on_hit_landed)
@@ -147,6 +148,11 @@ func _connect_gameplay() -> void:
 	hud.set_health(player.health, player.max_health)
 	hud.setup_skills(player.skill_set)
 	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())
+	hud.set_dodge_state(
+		player.get_dodge_charges(),
+		player.dodge_max_charges,
+		player.get_dodge_recharge_ratio()
+	)
 
 
 func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:

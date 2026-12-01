@@ -958,6 +958,18 @@ local HUD never lags its own input.
 Redundant retransmissions of already-applied sequences are ignored and do not
 consume input tokens. Only messages that advance the sequence are rate-limited.
 
+## Offline stack
+
+Offline play uses this exact protocol and server. The launcher starts the real
+auth/portal service and the real dedicated server on IPv4 loopback, then points
+the client at an ephemeral `ws://127.0.0.1:<port>` endpoint. The server receives
+`--auth-url=http://127.0.0.1:8091`, so character entry, durable saves, town
+persistence, permadeath, reconnect, and the ten-second grace behave identically
+to online play. The auth/portal uses a separate offline SQLite file, and the
+launcher never reads or writes the online database. Only the transport is
+plaintext: loopback traffic is not exposed and no public VPS is contacted.
+See [`LAUNCHER.md`](LAUNCHER.md#offline-stack).
+
 ## Lifecycle
 
 The server starts with zero players, creates a player slot, body, and stable

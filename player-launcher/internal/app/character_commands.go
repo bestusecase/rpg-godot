@@ -73,10 +73,11 @@ func characterListCommand(ctx context.Context, args []string, stdout, stderr io.
 		return ExitUsage
 	}
 
-	client, saved, code := characterClient(*sessionFile, stderr)
+	client, saved, cleanup, code := characterClient(ctx, *sessionFile, stderr)
 	if code != ExitOK {
 		return code
 	}
+	defer cleanup()
 	list, err := client.ListCharacters(ctx, saved.Token)
 	if err != nil {
 		return reportCharacterFailure(stderr, "Character list", err)
@@ -120,10 +121,11 @@ func characterCreateCommand(ctx context.Context, args []string, stdout, stderr i
 		return ExitUsage
 	}
 
-	client, saved, code := characterClient(*sessionFile, stderr)
+	client, saved, cleanup, code := characterClient(ctx, *sessionFile, stderr)
 	if code != ExitOK {
 		return code
 	}
+	defer cleanup()
 	created, err := client.CreateCharacter(ctx, saved.Token, *name, *bodyColor)
 	if err != nil {
 		return reportCharacterFailure(stderr, "Character creation", err)
@@ -153,10 +155,11 @@ func characterSelectCommand(ctx context.Context, args []string, stdout, stderr i
 		return ExitUsage
 	}
 
-	client, saved, code := characterClient(*sessionFile, stderr)
+	client, saved, cleanup, code := characterClient(ctx, *sessionFile, stderr)
 	if code != ExitOK {
 		return code
 	}
+	defer cleanup()
 	selected, err := client.SelectCharacter(ctx, saved.Token, *characterID)
 	if err != nil {
 		return reportCharacterFailure(stderr, "Character selection", err)
@@ -188,10 +191,11 @@ func characterDeleteCommand(ctx context.Context, args []string, stdout, stderr i
 		return ExitUsage
 	}
 
-	client, saved, code := characterClient(*sessionFile, stderr)
+	client, saved, cleanup, code := characterClient(ctx, *sessionFile, stderr)
 	if code != ExitOK {
 		return code
 	}
+	defer cleanup()
 	result, err := client.DeleteCharacter(ctx, saved.Token, *characterID, *confirmName)
 	if err != nil {
 		return reportCharacterFailure(stderr, "Character deletion", err)
@@ -227,7 +231,7 @@ func characterArchiveCommand(ctx context.Context, args []string, stdout, stderr 
 
 	baseURL := strings.TrimSpace(*authURL)
 	if baseURL == "" {
-		path, err := resolveSessionPath(*sessionFile)
+		path, err := resolveLocalSessionPath(*sessionFile)
 		if err != nil {
 			fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 			return ExitError
@@ -242,6 +246,15 @@ func characterArchiveCommand(ctx context.Context, args []string, stdout, stderr 
 			fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 			return ExitError
 		}
+	}
+
+	localAuth, err := ensureOfflineAuthForSession(ctx, baseURL, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	if localAuth != nil {
+		defer localAuth.Close()
 	}
 
 	client, err := auth.New(baseURL)
@@ -270,27 +283,38 @@ func characterArchiveCommand(ctx context.Context, args []string, stdout, stderr 
 	return ExitOK
 }
 
-func characterClient(sessionFile string, stderr io.Writer) (*auth.Client, session.Session, int) {
-	path, err := resolveSessionPath(sessionFile)
+func characterClient(ctx context.Context, sessionFile string, stderr io.Writer) (*auth.Client, session.Session, func(), int) {
+	path, err := resolveLocalSessionPath(sessionFile)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
-		return nil, session.Session{}, ExitError
+		return nil, session.Session{}, func() {}, ExitError
 	}
 	saved, err := session.Load(path)
 	if errors.Is(err, session.ErrNoSession) {
 		fmt.Fprintln(stderr, "player-launcher: no saved session; log in first with: player-launcher login --email <address>")
-		return nil, session.Session{}, ExitError
+		return nil, session.Session{}, func() {}, ExitError
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
-		return nil, session.Session{}, ExitError
+		return nil, session.Session{}, func() {}, ExitError
+	}
+	localAuth, err := ensureOfflineAuthForSession(ctx, saved.AuthURL, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return nil, session.Session{}, func() {}, ExitError
+	}
+	cleanup := func() {
+		if localAuth != nil {
+			_ = localAuth.Close()
+		}
 	}
 	client, err := auth.New(saved.AuthURL)
 	if err != nil {
+		cleanup()
 		fmt.Fprintf(stderr, "player-launcher: saved auth URL is invalid: %v\n", err)
-		return nil, session.Session{}, ExitError
+		return nil, session.Session{}, func() {}, ExitError
 	}
-	return client, saved, ExitOK
+	return client, saved, cleanup, ExitOK
 }
 
 // reportCharacterFailure maps the service's stable character statuses to plain

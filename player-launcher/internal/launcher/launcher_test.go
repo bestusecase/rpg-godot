@@ -224,6 +224,53 @@ func TestRunDeliversTheGameTokenOnlyInTheDescriptor(t *testing.T) {
 	}
 }
 
+func TestRunPlacesUserArgsAfterTheSeparator(t *testing.T) {
+	capturePath := filepath.Join(t.TempDir(), "helper-capture.json")
+	t.Setenv("GO_WANT_LAUNCHER_HELPER", "1")
+	t.Setenv("LAUNCHER_HELPER_CAPTURE", capturePath)
+
+	var logs bytes.Buffer
+	err := Run(context.Background(), Config{
+		Executable: os.Args[0],
+		Mode:       "offline",
+		ExtraArgs:  []string{"-test.run=TestLauncherHelperProcess"},
+		UserArgs:   []string{"--connect=ws://127.0.0.1:12345"},
+		Stdout:     io.Discard,
+		Stderr:     io.Discard,
+		Log:        &logs,
+		Env:        environmentWithoutCredentialNames(),
+	})
+	if err != nil {
+		t.Fatalf("Run: %v\nlogs:\n%s", err, logs.String())
+	}
+
+	raw, err := os.ReadFile(capturePath)
+	if err != nil {
+		t.Fatalf("read helper capture: %v", err)
+	}
+	var capture helperCapture
+	if err := json.Unmarshal(raw, &capture); err != nil {
+		t.Fatalf("decode helper capture: %v", err)
+	}
+	separator, connect, handoff := -1, -1, -1
+	for index, argument := range capture.Args {
+		switch {
+		case argument == "--":
+			separator = index
+		case argument == "--connect=ws://127.0.0.1:12345":
+			connect = index
+		case strings.HasPrefix(argument, "--handoff-file="):
+			handoff = index
+		}
+	}
+	if separator < 0 || connect < 0 || handoff < 0 {
+		t.Fatalf("argv lacks the separator, connect URL, or handoff: %v", capture.Args)
+	}
+	if !(separator < connect && connect < handoff) {
+		t.Fatalf("user args are not before the launcher bootstrap after the separator: %v", capture.Args)
+	}
+}
+
 func TestRunRejectsAnUnknownMode(t *testing.T) {
 	err := Run(context.Background(), Config{Executable: os.Args[0], Mode: "lan"})
 	if err == nil || !strings.Contains(err.Error(), "unknown mode") {

@@ -21,6 +21,7 @@ player-launcher (Go)
   internal/credential opt-in OS credential store (Credential Manager / Secret Service)
   internal/handoff    random token, private descriptor, loopback TCP server
   internal/launcher   starts Godot, waits for the handoff, reaps the child
+  internal/offline    isolated local auth + authoritative server lifecycle
   internal/app        CLI rendering, account/session commands, self-test, `run`
   cmd/player-launcher main entry point
 ```
@@ -266,11 +267,13 @@ environment, a URL, or a log line.
 cd player-launcher
 go build -o player-launcher ./cmd/player-launcher
 
-# Real Godot, offline mode, from a checkout.
+# Real Godot, offline mode, from a checkout. The launcher starts the local
+# auth/portal service and the authoritative Godot server first.
 ./player-launcher run \
   --godot "$HOME/Applications/godot/godot" \
   --game .. \
-  --mode offline
+  --mode offline \
+  --offline-auth-binary ../services/auth/auth-portal
 
 # Online play requires a login. The launcher exchanges the saved session for a
 # fresh 60-second game token and places it only in the private descriptor.
@@ -281,10 +284,56 @@ go build -o player-launcher ./cmd/player-launcher
 ```
 
 `run` uses `--godot godot` by default, so a Godot binary on `PATH` works too.
-`run --mode offline` does not read the session file or request a game token.
 `run --mode online` fails with a clear `login required` message when there is no
 saved session, the local expiry has passed, or the service rejects the saved
 session; it never falls back to starting the game without authentication.
+
+### Offline stack
+
+`run --mode offline` is not a separate game build. It starts the same services
+the public VPS runs, but every listener is on IPv4 loopback:
+
+1. The auth/portal service starts on `127.0.0.1:8091` (override with
+   `--offline-auth-addr`). It uses an explicit database at
+   `<data dir>/auth.db`, where the data directory defaults to the per-user
+   config directory (`rpg-godot/offline`) and is overridden by
+   `--offline-data-dir` or `RPG_GODOT_OFFLINE_DATA_DIR`.
+2. The authoritative Godot server starts on an OS-assigned ephemeral loopback
+   port with `--auth-url=http://127.0.0.1:8091`. No TLS certificate is used
+   because the traffic never leaves the machine.
+3. The launcher waits for the server's `SERVER READY` line, loads the isolated
+   offline session, exchanges it for a 60-second single-use game token, and
+   starts the client with `--connect=ws://127.0.0.1:<ephemeral>`.
+4. When the client exits (or the launcher is cancelled), the Godot server and
+   the auth/portal service are stopped. The launcher owns both child processes;
+   a service that was already running is reused and left running.
+
+Offline sessions live in `<data dir>/session.json`, never in the online session
+file. Offline account commands (`register`, `verify`, `login`, `resend`,
+`forgot-password`, `reset-password`) start a temporary local portal when
+`--auth-url` is omitted. They persist to the same isolated database, skip the
+join code because the database is already private, and still require email
+verification before login or character entry. Email and content updates are the
+only paths that may use the internet.
+
+Isolation is structural:
+
+- Online and offline databases are different files. The launcher passes the
+  offline `-db` path explicitly and strips `AUTH_MODE`, `AUTH_DB_PATH`,
+  `AUTH_JOIN_CODE`, and TLS settings from the child environment, so an operator
+  shell cannot accidentally point the local stack at the shared world.
+- The offline server never opens SQLite; it reaches only the local auth/portal
+  over loopback, exactly like the public server.
+- No character, town, archive, session, or account transfer exists between
+  modes. The launcher prefers the online session when both files exist; pass
+  `--session-file <offline session>` to manage the local roster explicitly.
+
+The launcher finds the auth/portal executable beside itself (`auth-portal` or
+`auth-portal.exe`, `RPG_GODOT_AUTH_BINARY` overrides), the Godot server at the
+same `--godot` binary with `--server` (`RPG_GODOT_SERVER_BINARY` or
+`--offline-server-binary` overrides), and the offline data directory as above.
+A missing offline session prints a `login required` message instead of launching
+an unauthenticated world.
 
 The launcher logs only mode/status lines. It does not log the descriptor
 contents, handoff token, game token, account session token, password, child

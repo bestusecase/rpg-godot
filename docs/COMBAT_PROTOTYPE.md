@@ -235,11 +235,11 @@ whiffed cast still costs it.
 
 | Key | Skill | Behavior | Damage | Shape | Control | Cooldown | Timings |
 |---|---|---|---|---|---|---|---|
-| `1` | Evasive | `SINGLE_SHOT` | 14 | one arrow, 4.5 m backward hop | 0.4 s stun, no i-frames | 4 s | immediate shot / 0.25 s hop |
-| `2` | Triple | `BURST_SHOT` | 8 × 3 | three live-aimed arrows | No stun, no knockback | 5 s | one arrow every 0.1 s |
-| `3` | Storm | `STORM` | 7 × 10 ticks | 5 m radius, ±1.5 m band, 30 m cast range | No stun, no knockback, no LOS | 14 s | 5 s zone, tick every 0.5 s |
-| `4` | Concussive | `SINGLE_SHOT` | 20 | one arrow, stops at first enemy | 0.6 s stun, 13 m/s knockback | 6 s | standard shot |
-| `5` | Charged | `PIERCE_SHOT` | 60 | one arrow, pierces every enemy | 1.0 s stun, no knockback | 5 s | 0.9 charge / 0.1 / 0.45 s |
+| `1` | Evasive | `SINGLE_SHOT` | 28 | one arrow, 4.5 m backward hop | 0.4 s stun, no i-frames | 4 s | immediate shot / 0.25 s hop |
+| `2` | Triple | `BURST_SHOT` | 16 × 3 | three live-aimed arrows | No stun, no knockback | 5 s | one arrow every 0.1 s |
+| `3` | Storm | `STORM` | 14 × 10 ticks | 5 m radius, ±1.5 m band, 30 m cast range | No stun, no knockback, no LOS | 14 s | 5 s zone, tick every 0.5 s |
+| `4` | Concussive | `SINGLE_SHOT` | 40 | one arrow, stops at first enemy | 0.6 s stun, 13 m/s knockback | 6 s | standard shot |
+| `5` | Charged | `PIERCE_SHOT` | 120 | one arrow, pierces every enemy | 1.0 s stun, no knockback | 5 s | 0.9 charge / 0.1 / 0.45 s |
 
 - Evasive Shot fires immediately and launches the player 4.5 m flat backwards
   from the camera's horizontal aim over 0.25 s. The hop is committed, works in
@@ -265,7 +265,7 @@ LMB confirms the placement and starts the 14 s cooldown. Esc, pressing `3`
 again, jump, dodge, swap, or another skill cancels aiming without spending the
 cooldown; canceling still performs the other action where one applies. The
 placed zone lasts 5 s, damages every enemy within 5 m horizontally and ±1.5 m
-vertically of the placement point for 7 every 0.5 s (ten ticks), and ignores
+vertically of the placement point for 14 every 0.5 s (ten ticks), and ignores
 line of sight. Weakness doubles the tick damage. The height band is the only
 vertical rule, so enemies on other arena tiers are safe. Two cosmetic arrows
 fall every 0.25 s with no collision or damage.

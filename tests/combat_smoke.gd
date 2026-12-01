@@ -1817,7 +1817,7 @@ func _test_evasive_shot() -> void:
 
 	await _press("skill_1")
 	await _wait(0.15)
-	_check(grunt.health == 66.0, "evasive shot deals 14 (hp=%.1f)" % grunt.health)
+	_check(grunt.health == 52.0, "evasive shot deals 28 (hp=%.1f)" % grunt.health)
 	_check(grunt.is_stunned(), "evasive shot stuns for 0.4 s")
 	_check(player.global_position.z > start.z + 4.0, "evasive shot hops backwards about 4.5 m (z=%.2f)" % player.global_position.z)
 	_check(player._skill_cooldowns[0] > 3.5, "evasive shot starts its 4 s cooldown on press")
@@ -1875,9 +1875,9 @@ func _test_triple_volley() -> void:
 	await _press("skill_2")
 	_check(grunt.health == 80.0, "triple volley does not deal damage before travel time (hp=%.1f)" % grunt.health)
 	await _wait(0.1)
-	_check(grunt.health == 72.0, "the first volley arrow deals 8 (hp=%.1f)" % grunt.health)
+	_check(grunt.health == 64.0, "the first volley arrow deals 16 (hp=%.1f)" % grunt.health)
 	await _wait(0.5)
-	_check(grunt.health == 56.0, "three volley arrows deal 24 total (hp=%.1f)" % grunt.health)
+	_check(grunt.health == 32.0, "three volley arrows deal 48 total (hp=%.1f)" % grunt.health)
 	_check(not grunt.is_stunned(), "triple volley arrows do not stun")
 	_check(player._skill_cooldowns[1] > 4.0, "triple volley starts its 5 s cooldown on press")
 	_check(hud.skill_slots[1].cooldown_label.visible, "triple volley cooldown is shown in slot 2")
@@ -1901,7 +1901,7 @@ func _test_triple_volley() -> void:
 	player._pitch = 0.25
 	player.camera_pitch.rotation.x = 0.25
 	await _wait(0.8)
-	_check(live_target.health == 72.0, "later burst arrows follow the live reticle instead of locking the first aim (hp=%.1f)" % live_target.health)
+	_check(live_target.health == 64.0, "later burst arrows follow the live reticle instead of locking the first aim (hp=%.1f)" % live_target.health)
 	await _reset_all()
 
 
@@ -1948,7 +1948,8 @@ func _test_arrow_storm() -> void:
 	# Placement, first tick, and full ten-tick duration.
 	await _reset_all()
 	await _select_bow()
-	var near: Node = _enemy("Grunt2")
+	# The brute survives all ten doubled ticks so the full storm can be measured.
+	var near: Node = _enemy("Brute")
 	var far: Node = _enemy("Grunt3")
 	_park_all_except([near, far])
 	_stage_enemy(near, ground)
@@ -1962,7 +1963,7 @@ func _test_arrow_storm() -> void:
 	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "placement creates one world-owned zone")
 	_check(player._skill_cooldowns[2] > 13.0, "storm cooldown starts on placement (%.1f)" % player._skill_cooldowns[2])
 	await _wait(0.15)
-	_check(near.health == 73.0, "the first storm tick deals 7 (hp=%.1f)" % near.health)
+	_check(near.health == 306.0, "the first storm tick deals 14 (hp=%.1f)" % near.health)
 	_check(get_tree().get_nodes_in_group("storm_arrows").size() > 0, "cosmetic falling arrows appear")
 
 	var storm_move_start: Vector3 = player.global_position
@@ -1982,11 +1983,11 @@ func _test_arrow_storm() -> void:
 	_check(player.get_active_weapon().id == &"greatsword", "weapon swap succeeds during the storm")
 	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm persists after a weapon swap")
 	await _wait(0.4)
-	_check(near.health < 73.0, "the storm keeps ticking after the swap (hp=%.1f)" % near.health)
+	_check(near.health < 306.0, "the storm keeps ticking after the swap (hp=%.1f)" % near.health)
 	await _tap("swap_weapon")
 
 	await _wait(4.9)
-	_check(near.health == 10.0, "all ten storm ticks deal 70 (hp=%.1f)" % near.health)
+	_check(near.health == 180.0, "all ten storm ticks deal 140 (hp=%.1f)" % near.health)
 	_check(far.health == 80.0, "an enemy six metres away is outside the storm (hp=%.1f)" % far.health)
 	_check(get_tree().get_nodes_in_group("arrow_storms").is_empty(), "the storm frees itself after five seconds")
 
@@ -2020,7 +2021,7 @@ func _test_concussive_shot() -> void:
 
 	await _press("skill_4")
 	await _wait(0.2)
-	_check(grunt.health == 60.0, "concussive shot deals 20 (hp=%.1f)" % grunt.health)
+	_check(grunt.health == 40.0, "concussive shot deals 40 (hp=%.1f)" % grunt.health)
 	_check(grunt.is_stunned(), "concussive shot stuns the grunt")
 	_check(grunt.global_position.z < -10.5, "concussive shot displaces the grunt along the shot (z=%.2f)" % grunt.global_position.z)
 	_check(player._skill_cooldowns[3] > 5.0, "concussive shot starts its 6 s cooldown on press")
@@ -2043,7 +2044,7 @@ func _test_concussive_shot() -> void:
 	await _aim_at_point(brute.get_aim_point())
 	await _press("skill_4")
 	await _wait(0.4)
-	_check(brute.health == 300.0, "concussive shot damages the brute for 20 (hp=%.1f)" % brute.health)
+	_check(brute.health == 280.0, "concussive shot damages the brute for 40 (hp=%.1f)" % brute.health)
 	_check(brute.is_stunned(), "concussive shot stuns the brute")
 	_check(brute.global_position.distance_to(brute_start) < 0.05, "the brute is never displaced")
 	brute.set_physics_process(false)
@@ -2060,7 +2061,7 @@ func _test_concussive_shot() -> void:
 	await _aim_at_point(front.get_aim_point())
 	await _press("skill_4")
 	await _wait(0.4)
-	_check(front.health == 60.0, "concussive shot hits the first grunt (hp=%.1f)" % front.health)
+	_check(front.health == 40.0, "concussive shot hits the first grunt (hp=%.1f)" % front.health)
 	_check(behind.health == 80.0, "concussive shot stops before the second grunt (hp=%.1f)" % behind.health)
 	await _reset_all()
 
@@ -2068,7 +2069,9 @@ func _test_concussive_shot() -> void:
 func _test_charged_shot() -> void:
 	await _reset_all()
 	await _select_bow()
-	var front: Node = _enemy("Grunt2")
+	# The brute survives the doubled 120 hit and shows the stun; the grunt behind
+	# it proves the arrow still pierces.
+	var front: Node = _enemy("Brute")
 	var behind: Node = _enemy("Grunt3")
 	_park_all_except([front, behind])
 	_stage_enemy(front, Vector3(0.75, 0.05, -10.0))
@@ -2077,16 +2080,19 @@ func _test_charged_shot() -> void:
 
 	await _press("skill_5")
 	await _wait(0.35)
-	_check(front.health == 80.0, "charged shot deals no damage during the charge (hp=%.1f)" % front.health)
+	_check(front.health == 320.0, "charged shot deals no damage during the charge (hp=%.1f)" % front.health)
 	_check(player._skill_cooldowns[4] > 4.0, "charged shot cooldown runs during the charge")
 	await _wait(0.9)
-	_check(front.health == 20.0, "the charged arrow hits the first grunt for 60 (hp=%.1f)" % front.health)
-	_check(behind.health == 20.0, "the charged arrow pierces to the second grunt (hp=%.1f)" % behind.health)
-	_check(front.is_stunned() and behind.is_stunned(), "the charged arrow stuns both targets")
+	_check(front.health == 200.0, "the charged arrow hits the first brute for 120 (hp=%.1f)" % front.health)
+	_check(
+		not is_instance_valid(behind) or behind.health == 0.0,
+		"the charged arrow pierces through and kills the second target"
+	)
+	_check(front.is_stunned(), "the charged arrow stuns the surviving target")
 	_check(hud.skill_slots[4].cooldown_label.visible, "charged cooldown is shown in slot 5")
 	await _press("skill_5")
 	await _wait(0.3)
-	_check(front.health == 20.0 and behind.health == 20.0, "charged shot is blocked by its cooldown")
+	_check(front.health == 200.0, "charged shot is blocked by its cooldown")
 
 	# A covered target in the line takes nothing.
 	await _reset_all()
@@ -2105,8 +2111,8 @@ func _test_charged_shot() -> void:
 	# Aim can move during the charge and the final direction follows it.
 	await _reset_all()
 	await _select_bow()
-	var left: Node = _enemy("Grunt2")
-	var right: Node = _enemy("Grunt3")
+	var left: Node = _enemy("Brute")
+	var right: Node = _enemy("Grunt1")
 	_park_all_except([left, right])
 	_stage_enemy(left, Vector3(-2.25, 0.05, -10.0))
 	_stage_enemy(right, Vector3(3.75, 0.05, -10.0))
@@ -2115,7 +2121,7 @@ func _test_charged_shot() -> void:
 	await _wait(0.15)
 	await _aim_at_point(left.get_aim_point())
 	await _wait(1.0)
-	_check(left.health == 20.0, "the charged arrow follows the aim at fire time (hp=%.1f)" % left.health)
+	_check(left.health == 200.0, "the charged arrow follows the aim at fire time (hp=%.1f)" % left.health)
 	_check(right.health == 80.0, "the charged arrow misses what the final aim left behind (hp=%.1f)" % right.health)
 	await _reset_all()
 
@@ -2161,10 +2167,12 @@ func _test_bow_feedback() -> void:
 	kinds.clear()
 	await _reset_all()
 	await _select_bow()
-	grunt = _enemy("Grunt2")
-	_park_all_except([grunt])
-	_stage_enemy(grunt, Vector3(0.75, 0.05, -10.0))
-	await _aim_at_point(grunt.get_aim_point())
+	# Use the brute so the doubled charged hit does not remove the grunt that
+	# the following weakness and storm checks reuse.
+	var charged_target: Node = _enemy("Brute")
+	_park_all_except([charged_target])
+	_stage_enemy(charged_target, Vector3(0.75, 0.05, -10.0))
+	await _aim_at_point(charged_target.get_aim_point())
 	await _press("skill_5")
 	await _wait(1.3)
 	_check(kinds.has("charged"), "charged shot emits the charged hit kind")
@@ -2604,7 +2612,8 @@ func _test_enemy_vertical_band() -> void:
 
 func _test_arrow_storm_vertical() -> void:
 	_park_all_except([])
-	var on_tier: Node = _enemy("Grunt1")
+	# The brute survives all ten doubled ticks; the grunt above stays protected.
+	var on_tier: Node = _enemy("Brute")
 	var above: Node = _enemy("Grunt2")
 	_stage_enemy(on_tier, Vector3(0.0, 0.05, -17.0))
 	_stage_enemy(above, Vector3(0.0, 2.25, -16.0))
@@ -2619,10 +2628,10 @@ func _test_arrow_storm_vertical() -> void:
 	await _tap("attack")
 	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the vertical arena places a storm zone")
 	await _wait(0.6)
-	_check(on_tier.health < 80.0, "the storm damages an enemy on the placement tier (hp=%.1f)" % on_tier.health)
+	_check(on_tier.health < 320.0, "the storm damages an enemy on the placement tier (hp=%.1f)" % on_tier.health)
 	_check(above.health == 80.0, "the storm height band protects the tier above (hp=%.1f)" % above.health)
 	await _wait(4.7)
-	_check(on_tier.health == 10.0, "the storm finishes all ten ticks on the placement tier (hp=%.1f)" % on_tier.health)
+	_check(on_tier.health == 180.0, "the storm finishes all ten doubled ticks on the placement tier (hp=%.1f)" % on_tier.health)
 	_check(above.health == 80.0, "the other tier remains untouched after the full storm (hp=%.1f)" % above.health)
 	_check(get_tree().get_nodes_in_group("arrow_storms").is_empty(), "the vertical storm expires")
 	await _select_weapon(&"greatsword")

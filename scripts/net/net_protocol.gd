@@ -72,6 +72,8 @@ const ACTOR_RECORD_KEYS := [
 	"skills",
 	"dodge",
 	"cast",
+	# Authoritative weakness/stun/knockback/carry status (#85).
+	"status",
 	# Arrow Storm geometry and cadence (#86). Present only for `kind == storm`.
 	"radius",
 	"caster",
@@ -122,6 +124,15 @@ const UNTRUSTED_INPUT_KEYS := [
 	"targets",
 	"killed",
 	"authoritative",
+	# Greatsword status and carry outcomes are resolved by the server (#85).
+	"carry",
+	"carried",
+	"carrier",
+	"stun",
+	"stun_time",
+	"knockback",
+	"weakness",
+	"weakness_time",
 ]
 
 ## Button bits shared by the client command builder and the server-side

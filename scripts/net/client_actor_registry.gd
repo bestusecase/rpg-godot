@@ -64,6 +64,10 @@ class Actor:
 	var dodge: Dictionary = {}
 	## In-progress server skill or storm-aim phase, or empty.
 	var cast: Dictionary = {}
+	## Authoritative weakness, stun, knockback, carry, and carrier state for an
+	## enemy. Empty for other actor kinds. Client code mirrors it and never
+	## derives or submits these values (#85).
+	var status: Dictionary = {}
 	## Storm zone geometry and cadence, present only for `kind == storm`.
 	var storm_radius := 0.0
 	var storm_caster := -1
@@ -381,6 +385,9 @@ func _upsert(record: Dictionary, sequence: int, now_ms: int) -> void:
 	var cast_value: Variant = record.get("cast", {})
 	actor.cast = (cast_value as Dictionary).duplicate(true) \
 		if typeof(cast_value) == TYPE_DICTIONARY else {}
+	var status_value: Variant = record.get("status", {})
+	actor.status = (status_value as Dictionary).duplicate(true) \
+		if typeof(status_value) == TYPE_DICTIONARY else {}
 	actor.storm_radius = float(record.get("radius", 0.0))
 	actor.storm_caster = int(record.get("caster", -1))
 	actor.storm_duration_ms = int(record.get("duration_ms", 0))

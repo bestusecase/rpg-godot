@@ -330,9 +330,10 @@ func _check_dash_hits() -> void:
 		landed = true
 
 		# The carry is independent of pitch: upward launches and downward
-		# dives scoop light enemies just like flat dashes do.
+		# dives scoop light enemies just like flat dashes do. The body rejects
+		# players and every non-enemy actor before any carry state changes.
 		if enemy.is_alive() and not enemy.is_brute:
-			if enemy.begin_carry(owner.body):
+			if owner.body.try_carry_target(enemy):
 				carried.append(enemy)
 
 	if landed:

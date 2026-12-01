@@ -31,6 +31,16 @@ const (
 	defaultWorkerStaleAfter   = 2 * time.Minute
 	defaultAutosaveStaleAfter = 45 * time.Second
 	defaultStopTimeout        = 10 * time.Second
+
+	defaultServerBinary  = "/usr/local/bin/rpg-godot-server"
+	defaultAuthBinary    = "/usr/local/bin/portal"
+	defaultSnapshotDir   = "/var/lib/rpg-godot/snapshots"
+	defaultBuildBackup   = "/var/lib/rpg-godot/builds"
+	defaultDeployJournal = "/var/lib/rpg-godot/deploy-journal.jsonl"
+	defaultAuthService   = "rpg-godot-auth.service"
+	defaultGameService   = "rpg-godot-server.service"
+	defaultDeployTimeout = "2m"
+	defaultHealthTimeout = "30s"
 )
 
 // Environment variable names. They sit beside the service-specific variables
@@ -44,6 +54,8 @@ const (
 	EnvDeployBinary       = "RPG_OPS_DEPLOY_BINARY"
 	EnvWorkerStaleAfter   = "RPG_OPS_WORKER_STALE_AFTER"
 	EnvAutosaveStaleAfter = "RPG_OPS_AUTOSAVE_STALE_AFTER"
+	EnvReleaseDir         = "RPG_OPS_RELEASE_DIR"
+	EnvDeploymentJournal  = "RPG_OPS_DEPLOY_JOURNAL"
 )
 
 // Status is the read-only surface the status command probes.
@@ -72,10 +84,31 @@ type Service struct {
 	StopTimeout string            `json:"stop_timeout"`
 }
 
+// Deployment is the code-deploy target. It names the verified release
+// directory, the installed binary paths, the snapshot/backup/journal
+// locations, and the systemd units the supervisor stops and starts.
+type Deployment struct {
+	ReleaseDir      string `json:"release_dir"`
+	ManifestPath    string `json:"manifest_path"`
+	ServerArtifact  string `json:"server_artifact"`
+	AuthArtifact    string `json:"auth_artifact"`
+	ServerBinary    string `json:"server_binary"`
+	AuthBinary      string `json:"auth_binary"`
+	SnapshotDir     string `json:"snapshot_dir"`
+	BackupDir       string `json:"backup_dir"`
+	JournalPath     string `json:"journal_path"`
+	AuthService     string `json:"auth_service"`
+	GameService     string `json:"game_service"`
+	DeployTimeout   string `json:"deploy_timeout"`
+	AutosaveTimeout string `json:"autosave_timeout"`
+	HealthTimeout   string `json:"health_timeout"`
+}
+
 // Config is the resolved ops configuration.
 type Config struct {
 	SchemaVersion int                `json:"schema_version"`
 	Status        Status             `json:"status"`
+	Deployment    Deployment         `json:"deployment"`
 	Services      map[string]Service `json:"services"`
 
 	// baseDir is the directory containing the config file. Relative paths in
@@ -86,7 +119,8 @@ type Config struct {
 // Overrides lets command-line flags win over the config file and environment.
 // Empty values fall through.
 type Overrides struct {
-	Status Status
+	Status     Status
+	Deployment Deployment
 }
 
 // Load resolves configuration. A config path may be empty, which is normal for
@@ -106,6 +140,18 @@ func Load(path string, overrides Overrides) (Config, error) {
 			DatabaseTimeout:    defaultDatabaseTimeout.String(),
 			WorkerStaleAfter:   defaultWorkerStaleAfter.String(),
 			AutosaveStaleAfter: defaultAutosaveStaleAfter.String(),
+		},
+		Deployment: Deployment{
+			ServerBinary:    defaultServerBinary,
+			AuthBinary:      defaultAuthBinary,
+			SnapshotDir:     defaultSnapshotDir,
+			BackupDir:       defaultBuildBackup,
+			JournalPath:     defaultDeployJournal,
+			AuthService:     defaultAuthService,
+			GameService:     defaultGameService,
+			DeployTimeout:   defaultDeployTimeout,
+			AutosaveTimeout: defaultAutosaveStaleAfter.String(),
+			HealthTimeout:   defaultHealthTimeout,
 		},
 		Services: map[string]Service{},
 	}
@@ -130,6 +176,7 @@ func Load(path string, overrides Overrides) (Config, error) {
 
 	cfg.applyEnvironment()
 	applyStatusOverrides(&cfg.Status, overrides.Status)
+	applyDeploymentOverrides(&cfg.Deployment, overrides.Deployment)
 	cfg.normalizePaths()
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -145,6 +192,8 @@ func (c *Config) applyEnvironment() {
 	applyEnv(&c.Status.DeployBinary, EnvDeployBinary)
 	applyEnv(&c.Status.WorkerStaleAfter, EnvWorkerStaleAfter)
 	applyEnv(&c.Status.AutosaveStaleAfter, EnvAutosaveStaleAfter)
+	applyEnv(&c.Deployment.ReleaseDir, EnvReleaseDir)
+	applyEnv(&c.Deployment.JournalPath, EnvDeploymentJournal)
 }
 
 func applyEnv(target *string, name string) {
@@ -172,11 +221,37 @@ func setIfNotEmpty(target *string, value string) {
 	}
 }
 
+func applyDeploymentOverrides(deployment *Deployment, overrides Deployment) {
+	setIfNotEmpty(&deployment.ReleaseDir, overrides.ReleaseDir)
+	setIfNotEmpty(&deployment.ManifestPath, overrides.ManifestPath)
+	setIfNotEmpty(&deployment.ServerArtifact, overrides.ServerArtifact)
+	setIfNotEmpty(&deployment.AuthArtifact, overrides.AuthArtifact)
+	setIfNotEmpty(&deployment.ServerBinary, overrides.ServerBinary)
+	setIfNotEmpty(&deployment.AuthBinary, overrides.AuthBinary)
+	setIfNotEmpty(&deployment.SnapshotDir, overrides.SnapshotDir)
+	setIfNotEmpty(&deployment.BackupDir, overrides.BackupDir)
+	setIfNotEmpty(&deployment.JournalPath, overrides.JournalPath)
+	setIfNotEmpty(&deployment.AuthService, overrides.AuthService)
+	setIfNotEmpty(&deployment.GameService, overrides.GameService)
+	setIfNotEmpty(&deployment.DeployTimeout, overrides.DeployTimeout)
+	setIfNotEmpty(&deployment.AutosaveTimeout, overrides.AutosaveTimeout)
+	setIfNotEmpty(&deployment.HealthTimeout, overrides.HealthTimeout)
+}
+
 // normalizePaths resolves relative file paths against the config directory.
 // URLs and host:port addresses are left untouched.
 func (c *Config) normalizePaths() {
 	c.Status.DatabasePath = c.resolvePath(c.Status.DatabasePath)
 	c.Status.DeployDataDir = c.resolvePath(c.Status.DeployDataDir)
+	c.Deployment.ReleaseDir = c.resolvePath(c.Deployment.ReleaseDir)
+	c.Deployment.ManifestPath = c.resolvePath(c.Deployment.ManifestPath)
+	c.Deployment.ServerArtifact = c.resolvePath(c.Deployment.ServerArtifact)
+	c.Deployment.AuthArtifact = c.resolvePath(c.Deployment.AuthArtifact)
+	c.Deployment.ServerBinary = c.resolvePath(c.Deployment.ServerBinary)
+	c.Deployment.AuthBinary = c.resolvePath(c.Deployment.AuthBinary)
+	c.Deployment.SnapshotDir = c.resolvePath(c.Deployment.SnapshotDir)
+	c.Deployment.BackupDir = c.resolvePath(c.Deployment.BackupDir)
+	c.Deployment.JournalPath = c.resolvePath(c.Deployment.JournalPath)
 	for name, service := range c.Services {
 		service.Workdir = c.resolvePath(service.Workdir)
 		service.PIDFile = c.resolvePath(service.PIDFile)
@@ -217,6 +292,9 @@ func (c *Config) validate() error {
 		"database_timeout":     c.Status.DatabaseTimeout,
 		"worker_stale_after":   c.Status.WorkerStaleAfter,
 		"autosave_stale_after": c.Status.AutosaveStaleAfter,
+		"deploy_timeout":       c.Deployment.DeployTimeout,
+		"autosave_timeout":     c.Deployment.AutosaveTimeout,
+		"health_timeout":       c.Deployment.HealthTimeout,
 	}
 	for name, value := range durations {
 		parsed, err := time.ParseDuration(value)
@@ -291,4 +369,20 @@ func (s Status) WorkerStaleBudget() time.Duration {
 // AutosaveStaleBudget returns the autosave freshness budget.
 func (s Status) AutosaveStaleBudget() time.Duration {
 	return Duration(s.AutosaveStaleAfter, defaultAutosaveStaleAfter)
+}
+
+// DeployBudget returns the overall code-deploy budget.
+func (d Deployment) DeployBudget() time.Duration {
+	return Duration(d.DeployTimeout, 2*time.Minute)
+}
+
+// AutosaveBudget returns how long a code deploy waits for a quiescent autosave.
+func (d Deployment) AutosaveBudget() time.Duration {
+	return Duration(d.AutosaveTimeout, defaultAutosaveStaleAfter)
+}
+
+// HealthBudget returns how long a code deploy waits for the new or restored
+// build to become healthy.
+func (d Deployment) HealthBudget() time.Duration {
+	return Duration(d.HealthTimeout, 30*time.Second)
 }

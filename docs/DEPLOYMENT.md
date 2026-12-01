@@ -71,8 +71,11 @@ It creates:
 | `/srv/rpg-godot` | `root:rpg-godot` | `0750` | read-only game checkout |
 | `/srv/rpg-godot/.godot` | `rpg-godot:rpg-godot` | `0750` | the only writable path in the checkout: Godot's import cache |
 | `/var/lib/rpg-godot` | `rpg-godot:rpg-godot` | `0750` | auth data and SQLite database |
+| `/var/lib/rpg-godot/snapshots` | `rpg-godot:rpg-godot` | `0750` | consistent SQLite snapshots before code deploys |
+| `/var/lib/rpg-godot/builds` | `rpg-godot:rpg-godot` | `0750` | previous-build backups for rollback |
 | `/var/lib/rpg-godot-server` | `rpg-godot:rpg-godot` | `0750` | game server `HOME` and Godot user cache |
 | `/var/lib/rpg-deploy` | `rpg-godot-client:rpg-godot` | `0750` | worker mirror, packs, `state.json` |
+| `/srv/rpg-releases` | `root:rpg-godot` | `0750` | operator-prepared verified release directories |
 | `/etc/rpg-godot` | `root:rpg-godot` | `0750` | env files and `ops.json` |
 | `/etc/systemd/system/rpg-godot-*.service` | `root:root` | `0644` | units |
 | `/etc/caddy/Caddyfile` | `root:caddy` | `0644` | public TLS/proxy config |
@@ -227,6 +230,76 @@ Rollback is a worker operation, not a web request:
 It delegates to data-deploy, which owns `state.json` and its lock. Run it again
 to roll forward.
 
+### Code deploy (empty server only)
+
+Code deploys replace the Godot server and auth binaries. They are allowed only
+while the authoritative player count is a known zero. Follow this sequence:
+
+1. Build and publish a tagged release (see [`RELEASES.md`](RELEASES.md)).
+2. Copy the verified release directory to the VPS, for example
+   `/srv/rpg-releases/v0.2.0`. It must contain `release-manifest.json`, the
+   Linux server artifact named by its `server` entry, and the `portal` auth
+   binary. Keep the directory root-owned and not writable by `rpg-godot`.
+3. Confirm the release identity and artifact hashes:
+
+   ```sh
+   player-launcher release verify \
+     --manifest /srv/rpg-releases/v0.2.0/release-manifest.json \
+     --signature /srv/rpg-releases/v0.2.0/release-manifest.json.sig \
+     --artifact-dir /srv/rpg-releases/v0.2.0
+   ```
+
+4. Start the deploy only in a quiet window:
+
+   ```sh
+   sudo /usr/local/bin/ops deploy code \
+     --config /etc/rpg-godot/ops.json \
+     --release-dir /srv/rpg-releases/v0.2.0 \
+     --yes
+   ```
+
+The orchestrator performs this state machine:
+
+| Stage | Action |
+| --- | --- |
+| `guard` | One admin-socket probe. Any player refuses. An unreachable socket or missing count is treated as occupied. |
+| `autosave` | Wait for a completed town autosave with no pending/in-flight write. A player joining refuses. |
+| `snapshot` | `VACUUM INTO` a standalone SQLite snapshot, run `PRAGMA integrity_check`, and compare schema versions. |
+| `stop` | Stop `rpg-godot-server.service`, then `rpg-godot-auth.service`. |
+| `backup` | Copy the installed binaries into `/var/lib/rpg-godot/builds/<operation>/`. |
+| `install` | Atomically install the release server and auth binaries. |
+| `migrate` | Run the new auth binary with `-migrate-only` against the stopped database. |
+| `start` | Start auth, then the game server. |
+| `health` | Probe `/health` and the game admin socket; assert expected build, protocol, and content version. |
+
+On a migration or health failure the orchestrator stops the services, restores
+the previous binaries and the SQLite snapshot, starts the services, and checks
+the previous build's identity before reporting `rolled_back`. A rollback that
+fails is reported as `failed`; it is never presented as success.
+
+Every step is appended and fsynced to `/var/lib/rpg-godot/deploy-journal.jsonl`
+before it runs. If a deploy is interrupted, a second `deploy code` refuses to
+start and tells you to recover:
+
+```sh
+sudo /usr/local/bin/ops deploy status --config /etc/rpg-godot/ops.json
+sudo /usr/local/bin/ops deploy recover --config /etc/rpg-godot/ops.json --yes
+```
+
+`deploy status` prints the latest operation and its stages. `deploy recover`
+uses the snapshot and binary backups recorded in the journal. The journal
+contains paths, never credentials or secrets.
+
+Exit codes are `0` for a healthy new build or successful recovery, `1` when
+the deploy or rollback failed, `2` when the deploy refused because players may
+be connected, and `3` for usage or configuration errors. Do not override a
+refusal manually; wait until the server is empty and the admin socket reports a
+known zero.
+
+The auth service also accepts `-migrate-only` with `-db <path>`. It opens no
+listener, applies pending migrations, prints `schema_version=<n>`, and exits.
+This is the migration step the orchestrator uses; it is not a public command.
+
 ### Certificate problem
 
 ```sh
@@ -287,6 +360,10 @@ The Go test suite covers:
   client upgrades, exchanges a frame, and proves HTTPS works, while a plaintext
   request to the public port is rejected. Every backend address is asserted to
   be a loopback plaintext listener.
+
+The ops module additionally covers the code-deploy state machine with a fake
+systemd supervisor, fake migration and health commands, and a temporary SQLite
+database. See [`services/ops/README.md`](../services/ops/README.md#tests).
 
 ## Not exposed
 

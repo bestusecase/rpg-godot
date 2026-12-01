@@ -77,6 +77,42 @@ func TestLoadConfigFileResolvesRelativePaths(t *testing.T) {
 	}
 }
 
+func TestDeploymentDefaultsAndRelativePaths(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ops.json")
+	document := `{
+  "schema_version": 1,
+  "deployment": {
+    "release_dir": "releases/v0.2.0",
+    "journal_path": "state/deploy.jsonl",
+    "deploy_timeout": "90s",
+    "health_timeout": "10s"
+  }
+}`
+	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path, Overrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Deployment.ReleaseDir != filepath.Join(dir, "releases/v0.2.0") {
+		t.Fatalf("release dir = %q", cfg.Deployment.ReleaseDir)
+	}
+	if cfg.Deployment.JournalPath != filepath.Join(dir, "state/deploy.jsonl") {
+		t.Fatalf("journal = %q", cfg.Deployment.JournalPath)
+	}
+	if cfg.Deployment.ServerBinary != "/usr/local/bin/rpg-godot-server" {
+		t.Fatalf("server binary default = %q", cfg.Deployment.ServerBinary)
+	}
+	if cfg.Deployment.DeployBudget() != 90*time.Second {
+		t.Fatalf("deploy budget = %s", cfg.Deployment.DeployBudget())
+	}
+	if cfg.Deployment.HealthBudget() != 10*time.Second {
+		t.Fatalf("health budget = %s", cfg.Deployment.HealthBudget())
+	}
+}
+
 func TestOverridesBeatFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ops.json")

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/bestusecase/rpg-godot/services/ops/internal/config"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/control"
+	"github.com/bestusecase/rpg-godot/services/ops/internal/deploy"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/status"
 )
 
@@ -39,15 +41,33 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		autosaveStale = flags.String("autosave-stale-after", "", "character autosave freshness budget")
 		force         = flags.Bool("force", false, "force-kill a service that ignores graceful stop")
 		showVersion   = flags.Bool("version", false, "print version and exit")
+		yes           = flags.Bool("yes", false, "confirm a destructive code deploy or recovery")
+		releaseDir    = flags.String("release-dir", "", "verified release directory (env "+config.EnvReleaseDir+")")
+		manifestPath  = flags.String("manifest", "", "release manifest path (default <release-dir>/release-manifest.json)")
+		serverFile    = flags.String("server-artifact", "", "server artifact override")
+		authFile      = flags.String("auth-artifact", "", "auth/portal artifact override")
+		serverBinary  = flags.String("server-binary", "", "installed game server path")
+		authBinary    = flags.String("auth-binary", "", "installed auth/portal path")
+		snapshotDir   = flags.String("snapshot-dir", "", "SQLite snapshot directory")
+		backupDir     = flags.String("backup-dir", "", "previous build backup directory")
+		journalPath   = flags.String("journal", "", "deploy journal path")
+		authUnit      = flags.String("auth-unit", "", "systemd auth unit")
+		gameUnit      = flags.String("game-unit", "", "systemd game unit")
+		deployTimeout = flags.String("deploy-timeout", "", "overall deploy budget")
+		autosaveWait  = flags.String("autosave-timeout", "", "autosave quiescence budget")
+		healthWait    = flags.String("health-timeout", "", "post-deploy health budget")
+		expectBuild   = flags.String("expected-build", "", "expected game build override")
+		expectProto   = flags.Int("expected-protocol", 0, "expected game protocol override")
+		expectContent = flags.String("expected-content-version", "", "expected content version override")
 	)
 	flags.Usage = func() { writeUsage(stderr) }
 
 	// Go's flag package stops at the first positional argument. Operators
 	// naturally write `ops start auth --config ops.json`, so split flags from
 	// positionals first and let flags appear on either side of the service or
-	// rollback target.
+	// deploy target.
 	flagArgs, positional := splitArgs(args, map[string]bool{
-		"json": true, "force": true, "version": true, "h": true, "help": true,
+		"json": true, "force": true, "version": true, "yes": true, "h": true, "help": true,
 	})
 	if err := flags.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -64,15 +84,33 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return status.ExitOK
 	}
 
-	overrides := config.Overrides{Status: config.Status{
-		AuthURL:            *authURL,
-		GameAdmin:          *gameAdmin,
-		DatabasePath:       *databasePath,
-		DeployDataDir:      *deployDir,
-		DeployBinary:       *deployBinary,
-		WorkerStaleAfter:   *workerStale,
-		AutosaveStaleAfter: *autosaveStale,
-	}}
+	overrides := config.Overrides{
+		Status: config.Status{
+			AuthURL:            *authURL,
+			GameAdmin:          *gameAdmin,
+			DatabasePath:       *databasePath,
+			DeployDataDir:      *deployDir,
+			DeployBinary:       *deployBinary,
+			WorkerStaleAfter:   *workerStale,
+			AutosaveStaleAfter: *autosaveStale,
+		},
+		Deployment: config.Deployment{
+			ReleaseDir:      *releaseDir,
+			ManifestPath:    *manifestPath,
+			ServerArtifact:  *serverFile,
+			AuthArtifact:    *authFile,
+			ServerBinary:    *serverBinary,
+			AuthBinary:      *authBinary,
+			SnapshotDir:     *snapshotDir,
+			BackupDir:       *backupDir,
+			JournalPath:     *journalPath,
+			AuthService:     *authUnit,
+			GameService:     *gameUnit,
+			DeployTimeout:   *deployTimeout,
+			AutosaveTimeout: *autosaveWait,
+			HealthTimeout:   *healthWait,
+		},
+	}
 	cfg, err := config.Load(*configPath, overrides)
 	if err != nil {
 		fmt.Fprintf(stderr, "ops: %v\n", err)
@@ -104,6 +142,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return status.ExitUsage
 		}
 		return runControl(ctx, command, positional[0], cfg, *force, *jsonOutput, stdout, stderr)
+	case "deploy":
+		return runDeploy(ctx, positional, cfg, deployFlags{
+			confirm:         *yes,
+			json:            *jsonOutput,
+			expectedBuild:   *expectBuild,
+			expectedProto:   *expectProto,
+			expectedContent: *expectContent,
+		}, stdout, stderr)
 	case "rollback":
 		if len(positional) > 1 {
 			fmt.Fprintf(stderr, "ops rollback: unexpected argument %q\n", positional[1])
@@ -187,6 +233,191 @@ func runControl(
 	return status.ExitOK
 }
 
+type deployFlags struct {
+	confirm         bool
+	json            bool
+	expectedBuild   string
+	expectedProto   int
+	expectedContent string
+}
+
+func runDeploy(
+	ctx context.Context,
+	positional []string,
+	cfg config.Config,
+	flags deployFlags,
+	stdout, stderr io.Writer,
+) int {
+	if len(positional) == 0 {
+		fmt.Fprintln(stderr, "ops deploy: a target is required (code, recover, or status)")
+		return status.ExitUsage
+	}
+	target := positional[0]
+	positional = positional[1:]
+	if len(positional) != 0 {
+		fmt.Fprintf(stderr, "ops deploy %s: unexpected argument %q\n", target, positional[0])
+		return status.ExitUsage
+	}
+
+	switch target {
+	case "code":
+		return runDeployCode(ctx, cfg, flags, stdout, stderr)
+	case "recover":
+		return runDeployRecover(ctx, cfg, flags, stdout, stderr)
+	case "status":
+		return runDeployStatus(cfg, flags.json, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "ops deploy: unknown target %q (want code, recover, or status)\n", target)
+		return status.ExitUsage
+	}
+}
+
+func runDeployCode(
+	ctx context.Context,
+	cfg config.Config,
+	flags deployFlags,
+	stdout, stderr io.Writer,
+) int {
+	release, err := deploy.LoadRelease(
+		cfg.Deployment.ReleaseDir,
+		cfg.Deployment.ManifestPath,
+		cfg.Deployment.ServerArtifact,
+		cfg.Deployment.AuthArtifact,
+	)
+	if err != nil {
+		fmt.Fprintf(stderr, "ops deploy code: %v\n", err)
+		return status.ExitUsage
+	}
+	if flags.expectedBuild != "" {
+		release.Expected.Build = flags.expectedBuild
+	}
+	if flags.expectedProto > 0 {
+		release.Expected.Protocol = flags.expectedProto
+	}
+	if flags.expectedContent != "" {
+		release.Expected.ContentVersion = flags.expectedContent
+	}
+
+	instance, err := deploy.New(deploy.Options{
+		Status:     cfg.Status,
+		Deployment: cfg.Deployment,
+		Release:    release,
+		Confirm:    flags.confirm,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "ops deploy code: %v\n", err)
+		return status.ExitUsage
+	}
+	runCtx, cancel := context.WithTimeout(ctx, cfg.Deployment.DeployBudget())
+	defer cancel()
+	report := instance.Run(runCtx)
+	if err := writeDeployReport(stdout, report, flags.json); err != nil {
+		fmt.Fprintf(stderr, "ops deploy code: %v\n", err)
+		return status.ExitUsage
+	}
+	return report.ExitCode
+}
+
+func runDeployRecover(
+	ctx context.Context,
+	cfg config.Config,
+	flags deployFlags,
+	stdout, stderr io.Writer,
+) int {
+	instance, err := deploy.New(deploy.Options{
+		Status:     cfg.Status,
+		Deployment: cfg.Deployment,
+		Confirm:    flags.confirm,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "ops deploy recover: %v\n", err)
+		return status.ExitUsage
+	}
+	runCtx, cancel := context.WithTimeout(ctx, cfg.Deployment.DeployBudget())
+	defer cancel()
+	report := instance.Recover(runCtx)
+	if err := writeDeployReport(stdout, report, flags.json); err != nil {
+		fmt.Fprintf(stderr, "ops deploy recover: %v\n", err)
+		return status.ExitUsage
+	}
+	return report.ExitCode
+}
+
+func runDeployStatus(
+	cfg config.Config,
+	jsonOutput bool,
+	stdout, stderr io.Writer,
+) int {
+	entries, err := deploy.ReadJournal(cfg.Deployment.JournalPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "ops deploy status: %v\n", err)
+		return status.ExitUsage
+	}
+	operation, operationEntries, ok := deploy.LatestOperation(entries)
+	if jsonOutput {
+		document := struct {
+			Journal   string                `json:"journal"`
+			Operation string                `json:"operation,omitempty"`
+			Entries   []deploy.JournalEntry `json:"entries"`
+		}{
+			Journal:   cfg.Deployment.JournalPath,
+			Operation: operation,
+			Entries:   operationEntries,
+		}
+		if document.Entries == nil {
+			document.Entries = []deploy.JournalEntry{}
+		}
+		if err := writeJSON(stdout, document); err != nil {
+			fmt.Fprintf(stderr, "ops deploy status: %v\n", err)
+			return status.ExitUsage
+		}
+		return status.ExitOK
+	}
+	if !ok {
+		fmt.Fprintf(stdout, "no deploy operation recorded in %s\n", cfg.Deployment.JournalPath)
+		return status.ExitOK
+	}
+	fmt.Fprintf(stdout, "operation: %s\n", operation)
+	for _, entry := range operationEntries {
+		fmt.Fprintf(stdout, "  %s  %-12s %-10s %s\n",
+			entry.At.Format(time.RFC3339), entry.Stage, entry.Action, entry.Detail)
+	}
+	return status.ExitOK
+}
+
+func writeDeployReport(writer io.Writer, report deploy.Report, jsonOutput bool) error {
+	if jsonOutput {
+		return writeJSON(writer, report)
+	}
+	fmt.Fprintf(writer, "deploy %s: %s (stage %s)\n", report.Operation, report.Status, report.Stage)
+	if report.ConnectedPlayersKnown && report.ConnectedPlayers != nil {
+		fmt.Fprintf(writer, "  connected players: %d\n", *report.ConnectedPlayers)
+	} else if report.Status == deploy.StatusRefused {
+		fmt.Fprintln(writer, "  connected players: unknown (treated as occupied)")
+	}
+	if report.Previous != nil {
+		fmt.Fprintf(writer, "  previous: build=%s protocol=%d content=%s\n",
+			report.Previous.Build, report.Previous.Protocol, report.Previous.ContentVersion)
+	}
+	if report.Target != nil {
+		fmt.Fprintf(writer, "  target:   build=%s protocol=%d content=%s\n",
+			report.Target.Build, report.Target.Protocol, report.Target.ContentVersion)
+	}
+	if report.Snapshot != "" {
+		fmt.Fprintf(writer, "  snapshot: %s\n", report.Snapshot)
+	}
+	if report.Database != "" {
+		fmt.Fprintf(writer, "  database: %s\n", report.Database)
+	}
+	if report.Journal != "" {
+		fmt.Fprintf(writer, "  journal:  %s\n", report.Journal)
+	}
+	for _, message := range report.Errors {
+		fmt.Fprintf(writer, "  error: %s\n", message)
+	}
+	return nil
+}
+
 func deref(value *int) int {
 	if value == nil {
 		return 0
@@ -238,8 +469,31 @@ Commands:
   stop <service>         Stop a locally supervised service (--force to kill)
   restart <service>      Stop then start a service
   rollback [content]     Ask data-deploy to restore the previous pack
+  deploy code            Empty-server code deploy (requires --yes)
+  deploy recover         Roll an interrupted code deploy back (requires --yes)
+  deploy status          Show the latest deploy journal operation
   help                   Print this help
   version                Print the build version
+
+Deploy flags:
+  --release-dir <path>         verified release directory
+  --manifest <path>            release manifest (default <release-dir>/release-manifest.json)
+  --server-artifact <path>     server artifact override
+  --auth-artifact <path>       auth/portal artifact override
+  --server-binary <path>       installed game server path
+  --auth-binary <path>         installed auth/portal path
+  --snapshot-dir <path>        consistent SQLite snapshot directory
+  --backup-dir <path>          previous build backup directory
+  --journal <path>             append-only deploy journal
+  --auth-unit <unit>           systemd auth unit
+  --game-unit <unit>           systemd game unit
+  --expected-build <build>     expected game build override
+  --expected-protocol <n>      expected game protocol override
+  --expected-content-version <v> expected content version override
+  --deploy-timeout <dur>       overall deploy budget (default 2m)
+  --autosave-timeout <dur>     autosave quiescence budget (default 45s)
+  --health-timeout <dur>       post-deploy health budget (default 30s)
+  --yes                        confirm a destructive deploy or recovery
 
 Status flags:
   --config <path>              ops JSON config (services and defaults)

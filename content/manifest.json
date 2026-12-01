@@ -1,6 +1,6 @@
 {
   "content_schema_version": 1,
-  "content_version": "1.4.0",
+  "content_version": "1.5.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,

@@ -29,7 +29,7 @@ scene:
 |---|---|
 | `WASD` | Move relative to the camera |
 | Mouse | Aim the camera and attacks |
-| `Space` | Jump; press again in midair for the single air jump |
+| `Space` | Jump; press again in midair for the single air jump, or while sliding down a wall for a chainable wall jump |
 | `LMB` | Equipped weapon's three-hit combo; greatsword air slash or airborne bow combo |
 | `Shift` | Press: ground or midair dodge with i-frames (2 charges, 4 s each). Hold: sprint after the dodge |
 | `1`–`5` | Equipped weapon's skills (see below) |
@@ -47,6 +47,7 @@ scene:
 | Ground jump | ~1.5 m apex |
 | Air jump | one per airtime, ~1.2 m additional apex |
 | Double jump | ~2.7 m total; resets only on landing |
+| Wall jump | ~1.5 m apex, 5 m/s push-off, never refreshes the double jump |
 | Coyote / jump buffer | 0.1 s / 0.1 s |
 | Dodge | 4 m over 0.25 s, 0.35 s i-frames, 2 charges, 4 s per charge, 0.5 s minimum between dodges |
 
@@ -145,6 +146,12 @@ and the hotbar reads the active weapon's arrays when you swap back.
 - Walking off a ledge keeps one air jump. A 0.1 s coyote window still treats a
   jump as a ground jump, and a 0.1 s buffer lets a jump pressed just before
   landing fire on touchdown.
+- Pressing Jump while sliding down a wall launches up and away from it. Wall
+  jumps never refresh the double jump, but they can be chained endlessly: each
+  contact only has a 0.12 s cooldown, so holding into a wall and tapping Jump as
+  the body slides climbs it. The same rule applies whether or not the air jump
+  is spent. Contact during the rising part of a normal jump stays a normal
+  double jump, so tier walls do not steal the air jump.
 - Jump cancels attack windup or recovery, and cancelable skill windup,
   charge, or recovery (matching the dodge rule), but not active damage frames.
   Jump is unavailable during a dash. Sprinting horizontal momentum carries into

@@ -65,6 +65,7 @@ func _run() -> void:
 	await _test_enemy_hit_zones()
 	await _test_jump()
 	await _test_double_jump_reset()
+	await _test_wall_jump()
 	await _test_jump_cancels_attacks()
 	await _test_jump_cancels_cancelable_skill()
 	await _test_coyote_and_buffer()
@@ -1629,6 +1630,76 @@ func _test_double_jump_reset() -> void:
 	await _wait(0.1)
 	_check(player.get_air_jumps_left() == 0, "dashing does not refresh the air jump")
 	await _wait(0.4)
+
+
+func _test_wall_jump() -> void:
+	await _reset_all()
+	var wall := StaticBody3D.new()
+	wall.collision_layer = 1
+	wall.collision_mask = 0
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(0.4, 8.0, 8.0)
+	shape.shape = box
+	wall.add_child(shape)
+	arena.add_child(wall)
+	wall.global_position = Vector3(30.0, 4.0, 0.0)
+
+	player.camera_yaw.rotation.y = 0.0
+	player.global_position = Vector3(29.3, 2.0, 0.0)
+	player.velocity = Vector3.ZERO
+	player._coyote_timer = 0.0
+	player._wall_jump_cooldown = 0.0
+	player._air_jumps_left = 1
+	player._jump_buffer = 0.0
+	Input.action_press("move_right")
+	var wall_contact := false
+	for _i in range(40):
+		await get_tree().physics_frame
+		if player.is_on_wall() and player.velocity.y < -2.0:
+			wall_contact = true
+			break
+	_check(wall_contact, "the test body reaches a falling wall slide")
+
+	Input.action_press("jump")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var first_vy: float = player.velocity.y
+	var first_vx: float = player.velocity.x
+	Input.action_release("jump")
+	_check(first_vy > 6.0, "wall jump launches upward (vy=%.2f)" % first_vy)
+	_check(first_vx < -2.0, "wall jump pushes away from the wall (vx=%.2f)" % first_vx)
+	_check(player.get_air_jumps_left() == 1, "wall jump leaves an unused double jump intact")
+
+	# Spend the double jump first: a wall jump must still launch and must not
+	# give the spent jump back.
+	player.global_position = Vector3(29.3, 2.5, 0.0)
+	player.velocity = Vector3.ZERO
+	player._coyote_timer = 0.0
+	player._wall_jump_cooldown = 0.0
+	player._air_jumps_left = 0
+	player._jump_buffer = 0.0
+	wall_contact = false
+	for _i in range(40):
+		await get_tree().physics_frame
+		if player.is_on_wall() and player.velocity.y < -2.0:
+			wall_contact = true
+			break
+	_check(wall_contact, "the test body recontacts the wall for the chained jump")
+	Input.action_press("jump")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var second_vy: float = player.velocity.y
+	var second_vx: float = player.velocity.x
+	Input.action_release("jump")
+	_check(second_vy > 6.0, "wall jump works after the double jump is spent (vy=%.2f)" % second_vy)
+	_check(second_vx < -2.0, "the chained wall jump pushes away again (vx=%.2f)" % second_vx)
+	_check(player.get_air_jumps_left() == 0, "a wall jump never refreshes the spent double jump")
+
+	Input.action_release("move_right")
+	wall.queue_free()
+	await _wait(0.05)
+	await _reset_all()
 
 
 func _test_jump_cancels_attacks() -> void:

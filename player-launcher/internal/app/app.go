@@ -88,6 +88,8 @@ func MainWithOptions(ctx context.Context, args []string, options Options, stdout
 			return credentialCommand(ctx, args[1:], options, stdout, stderr)
 		case "character":
 			return characterCommand(ctx, args[1:], stdout, stderr)
+		case "release":
+			return releaseCommand(ctx, args[1:], stdout, stderr)
 		}
 	}
 
@@ -275,6 +277,7 @@ func printUsage(w io.Writer) {
   player-launcher forgot-password --email <address> [--auth-url <url>]
   player-launcher reset-password --token <reset-code> [--auth-url <url>]
   player-launcher character list|create|select|delete|archive --help
+  player-launcher release verify --manifest <file> [--signature <file>] [--artifact-dir <dir>]
 
 register, login, and reset-password read the password from standard input. The default auth URL
 is the offline loopback service; online play expects the public HTTPS URL.

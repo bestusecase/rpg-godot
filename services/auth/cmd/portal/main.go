@@ -28,6 +28,7 @@ import (
 	"github.com/bestusecase/rpg-godot/services/auth/internal/health"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/portal"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/releases"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/townstate"
 )
 
@@ -55,6 +56,7 @@ func run(args []string, logger *slog.Logger) error {
 		tlsCert     = flags.String("tls-cert", "", "TLS certificate file (env AUTH_TLS_CERT_FILE)")
 		tlsKey      = flags.String("tls-key", "", "TLS key file (env AUTH_TLS_KEY_FILE)")
 		joinCode    = flags.String("join-code", "", "private registration join code (env AUTH_JOIN_CODE; required online)")
+		releaseDir  = flags.String("release-dir", "", "directory of signed release assets to serve (env AUTH_RELEASE_DIR)")
 		showVersion = flags.Bool("version", false, "print version and exit")
 	)
 
@@ -73,6 +75,7 @@ func run(args []string, logger *slog.Logger) error {
 		TLSCertFile:  *tlsCert,
 		TLSKeyFile:   *tlsKey,
 		JoinCode:     *joinCode,
+		ReleaseDir:   *releaseDir,
 	})
 	if err != nil {
 		return err
@@ -146,6 +149,14 @@ func run(args []string, logger *slog.Logger) error {
 	mux.Handle("/healthz", healthHandler)
 	mux.Handle("/api/v1/", accountAPI)
 
+	if cfg.ReleaseDir != "" {
+		releaseHandler, err := releases.New(cfg.ReleaseDir, logger)
+		if err != nil {
+			return fmt.Errorf("configure release serving: %w", err)
+		}
+		mux.Handle(releases.URLPrefix, releaseHandler)
+	}
+
 	server := portal.New(
 		cfg.Address,
 		cfg.TLSCertFile,
@@ -162,6 +173,7 @@ func run(args []string, logger *slog.Logger) error {
 		"schema_version", schemaVersion,
 		"tls", cfg.TLSEnabled(),
 		"join_code_required", cfg.RequireJoinCode(),
+		"release_dir", cfg.ReleaseDir,
 	)
 
 	if err := server.Run(ctx); err != nil {

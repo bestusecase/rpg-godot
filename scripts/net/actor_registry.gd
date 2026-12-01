@@ -159,6 +159,8 @@ func record(binding: Binding) -> Dictionary:
 		var weapon: WeaponDef = node.get_active_weapon()
 		if weapon != null:
 			extra["weapon_id"] = String(weapon.id)
+		if not node.display_name.is_empty():
+			extra["player_name"] = node.display_name
 	elif binding.kind == NetProtocol.ACTOR_KIND_ENEMY and node is EnemyCharacter:
 		velocity = node.velocity
 		health = node.health

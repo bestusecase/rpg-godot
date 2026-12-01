@@ -159,6 +159,13 @@ jobs:
           grep -q "PROJECTILE SMOKE: PASS" projectile-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" projectile-smoke.log
 
+      - name: Bow skills and Arrow Storm scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/bow_skills_smoke.tscn 2>&1 | tee bow-skills-smoke.log
+          grep -q "BOW SKILLS SMOKE: PASS" bow-skills-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" bow-skills-smoke.log
+
       - name: Reconnect grace smoke scenario
         run: |
           set -o pipefail
@@ -241,6 +248,7 @@ jobs:
             wss-harness.log
             actor-replication-smoke.log
             projectile-smoke.log
+            bow-skills-smoke.log
             loadout-smoke.log
             death-flow-smoke.log
             reconnect-grace-smoke.log

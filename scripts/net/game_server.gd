@@ -189,6 +189,9 @@ var _metrics := {
 	"combat_duplicates": 0,
 	"projectile_shots": 0,
 	"projectile_despawns": 0,
+	"storm_spawns": 0,
+	"storm_despawns": 0,
+	"storm_ticks": 0,
 	"player_deaths": 0,
 	"character_deaths": 0,
 	"player_respawns": 0,
@@ -211,6 +214,11 @@ var _reservation_by_slot: Dictionary = {}
 ## Last swing ID assigned to each authoritative player body, keyed by instance
 ## id. Damage reported by an enemy uses it to join the hit to its swing.
 var _swing_ids: Dictionary = {}
+
+## Damage-source identity for one in-flight storm tick, keyed by the caster's
+## instance id. It is separate from `_swing_ids` so a storm tick can never
+## steal the identity of the player's melee or arrow swing.
+var _storm_tick_ids: Dictionary = {}
 
 ## Monotonic ID for the reliable per-player death menu event. Damage/death
 ## bookkeeping uses `combat`; this labels the temporary-death flow and lets a
@@ -1382,6 +1390,8 @@ func _sync_actors() -> void:
 			actors.unregister(binding.actor_id)
 			if binding.kind == NetProtocol.ACTOR_KIND_ARROW:
 				_metrics["projectile_despawns"] = int(_metrics["projectile_despawns"]) + 1
+			elif binding.kind == NetProtocol.ACTOR_KIND_STORM:
+				_metrics["storm_despawns"] = int(_metrics["storm_despawns"]) + 1
 			_broadcast_actor_event("despawn", despawn_record)
 			continue
 
@@ -1403,13 +1413,19 @@ func _sync_actors() -> void:
 
 func _discover_actors() -> void:
 	for slot in simulation.player_slots:
-		_register_actor(NetProtocol.ACTOR_KIND_PLAYER, simulation.player_slots[slot], int(slot))
+		var body = simulation.player_slots[slot]
+		if is_instance_valid(body):
+			_register_actor(NetProtocol.ACTOR_KIND_PLAYER, body, int(slot))
 	for body in simulation.players:
-		_register_actor(NetProtocol.ACTOR_KIND_PLAYER, body, int(body.player_slot))
+		if is_instance_valid(body):
+			_register_actor(NetProtocol.ACTOR_KIND_PLAYER, body, int(body.player_slot))
 	for enemy in simulation.enemies:
-		_register_actor(NetProtocol.ACTOR_KIND_ENEMY, enemy)
+		if is_instance_valid(enemy):
+			_register_actor(NetProtocol.ACTOR_KIND_ENEMY, enemy)
 	for node_name in simulation.enemy_slots:
-		_register_actor(NetProtocol.ACTOR_KIND_ENEMY, simulation.enemy_slots[node_name])
+		var enemy = simulation.enemy_slots[node_name]
+		if is_instance_valid(enemy):
+			_register_actor(NetProtocol.ACTOR_KIND_ENEMY, enemy)
 
 	var tree := get_tree()
 	if tree == null:
@@ -1430,6 +1446,8 @@ func _register_actor(kind: String, node: Node, player_slot := -1) -> void:
 		var enemy := node as EnemyCharacter
 		if not enemy.damaged.is_connected(_on_enemy_damaged):
 			enemy.damaged.connect(_on_enemy_damaged.bind(enemy))
+	elif kind == NetProtocol.ACTOR_KIND_STORM and node is ArrowStorm:
+		_watch_storm(node as ArrowStorm)
 
 
 func _is_simulation_actor(node: Node) -> bool:
@@ -1487,6 +1505,8 @@ func _connect_player_combat_signals(body: PlayerCharacter) -> void:
 		body.skill_started.connect(_on_player_skill_started.bind(body))
 	if not body.projectile_spawned.is_connected(_on_player_projectile_spawned):
 		body.projectile_spawned.connect(_on_player_projectile_spawned.bind(body))
+	if not body.storm_spawned.is_connected(_on_player_storm_spawned):
+		body.storm_spawned.connect(_on_player_storm_spawned.bind(body))
 
 
 func _on_player_attack_started(
@@ -1534,6 +1554,158 @@ func _on_player_projectile_spawned(
 		"tick": simulation.simulation_ticks,
 	})
 	_metrics["projectile_shots"] = int(_metrics["projectile_shots"]) + 1
+
+
+## The authoritative body placed an Arrow Storm. Assign the zone its stable
+## identity, absolute lifetime, and owner, then announce the spawn and one
+## reliable storm event. Ticks and damage remain server-owned; clients receive
+## the same geometry and cadence for presentation.
+func _on_player_storm_spawned(storm: Node, body: PlayerCharacter) -> void:
+	if storm == null or not is_instance_valid(storm) or not (storm is ArrowStorm):
+		return
+	var zone := storm as ArrowStorm
+	var attacker_binding := actors.get_by_node(body)
+	if attacker_binding == null:
+		attacker_binding = actors.register(
+			NetProtocol.ACTOR_KIND_PLAYER, body, body.player_slot
+		)
+	zone.attacker_actor_id = attacker_binding.actor_id if attacker_binding != null else -1
+	var connection := _connection_for_slot(body.player_slot)
+	zone.owner_connection_id = connection.id if connection != null else -1
+	# Absolute server-clock lifetime. The zone's own fixed-step countdown
+	# drives the authoritative end; these fields only make the remaining time
+	# identical for every client and for a late join.
+	zone.started_at_ms = clock.now_ms()
+	zone.ends_at_ms = zone.started_at_ms + int(round(maxf(zone.duration, 0.0) * 1000.0))
+	_watch_storm(zone)
+	var binding := actors.register(NetProtocol.ACTOR_KIND_STORM, zone)
+	if binding == null:
+		return
+	if not binding.announced:
+		binding.announced = true
+		_broadcast_actor_event("spawn", actors.record(binding))
+	var record := actors.record(binding)
+	_broadcast_combat("storm", {
+		"actor_id": binding.actor_id,
+		"attacker": zone.attacker_actor_id,
+		"content_id": String(zone.content_id),
+		"pos": record.get("pos", []),
+		"radius": snappedf(zone.radius, 0.01),
+		"duration_ms": int(round(maxf(zone.duration, 0.0) * 1000.0)),
+		"tick_interval_ms": int(round(maxf(zone.tick_interval, 0.0) * 1000.0)),
+		"tick_damage": snappedf(zone.tick_damage, 0.01),
+		"ticks_total": zone.get_tick_count(),
+		"tick": simulation.simulation_ticks,
+	})
+	_metrics["storm_spawns"] = int(_metrics["storm_spawns"]) + 1
+
+
+func _watch_storm(zone: ArrowStorm) -> void:
+	if zone == null or not is_instance_valid(zone):
+		return
+	if not zone.tick_started.is_connected(_on_storm_tick_started):
+		zone.tick_started.connect(_on_storm_tick_started)
+	if not zone.tick_applied.is_connected(_on_storm_tick_applied):
+		zone.tick_applied.connect(_on_storm_tick_applied)
+	if not zone.finished.is_connected(_on_storm_finished):
+		zone.finished.connect(_on_storm_finished)
+
+
+## Allocates the tick's stable damage-source identity before the zone applies
+## its hits, so a duplicated report cannot apply the same tick twice and two
+## overlapping storms never share a dedupe key.
+func _on_storm_tick_started(zone: Node, _tick_index: int) -> void:
+	if not (zone is ArrowStorm):
+		return
+	var attacker: Node = (zone as ArrowStorm).attacker
+	if attacker == null or not is_instance_valid(attacker):
+		return
+	var binding := actors.get_by_node(attacker)
+	if binding == null:
+		return
+	var effect := combat.begin_effect(
+		binding.actor_id, "storm_tick", simulation.simulation_ticks
+	)
+	_storm_tick_ids[attacker.get_instance_id()] = int(effect.get("swing_id", 0))
+
+
+## One applied storm tick. The per-target damage events already went out during
+## the hit loop; this reliable event labels the tick itself so every client can
+## render the same cadence, including the last tick before the zone expires.
+func _on_storm_tick_applied(zone: Node, tick_index: int, targets: Array) -> void:
+	if not (zone is ArrowStorm) or not is_instance_valid(zone):
+		return
+	var storm := zone as ArrowStorm
+	var attacker: Node = storm.attacker
+	var swing_id := 0
+	if attacker != null and is_instance_valid(attacker):
+		swing_id = int(_storm_tick_ids.get(attacker.get_instance_id(), 0))
+		_storm_tick_ids.erase(attacker.get_instance_id())
+	var binding := actors.get_by_node(storm)
+	if binding == null:
+		return
+	var hit_records: Array = []
+	for target in targets:
+		if target == null or not is_instance_valid(target):
+			continue
+		var target_binding := actors.get_by_node(target)
+		if target_binding == null:
+			_register_actor(NetProtocol.ACTOR_KIND_ENEMY, target)
+			target_binding = actors.get_by_node(target)
+		if target_binding == null:
+			continue
+		hit_records.append({
+			"actor_id": target_binding.actor_id,
+			"health": snappedf(float(target.health), 0.1),
+		})
+	_broadcast_combat("storm_tick", {
+		"actor_id": binding.actor_id,
+		"attacker": storm.attacker_actor_id,
+		"swing_id": swing_id,
+		"tick_index": int(tick_index),
+		"ticks_total": storm.get_tick_count(),
+		"hits": hit_records,
+		"tick": simulation.simulation_ticks,
+	})
+	_metrics["storm_ticks"] = int(_metrics["storm_ticks"]) + 1
+
+
+func _on_storm_finished(zone: Node) -> void:
+	if zone is ArrowStorm:
+		_despawn_storm(zone as ArrowStorm, false)
+
+
+## Removes a storm from the registry with the same reliable despawn every other
+## actor uses. Lifetime expiry, disconnect cleanup, and explicit removal share
+## this path so no client keeps a ghost zone.
+func _despawn_storm(zone: ArrowStorm, free_node := true) -> void:
+	if zone == null or not is_instance_valid(zone):
+		return
+	var binding := actors.get_by_node(zone)
+	if binding != null:
+		var record := actors.record(binding)
+		actors.unregister(binding.actor_id)
+		_metrics["storm_despawns"] = int(_metrics["storm_despawns"]) + 1
+		_broadcast_actor_event("despawn", record)
+	if free_node and not zone.is_queued_for_deletion():
+		zone.queue_free()
+
+
+## A disconnecting or switching caster loses its still-active zones immediately.
+## A storm placed just before the drop therefore cannot outlive the session that
+## owns it.
+func _cleanup_storms_for_connection(connection_id: int) -> void:
+	if connection_id <= 0:
+		return
+	var tree := get_tree()
+	if tree == null:
+		return
+	for node in tree.get_nodes_in_group("arrow_storms"):
+		if not is_instance_valid(node) or not (node is ArrowStorm):
+			continue
+		var zone := node as ArrowStorm
+		if int(zone.owner_connection_id) == connection_id:
+			_despawn_storm(zone)
 
 
 func _broadcast_swing(
@@ -1593,6 +1765,10 @@ func _on_enemy_damaged(
 			if attacker_binding != null:
 				attacker_actor = attacker_binding.actor_id
 				swing_id = int(_swing_ids.get(attacker.get_instance_id(), 0))
+		if kind == "storm":
+			swing_id = int(
+				_storm_tick_ids.get(attacker.get_instance_id(), swing_id)
+			)
 
 	var fields := combat.record_damage(
 		swing_id,
@@ -1720,6 +1896,7 @@ func _remove_dead_player_body(connection: Connection) -> void:
 		body.targetable = false
 		body.invulnerable = true
 		_swing_ids.erase(body.get_instance_id())
+		_storm_tick_ids.erase(body.get_instance_id())
 		# LevelSimulation already removed the body from its active slot arrays on
 		# death; detach it so a respawn can reuse the canonical node name.
 		if body.get_parent() == simulation:
@@ -2023,6 +2200,7 @@ func _despawn_character_body(
 	# reference a body which no longer exists. Temporary death deliberately
 	# skips this path so a dying player's arrows finish their flight.
 	_cleanup_projectiles_for_connection(connection.id)
+	_cleanup_storms_for_connection(connection.id)
 	var slot := connection.slot
 	var actor_id := connection.actor_id
 	var binding := actors.get_binding(actor_id)
@@ -2034,6 +2212,7 @@ func _despawn_character_body(
 		body.targetable = false
 		body.invulnerable = true
 		_swing_ids.erase(body.get_instance_id())
+		_storm_tick_ids.erase(body.get_instance_id())
 	if simulation != null and slot >= 0:
 		simulation.despawn_player_slot(slot)
 	if body != null and is_instance_valid(body) and body.get_parent() == simulation:

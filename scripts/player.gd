@@ -27,6 +27,9 @@ signal skill_started(skill_id: String, behavior: int)
 ## Server-side projectile launch. The dedicated server assigns the arrow a
 ## stable actor identity and a reliable spawn event; local play ignores it.
 signal projectile_spawned(projectile: Node)
+## Server-side storm placement. The dedicated server assigns the zone a stable
+## actor identity, owns its ticks/lifetime, and announces it reliably.
+signal storm_spawned(storm: Node)
 signal hurt
 signal died
 
@@ -748,6 +751,20 @@ func is_storm_aiming() -> bool:
 	return _moveset != null and _moveset.is_storm_aiming()
 
 
+## Authoritative skill cooldowns/charges for the replicated actor record. Pure
+## read; the move-set runtime owns every value.
+func get_network_skill_state() -> Array:
+	return _moveset.get_network_skill_state() if _moveset != null else []
+
+
+func get_network_dodge_state() -> Dictionary:
+	return _moveset.get_network_dodge_state() if _moveset != null else {}
+
+
+func get_network_cast_state() -> Dictionary:
+	return _moveset.get_network_cast_state() if _moveset != null else {}
+
+
 func get_air_jumps_left() -> int:
 	return _moveset.get_air_jumps_left() if _moveset != null else 0
 
@@ -1007,6 +1024,7 @@ func spawn_arrow_storm(skill: SkillDef, position: Vector3) -> Node:
 	zone.attacker = self
 	get_parent().add_child(zone)
 	zone.global_position = position
+	storm_spawned.emit(zone)
 	return zone
 
 

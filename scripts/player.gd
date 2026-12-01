@@ -19,6 +19,9 @@ signal hit_landed(kind: String)
 signal attack_started(attack_index: int, kind: String)
 ## Server-side skill start. Skills run through the same authoritative body.
 signal skill_started(skill_id: String, behavior: int)
+## Server-side projectile launch. The dedicated server assigns the arrow a
+## stable actor identity and a reliable spawn event; local play ignores it.
+signal projectile_spawned(projectile: Node)
 signal hurt
 signal died
 
@@ -1764,6 +1767,7 @@ func _spawn_arrow(
 	arrow.attacker = self
 	get_parent().add_child(arrow)
 	arrow.global_position = global_position + Vector3.UP * ARROW_START_HEIGHT
+	projectile_spawned.emit(arrow)
 
 
 ## Converts the centre reticle into a world point, then aims from the arrow's

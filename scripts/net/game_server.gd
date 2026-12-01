@@ -180,6 +180,8 @@ var _metrics := {
 	"combat_damage": 0,
 	"combat_deaths": 0,
 	"combat_duplicates": 0,
+	"projectile_shots": 0,
+	"projectile_despawns": 0,
 	"player_deaths": 0,
 	"player_respawns": 0,
 	"reconnect_reservations": 0,
@@ -1242,6 +1244,8 @@ func _sync_actors() -> void:
 		if not is_instance_valid(node) or not node.is_inside_tree():
 			var despawn_record := actors.record(binding)
 			actors.unregister(binding.actor_id)
+			if binding.kind == NetProtocol.ACTOR_KIND_ARROW:
+				_metrics["projectile_despawns"] = int(_metrics["projectile_despawns"]) + 1
 			_broadcast_actor_event("despawn", despawn_record)
 			continue
 
@@ -1337,6 +1341,8 @@ func _connect_player_combat_signals(body: PlayerCharacter) -> void:
 		body.attack_started.connect(_on_player_attack_started.bind(body))
 	if not body.skill_started.is_connected(_on_player_skill_started):
 		body.skill_started.connect(_on_player_skill_started.bind(body))
+	if not body.projectile_spawned.is_connected(_on_player_projectile_spawned):
+		body.projectile_spawned.connect(_on_player_projectile_spawned.bind(body))
 
 
 func _on_player_attack_started(
@@ -1349,6 +1355,41 @@ func _on_player_skill_started(
 	skill_id: String, _behavior: int, body: PlayerCharacter
 ) -> void:
 	_broadcast_swing(body, "skill", -1, skill_id)
+
+
+## The authoritative body launched a bow arrow (or a skill projectile). Assign
+## its stable actor identity immediately, announce the spawn, and send one
+## reliable `projectile` event so every client can start the same smooth tracer
+## without waiting for the next snapshot. The event carries no damage value and
+## no hit: the server alone resolves the swept path, cover, first hit, and the
+## resulting damage/death events.
+func _on_player_projectile_spawned(
+	projectile: Node, body: PlayerCharacter
+) -> void:
+	if projectile == null or not is_instance_valid(projectile):
+		return
+	if not (projectile is ArrowProjectile):
+		return
+	var arrow := projectile as ArrowProjectile
+	var binding := actors.register(NetProtocol.ACTOR_KIND_ARROW, arrow)
+	if binding == null:
+		return
+	var connection := _connection_for_slot(body.player_slot)
+	arrow.owner_connection_id = connection.id if connection != null else -1
+	if not binding.announced:
+		binding.announced = true
+		_broadcast_actor_event("spawn", actors.record(binding))
+	var attacker_binding := actors.get_by_node(body)
+	var record := actors.record(binding)
+	_broadcast_combat("projectile", {
+		"actor_id": binding.actor_id,
+		"attacker": attacker_binding.actor_id if attacker_binding != null else -1,
+		"content_id": String(arrow.content_id),
+		"pos": record.get("pos", []),
+		"vel": record.get("vel", []),
+		"tick": simulation.simulation_ticks,
+	})
+	_metrics["projectile_shots"] = int(_metrics["projectile_shots"]) + 1
 
 
 func _broadcast_swing(
@@ -1767,12 +1808,45 @@ func _detach_character(connection: Connection, allow_grace := true) -> void:
 	connection.reconnect_token_hash = ""
 
 
+## Retires every still-flying projectile owned by this connection. Each arrow
+## gets the same reliable despawn event as a hit or expiry, so clients remove
+## the tracer and the registry converges even though the owner is gone.
+func _cleanup_projectiles_for_connection(connection_id: int) -> void:
+	if connection_id <= 0:
+		return
+	var tree := get_tree()
+	if tree == null:
+		return
+	for node in tree.get_nodes_in_group("arrows"):
+		if not is_instance_valid(node) or not (node is ArrowProjectile):
+			continue
+		var arrow := node as ArrowProjectile
+		if int(arrow.owner_connection_id) == connection_id:
+			_despawn_projectile(arrow)
+
+
+func _despawn_projectile(arrow: ArrowProjectile) -> void:
+	if arrow == null or not is_instance_valid(arrow):
+		return
+	var binding := actors.get_by_node(arrow)
+	if binding != null:
+		var record := actors.record(binding)
+		actors.unregister(binding.actor_id)
+		_metrics["projectile_despawns"] = int(_metrics["projectile_despawns"]) + 1
+		_broadcast_actor_event("despawn", record)
+	arrow.queue_free()
+
+
 ## Removes the connection's authoritative body and registry binding. The session
 ## survives a character switch; a disconnect uses the same helper. A resolved
 ## disconnect reserves the stable actor identity for the grace window.
 func _despawn_character_body(
 	connection: Connection, announce: bool, reserve_for_reconnect := false
 ) -> void:
+	# A disconnecting or switching session must not leave live projectiles that
+	# reference a body which no longer exists. Temporary death deliberately
+	# skips this path so a dying player's arrows finish their flight.
+	_cleanup_projectiles_for_connection(connection.id)
 	var slot := connection.slot
 	var actor_id := connection.actor_id
 	var binding := actors.get_binding(actor_id)

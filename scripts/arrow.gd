@@ -31,6 +31,10 @@ var target_group: StringName = &"enemies"
 ## identical to an arrow's swept-path query.
 var orb := false
 var lifetime := LIFETIME
+## Server-only ownership tag: the GameServer connection that fired this shot,
+## so a disconnect can retire every still-flying projectile it owns. It is
+## never serialized; -1 means an enemy shot or an untracked fixture.
+var owner_connection_id := -1
 
 var _life := LIFETIME
 var _hit_zone: HitZone

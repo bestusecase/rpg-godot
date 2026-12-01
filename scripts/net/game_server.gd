@@ -9,7 +9,9 @@ extends Node
 ## - the handshake and build/protocol gate before any character exists,
 ## - the four-character capacity limit and explicit server-full rejection,
 ## - handshake deadlines, message-size bounds, and per-client input rate limits,
-## - the reliable lifecycle channel and sequenced 20 Hz snapshot channel.
+## - stable actor IDs for players, enemies, arrows, and storms,
+## - the reliable world-state/lifecycle/actor-event channel and sequenced
+##   20 Hz snapshot channel.
 ##
 ## There is deliberately no scene reload or quit path when the last client
 ## leaves: the simulation keeps ticking with zero players.
@@ -40,6 +42,8 @@ class Connection:
 	var accepted_ms := 0
 	var state := STATE_HANDSHAKING
 	var slot := -1
+	var actor_id := -1
+	var ready_for_state := false
 	var limiter: NetProtocol.RateLimiter = null
 	var last_input_seq := -1
 	var close_at_ms := 0
@@ -58,6 +62,10 @@ class Connection:
 ## concrete level; a bare GameServer without a simulation rejects character
 ## entry instead of inventing a second world.
 var simulation: LevelSimulation = null
+
+## Stable identities for players, enemies, arrows, and storms. The registry
+## lives for the server lifetime; actor IDs are never reused.
+var actors := ActorRegistry.new()
 
 var _tcp: TCPServer
 var _tls_options: TLSOptions
@@ -80,6 +88,10 @@ var _metrics := {
 	"input_rejections": 0,
 	"snapshots_sent": 0,
 	"snapshots_dropped": 0,
+	"actor_spawns": 0,
+	"actor_deaths": 0,
+	"actor_despawns": 0,
+	"world_states_sent": 0,
 }
 
 
@@ -120,6 +132,10 @@ func start(config: Dictionary = {}) -> Error:
 
 	_actual_port = _tcp.get_local_port()
 	_running = true
+	_connect_simulation_signals()
+	# Register the enemies that already occupy the world before the first
+	# client can join, so its reliable world state is complete.
+	_sync_actors()
 	var ready_info := describe()
 	print("SERVER READY ", JSON.stringify(ready_info))
 	server_ready.emit(ready_info)
@@ -137,6 +153,7 @@ func stop() -> void:
 			_destroy_connection(_connections[connection_id], "shutdown")
 	_connections.clear()
 	_sessions.clear()
+	_disconnect_simulation_signals()
 	if _tcp != null:
 		_tcp.stop()
 		_tcp = null
@@ -149,6 +166,9 @@ func _physics_process(delta: float) -> void:
 	for connection_id in _connections.keys():
 		if _connections.has(connection_id):
 			_poll_connection(_connections[connection_id])
+	# Pick up actors spawned by the simulation before building this tick's
+	# snapshot, and announce every reliable spawn/death/despawn first.
+	_sync_actors()
 	if _sessions.is_empty():
 		return
 	_snapshot_accumulator += delta
@@ -303,20 +323,44 @@ func _accept_session(connection: Connection, message: Dictionary) -> void:
 		NetProtocol.INPUT_HZ, NetProtocol.INPUT_BURST
 	)
 	_sessions[connection.id] = connection
-	simulation.spawn_player_slot(
+	var body := simulation.spawn_player_slot(
 		slot, simulation.get_player_spawn_position(slot), false
 	)
+	var binding: ActorRegistry.Binding = null
+	if body != null:
+		binding = actors.register(NetProtocol.ACTOR_KIND_PLAYER, body, slot)
+		if binding != null:
+			# The joining client learns this actor from world_state; existing
+			# clients get the reliable spawn event below.
+			binding.announced = true
+			connection.actor_id = binding.actor_id
 
-	_send(connection, NetProtocol.welcome(slot, connection.id))
+	# Make sure every actor that existed before this join has an ID, then send
+	# the complete world before any frequent-state snapshot.
+	_sync_actors()
+	_send(connection, NetProtocol.welcome(slot, connection.id, connection.actor_id))
+	_send(connection, _build_world_state())
+	connection.ready_for_state = true
+	_metrics["world_states_sent"] = int(_metrics["world_states_sent"]) + 1
+	if binding != null:
+		_broadcast_actor_event(
+			"spawn",
+			actors.record(binding),
+			[connection.id]
+		)
+
 	var info := {
 		"connection": connection.id,
 		"slot": slot,
+		"actor_id": connection.actor_id,
 		"players": _sessions.size(),
 		"name": connection.name,
 	}
 	print("SERVER JOIN ", JSON.stringify(info))
 	client_joined.emit(info)
-	_broadcast_lifecycle("player_joined", connection.id, slot, _sessions.size())
+	_broadcast_lifecycle(
+		"player_joined", connection.id, slot, _sessions.size(), connection.actor_id
+	)
 	_metrics["joins"] = int(_metrics["joins"]) + 1
 
 
@@ -360,6 +404,30 @@ func _broadcast_snapshot() -> void:
 
 
 func _build_snapshot() -> Dictionary:
+	return NetProtocol.snapshot(
+		_snapshot_seq,
+		simulation.simulation_ticks,
+		_build_player_records(),
+		simulation.enemies_alive,
+		simulation.ended,
+		actors.records()
+	)
+
+
+func _build_world_state() -> Dictionary:
+	return NetProtocol.world_state(
+		_snapshot_seq,
+		simulation.simulation_ticks,
+		_build_player_records(),
+		actors.records(),
+		simulation.enemies_alive,
+		simulation.ended
+	)
+
+
+## Legacy `players` array kept for existing probes. It gains a stable actor_id
+## while retaining slot, position, health, and alive fields.
+func _build_player_records() -> Array:
 	var players: Array = []
 	for slot in range(MAX_CHARACTERS):
 		if not simulation.player_slots.has(slot):
@@ -367,8 +435,10 @@ func _build_snapshot() -> Dictionary:
 		var body: PlayerCharacter = simulation.player_slots[slot]
 		if not is_instance_valid(body):
 			continue
+		var binding := actors.find_player_slot(slot)
 		players.append({
 			"slot": slot,
+			"actor_id": binding.actor_id if binding != null else -1,
 			"pos": [
 				snappedf(body.global_position.x, 0.01),
 				snappedf(body.global_position.y, 0.01),
@@ -377,17 +447,146 @@ func _build_snapshot() -> Dictionary:
 			"health": snappedf(body.health, 0.1),
 			"alive": body.is_alive(),
 		})
-	return NetProtocol.snapshot(
-		_snapshot_seq,
-		simulation.simulation_ticks,
-		players,
-		simulation.enemies_alive,
-		simulation.ended
+	return players
+
+
+## Synchronizes the stable registry with the live simulation, then broadcasts
+## reliable spawn/death/despawn events before the next snapshot is built.
+func _sync_actors() -> void:
+	if simulation == null:
+		return
+	_discover_actors()
+
+	for binding in actors.bindings():
+		var node := binding.node
+		if not is_instance_valid(node) or not node.is_inside_tree():
+			var despawn_record := actors.record(binding)
+			actors.unregister(binding.actor_id)
+			_broadcast_actor_event("despawn", despawn_record)
+			continue
+
+		if not binding.announced:
+			binding.announced = true
+			_broadcast_actor_event("spawn", actors.record(binding))
+
+		# Death normally arrives through the simulation death signals. This
+		# fallback only covers an actor that was already registered before a
+		# signal connection existed; the announcement guard prevents doubles.
+		if binding.kind in [
+			NetProtocol.ACTOR_KIND_PLAYER,
+			NetProtocol.ACTOR_KIND_ENEMY,
+		]:
+			if not binding.is_alive() and not binding.death_announced:
+				binding.death_announced = true
+				_broadcast_actor_event("death", actors.record(binding))
+
+
+func _discover_actors() -> void:
+	for slot in simulation.player_slots:
+		_register_actor(NetProtocol.ACTOR_KIND_PLAYER, simulation.player_slots[slot], int(slot))
+	for body in simulation.players:
+		_register_actor(NetProtocol.ACTOR_KIND_PLAYER, body, int(body.player_slot))
+	for enemy in simulation.enemies:
+		_register_actor(NetProtocol.ACTOR_KIND_ENEMY, enemy)
+	for node_name in simulation.enemy_slots:
+		_register_actor(NetProtocol.ACTOR_KIND_ENEMY, simulation.enemy_slots[node_name])
+
+	var tree := get_tree()
+	if tree == null:
+		return
+	for node in tree.get_nodes_in_group("arrows"):
+		if _is_simulation_actor(node):
+			_register_actor(NetProtocol.ACTOR_KIND_ARROW, node)
+	for node in tree.get_nodes_in_group("arrow_storms"):
+		if _is_simulation_actor(node):
+			_register_actor(NetProtocol.ACTOR_KIND_STORM, node)
+
+
+func _register_actor(kind: String, node: Node, player_slot := -1) -> void:
+	if node == null or not is_instance_valid(node) or actors.has_node(node):
+		return
+	actors.register(kind, node, player_slot)
+
+
+func _is_simulation_actor(node: Node) -> bool:
+	return node is Node \
+		and is_instance_valid(node) \
+		and node.is_inside_tree() \
+		and simulation.is_ancestor_of(node)
+
+
+func _connect_simulation_signals() -> void:
+	if simulation == null:
+		return
+	if not simulation.player_died.is_connected(_on_simulation_player_died):
+		simulation.player_died.connect(_on_simulation_player_died)
+	if not simulation.enemy_died.is_connected(_on_simulation_enemy_died):
+		simulation.enemy_died.connect(_on_simulation_enemy_died)
+
+
+func _disconnect_simulation_signals() -> void:
+	if simulation == null:
+		return
+	if simulation.player_died.is_connected(_on_simulation_player_died):
+		simulation.player_died.disconnect(_on_simulation_player_died)
+	if simulation.enemy_died.is_connected(_on_simulation_enemy_died):
+		simulation.enemy_died.disconnect(_on_simulation_enemy_died)
+
+
+func _on_simulation_player_died(player: PlayerCharacter) -> void:
+	_announce_actor_death(
+		NetProtocol.ACTOR_KIND_PLAYER, player, player.player_slot
 	)
 
 
-func _broadcast_lifecycle(event: String, connection_id: int, slot: int, count: int) -> void:
-	var message := NetProtocol.lifecycle(event, connection_id, slot, count)
+func _on_simulation_enemy_died(enemy: EnemyCharacter) -> void:
+	_announce_actor_death(NetProtocol.ACTOR_KIND_ENEMY, enemy)
+
+
+## Emits the reliable death event at signal time, before any later despawn.
+func _announce_actor_death(kind: String, node: Node, player_slot := -1) -> void:
+	var binding := actors.get_by_node(node)
+	if binding == null:
+		binding = actors.register(kind, node, player_slot)
+		if binding == null:
+			return
+		# An actor killed before the next registry sync still needs a spawn
+		# event so clients can apply the death that follows it.
+		if not binding.announced:
+			binding.announced = true
+			_broadcast_actor_event("spawn", actors.record(binding))
+	if binding.death_announced:
+		return
+	binding.death_announced = true
+	_broadcast_actor_event("death", actors.record(binding))
+
+
+func _broadcast_actor_event(
+	event: String, record: Dictionary, skip_connections: Array = []
+) -> void:
+	if record.is_empty():
+		return
+	match event:
+		"spawn":
+			_metrics["actor_spawns"] = int(_metrics["actor_spawns"]) + 1
+		"death":
+			_metrics["actor_deaths"] = int(_metrics["actor_deaths"]) + 1
+		"despawn":
+			_metrics["actor_despawns"] = int(_metrics["actor_despawns"]) + 1
+	var message := NetProtocol.actor_event(event, record)
+	for session_id in _sessions:
+		if session_id in skip_connections:
+			continue
+		var connection: Connection = _sessions[session_id]
+		if not connection.ready_for_state:
+			continue
+		_send(connection, message)
+
+
+func _broadcast_lifecycle(
+	event: String, connection_id: int, slot: int, count: int, actor_id := -1
+) -> void:
+	var message := NetProtocol.lifecycle(event, connection_id, slot, count, actor_id)
 	for session_id in _sessions:
 		_send(_sessions[session_id], message)
 
@@ -450,22 +649,40 @@ func _note_rejection(connection: Connection, code: String) -> void:
 
 
 func _detach_character(connection: Connection) -> void:
-	if connection.slot < 0:
+	if connection.slot < 0 and connection.actor_id < 0:
 		return
 	var slot := connection.slot
+	var actor_id := connection.actor_id
+	var binding := actors.get_binding(actor_id)
+	var despawn_record := actors.record(binding) if binding != null else {}
 	connection.slot = -1
+	connection.actor_id = -1
+	connection.ready_for_state = false
 	_sessions.erase(connection.id)
 	if simulation != null:
-		simulation.despawn_player_slot(slot)
+		if slot >= 0:
+			simulation.despawn_player_slot(slot)
+		# A dead player leaves the active slot but its corpse stays in the
+		# scene. A disconnect removes that body too.
+		if binding != null and is_instance_valid(binding.node) \
+			and binding.node.get_parent() == simulation:
+			simulation.remove_child(binding.node)
+			binding.node.queue_free()
+	if binding != null:
+		actors.unregister(actor_id)
+		_broadcast_actor_event("despawn", despawn_record)
 	var info := {
 		"connection": connection.id,
 		"slot": slot,
+		"actor_id": actor_id,
 		"players": _sessions.size(),
 	}
 	print("SERVER LEAVE ", JSON.stringify(info))
 	client_left.emit(info)
 	_metrics["leaves"] = int(_metrics["leaves"]) + 1
-	_broadcast_lifecycle("player_left", connection.id, slot, _sessions.size())
+	_broadcast_lifecycle(
+		"player_left", connection.id, slot, _sessions.size(), actor_id
+	)
 
 
 func _destroy_connection(connection: Connection, reason: String) -> void:
@@ -531,6 +748,8 @@ func describe() -> Dictionary:
 		"max_players": MAX_CHARACTERS,
 		"players": _sessions.size(),
 		"connections": _connections.size(),
+		"actor_count": actors.count(),
+		"last_actor_id": actors.last_issued_id(),
 		"simulation_ticks": simulation.simulation_ticks if simulation != null else 0,
 		"metrics": _metrics.duplicate(),
 	}

@@ -10,6 +10,8 @@ var tick_interval := 0.5
 var tick_damage := 7.0
 var hit_kind := "storm"
 var attacker: Node
+## Stable content ID of the skill that placed this storm.
+var content_id: StringName = &""
 
 var _duration_left := duration
 var _tick_timer := 0.0
@@ -23,6 +25,7 @@ var _hit_zone: HitZone
 
 func configure(skill: SkillDef) -> void:
 	_skill = skill
+	content_id = skill.id
 	radius = skill.storm_radius
 	duration = skill.storm_duration
 	tick_interval = skill.storm_tick_interval
@@ -67,9 +70,9 @@ func _physics_process(delta: float) -> void:
 
 
 func _tick() -> void:
-	var hits := _hit_zone.query_storm(
-		_skill, get_tree().get_nodes_in_group("enemies")
-	)
+	var targets: Array[Node] = get_tree().get_nodes_in_group("enemies")
+	targets.append_array(get_tree().get_nodes_in_group("training_dummies"))
+	var hits := _hit_zone.query_storm(_skill, targets)
 	var hit_any := false
 	for entry in hits:
 		var enemy = entry.get("collider")

@@ -1,0 +1,33 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/training_dummy.gd" id="1_dummy"]
+[ext_resource type="Script" path="res://scripts/hit_zone.gd" id="2_hitzone"]
+
+[node name="TrainingDummy" type="CharacterBody3D" groups=["training_dummies"]]
+process_mode = 1
+collision_layer = 4
+collision_mask = 1
+script = ExtResource("1_dummy")
+
+[node name="HitZone" type="MeshInstance3D" parent="."]
+visible = false
+cast_shadow = 0
+script = ExtResource("2_hitzone")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+path_desired_distance = 1.2
+target_desired_distance = 0.8
+path_height_offset = -0.4
+radius = 0.6
+
+[node name="Visual" type="Node3D" parent="."]
+
+[node name="Body" type="MeshInstance3D" parent="Visual"]
+
+[node name="Facing" type="MeshInstance3D" parent="Visual"]
+
+[node name="WeaponPivot" type="Node3D" parent="Visual"]
+
+[node name="Weapon" type="MeshInstance3D" parent="Visual/WeaponPivot"]

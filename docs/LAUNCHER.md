@@ -2,9 +2,10 @@
 
 The native player launcher is a standard-library Go shell that ships as a
 single executable for Windows and Linux. It owns the player-facing navigation
-scaffold, registration/verification/resend against the auth API, and the local
-token handoff that starts Godot. Login, password reset, remembered credentials,
-self-update, and signed release verification are deliberately later issues.
+scaffold, registration/verification/resend and login/logout against the auth
+API, the private local session file, and the token handoff that starts Godot.
+Password reset, remembered credentials, self-update, and signed release
+verification are deliberately later issues.
 
 The existing C# launcher under `launcher/` remains active and untouched. This
 document covers only `player-launcher/`.
@@ -14,10 +15,11 @@ document covers only `player-launcher/`.
 ```text
 player-launcher (Go)
   internal/shell      GUI-independent screen and transition model
-  internal/auth       HTTP client for registration, verification, and resend
+  internal/auth       HTTP client for accounts, login, sessions, game tokens
+  internal/session    private per-user opaque session file (0600)
   internal/handoff    random token, private descriptor, loopback TCP server
   internal/launcher   starts Godot, waits for the handoff, reaps the child
-  internal/app        CLI rendering, account commands, self-test, `run` command
+  internal/app        CLI rendering, account/session commands, self-test, `run`
   cmd/player-launcher main entry point
 ```
 
@@ -30,7 +32,7 @@ diagnostics.
 
 | Screen        | Available actions                                  | Purpose |
 | ------------- | -------------------------------------------------- | ------- |
-| `account`     | `continue`, `diagnostics`                          | Sign-in (later issue); registration commands live in the CLI. |
+| `account`     | `continue`, `diagnostics`                          | Login/logout and registration commands live in the CLI. |
 | `character`   | `online`, `offline`, `back`, `diagnostics`         | Choose play mode after character selection. |
 | `online`      | `start`, `back`, `diagnostics`                     | Start online co-op (auth and update flow later). |
 | `offline`     | `start`, `back`, `diagnostics`                     | Start the isolated local service stack. |
@@ -70,14 +72,39 @@ player-launcher verify --token "$CODE"
 
 # Ask for a fresh code; the previous unused code stops working.
 player-launcher resend --email player@example.com
+
+# Login reads the password from stdin and saves the opaque session.
+printf '%s\n' "$PASSWORD" | player-launcher login \
+  --auth-url https://auth.example.com \
+  --email player@example.com
+
+# Logout revokes the session and removes the local session file.
+player-launcher logout
 ```
 
-`register` reads the password from standard input so it never appears in
-`argv`, shell history, or the launcher log. The join code is a flag because it is
-a shared invitation secret, not the player's password; pass it through an
-environment variable in scripts so it stays out of shell history. The client
-never follows HTTP redirects, so credentials cannot be replayed to another host.
-Only the request body carries the password; the URL contains just the endpoint.
+`register` and `login` read the password from standard input so it never
+appears in `argv`, shell history, or the launcher log. The join code is a flag
+because it is a shared invitation secret, not the player's password; pass it
+through an environment variable in scripts so it stays out of shell history.
+The client never follows HTTP redirects, so credentials cannot be replayed to
+another host. Only the request body carries the password; the URL contains just
+the endpoint.
+
+### Saved session
+
+A successful login stores the opaque session token, its absolute expiry, the
+auth base URL, and the account identity in a per-user session file:
+
+- Linux/macOS: `<user config dir>/rpg-godot/session.json`
+- Windows: the equivalent per-user config directory
+- `RPG_GODOT_SESSION_FILE` or `--session-file <path>` overrides the location.
+
+The file is written atomically with mode `0600` inside a directory created with
+`0700`. It never contains the password. Logout calls the service, revokes the
+session, then removes the file. A second login while the account is already
+online prints a clear already-online message and leaves any existing local
+session untouched. Logout is idempotent: with no saved file it reports
+`Already logged out.` without calling the service.
 
 The CLI distinguishes the states the service reports:
 
@@ -113,7 +140,9 @@ Windows) under the OS temporary directory, then writes `handoff.json` with mode
   "port": 45231,
   "token": "base64url-encoded-32-random-bytes",
   "protocol": "rpg-godot-handoff-v1",
-  "expires_at": 1780000060
+  "expires_at": 1780000060,
+  "game_token": "opaque-auth-service-game-token",
+  "game_token_expires_at": 1780000060
 }
 ```
 
@@ -122,6 +151,10 @@ Windows) under the OS temporary directory, then writes `handoff.json` with mode
 - `token` is 32 bytes from `crypto/rand`, raw URL-safe base64 encoded.
 - `protocol` is agreed by both sides and included in `HELLO`.
 - `expires_at` is a Unix timestamp in seconds. The default TTL is 60 seconds.
+- `game_token` and `game_token_expires_at` are optional. `run --mode online`
+  exchanges the saved session for a fresh 60-second game token and includes it
+  here. Offline launches omit both fields. The token is never part of `HELLO`
+  and is not logged.
 
 The descriptor path is the only bootstrap value passed to the child.
 
@@ -152,10 +185,18 @@ the game exit nonzero so the launcher reports a failed start.
    private directory, and closes the listener. The child keeps running after
    `OK` until it exits or the launcher is interrupted.
 
-The token is single-use. A wrong token, missing token, wrong protocol, malformed
-line, timeout, or expiry is denied. The handoff token proves only that the
-launcher started this process; it is not an account session token, and no real
-authentication is implemented in this issue.
+The local handoff token is single-use. A wrong token, missing token, wrong
+protocol, malformed line, timeout, or expiry is denied. This local token proves
+only that the launcher started this process. The separate `game_token` in the
+descriptor is the auth-service credential that the game handshake consumes
+once; it is never sent in `HELLO` and is not the account password.
+
+After the local HELLO succeeds, `HandoffBootstrap` retains both game-token
+values. When `--launcher-mode=online` is present it refuses to start if the game
+token is empty or its expiry is not in the future, and exits nonzero. Offline
+mode accepts a descriptor with no game token. Explicit account logout revokes
+unused game tokens, while session expiry does not interrupt a token that was
+already issued to an active game.
 
 ## Running the launcher
 
@@ -169,14 +210,24 @@ go build -o player-launcher ./cmd/player-launcher
   --game .. \
   --mode offline
 
+# Online play requires a login. The launcher exchanges the saved session for a
+# fresh 60-second game token and places it only in the private descriptor.
+./player-launcher run --godot /path/to/godot --mode online
+
 # Fake or test executable; engine args go before the separator.
 ./player-launcher run --godot /path/to/fake-godot --mode online -- --headless
 ```
 
 `run` uses `--godot godot` by default, so a Godot binary on `PATH` works too.
+`run --mode offline` does not read the session file or request a game token.
+`run --mode online` fails with a clear `login required` message when there is no
+saved session, the local expiry has passed, or the service rejects the saved
+session; it never falls back to starting the game without authentication.
+
 The launcher logs only mode/status lines. It does not log the descriptor
-contents, token, child environment, or child arguments. The logger additionally
-redacts the token as defence in depth.
+contents, handoff token, game token, account session token, password, child
+environment, or child arguments. The logger additionally redacts both tokens as
+defence in depth.
 
 ## Threat model
 
@@ -185,30 +236,34 @@ processes running as that user are not hostile.
 
 Mitigations:
 
-- Random 256-bit token from `crypto/rand`; no predictable token source.
-- Token exists only in launcher memory and the descriptor file.
+- Random 256-bit handoff token from `crypto/rand`; no predictable token source.
+- Random opaque account session and game tokens issued by the auth service.
+- Session file contains no password, is written atomically with file mode
+  `0600` in a directory created `0700`, and is removed on logout.
+- Handoff token and optional game token exist only in launcher memory, the
+  private descriptor file, and the child process that reads it.
 - Descriptor directory `0700` and file `0600` on Unix; no token in `argv`,
   environment, or logs.
 - Listener is bound explicitly to IPv4 loopback, never a public interface.
-- Single accept and single use; constant-time token comparison; short TTL
-  (60 seconds) and a matching 60-second handshake deadline.
+- Single accept and single use; constant-time handoff-token comparison; short
+  TTL (60 seconds) and a matching 60-second handshake deadline. Game tokens are
+  also 60 seconds and single-use.
 - Descriptor and directory removed after success, denial, timeout, or normal
   shutdown.
 
 Residual risks:
 
-- A same-user process can read the descriptor or inspect launcher memory, and
-  can race the real client or deny the handshake. Do not run the launcher on an
-  account shared with untrusted local users.
+- A same-user process can read the descriptor or the session file, inspect
+  launcher memory, and can race the real client or deny the handshake. Do not
+  run the launcher on an account shared with untrusted local users.
 - Windows mode bits do not express Unix ACLs; Go's `0600`/`0700` requests are
   best-effort there. The descriptor still lives in the per-user temp area.
 - A hard crash or forced kill can leave the descriptor until the OS cleans its
   temp directory. The token expires after the TTL and the listener dies with
   the process, so the file alone cannot complete a handshake.
-- Registration and verification do not yet produce a play session. Login,
-  remembered credentials, and release-signature verification are separate
-  follow-up issues in the parent spec. The handoff token remains proof only that
-  this launcher started this process.
+- Remembered-password storage in the OS credential store and release-signature
+  verification are separate follow-up issues. The launcher never stores the
+  password itself.
 
 ## Tests and builds
 
@@ -223,9 +278,17 @@ GOOS=windows GOARCH=amd64 go build -o player-launcher.exe ./cmd/player-launcher
 
 The Go tests include a fake Godot process (the test binary re-executed as a
 helper) that records its own `argv` and environment, reads the descriptor,
-performs the real TCP handshake, and proves the token is absent from arguments,
-environment, and launcher logs. They also assert descriptor/directory modes on
-Unix and cover valid, wrong, missing, expired, and timed-out handshakes.
+performs the real TCP handshake, and proves both the handoff token and optional
+game token are absent from arguments, environment, and launcher logs. They also
+assert descriptor/directory modes on Unix and cover valid, wrong, missing,
+expired, and timed-out handshakes. Online launch tests run against an
+`httptest` auth service, verify the saved session bearer call, and prove the
+fresh game token reaches the descriptor.
+
+Login/logout command tests use an `httptest` fake auth API. They assert the
+exact request body and bearer header, success and already-online output, private
+session-file modes, no password or token leakage, login-required behavior for
+`run --mode online`, and that offline runs never consult the session file.
 
 Account command tests run the CLI against an `httptest` fake auth API. They
 assert the exact request body, success and delayed-email output, join-code,
@@ -241,8 +304,10 @@ The Godot-side stub has a self-contained headless smoke test. It starts a fake
 godot --headless --path . res://tests/handoff_smoke.tscn
 ```
 
-It covers a missing descriptor, an expired descriptor, a wrong token, and a
-valid token, prints named `PASS`/`FAIL` lines, and exits nonzero on failure.
+It covers a missing descriptor, an expired descriptor, a wrong token, a valid
+token, game-token exposure, and online bootstrap rejection of a missing or
+expired game token while offline still succeeds without one. It prints named
+`PASS`/`FAIL` lines and exits nonzero on failure.
 
 CI is `.github/workflows/player-launcher.yml`: Ubuntu and Windows matrix,
 Go 1.27.x, vet, tests, native build, headless `--self-test`, and artifact

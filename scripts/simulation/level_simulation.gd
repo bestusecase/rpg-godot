@@ -35,6 +35,10 @@ const BRUTE_TUNABLES_ID := "brute"
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
 
+## Manifest this simulation validates at startup. Production uses the
+## checked-in pack; tests can point it at a generated pack.
+@export var content_manifest_path := CONTENT_MANIFEST
+
 ## The validated pack this simulation resolves its stable IDs through. Null
 ## before _ready or when the checked-in pack fails validation.
 var content: ContentRegistry = null
@@ -51,8 +55,11 @@ var simulation_ticks := 0
 
 
 func _ready() -> void:
-	_load_content()
-	if content == null:
+	if not _load_content():
+		push_error(
+			"LevelSimulation: content pack rejected; actors were not spawned:\n%s"
+			% content_error
+		)
 		return
 	_build_environment()
 	_build_level_geometry()
@@ -62,18 +69,16 @@ func _ready() -> void:
 	simulation_ready.emit()
 
 
-## Loads the checked-in pack through the same validator the deploy worker,
-## server, and client use. A failed pack never spawns actors from guessed
-## defaults; it leaves a diagnostic for the bootstrap/CI to surface.
-func _load_content() -> void:
-	var result = ContentRegistryScript.load_and_validate(CONTENT_MANIFEST)
+## Loads and validates the configured pack through the same validator the
+## deploy worker, server, and client use. Returns false with content_error set;
+## _ready owns the error output, so tests can exercise a refused pack without
+## emitting engine errors. A failed pack never spawns actors from guessed
+## defaults.
+func _load_content() -> bool:
+	var result = ContentRegistryScript.load_and_validate(content_manifest_path)
 	if not result.is_valid():
 		content_error = result.error_text()
-		push_error(
-			"LevelSimulation: content pack failed validation; actors were not spawned:\n%s"
-			% content_error
-		)
-		return
+		return false
 
 	var registry: ContentRegistry = result.registry
 	var missing: Array[String] = []
@@ -85,13 +90,22 @@ func _load_content() -> void:
 		missing.append(BRUTE_TUNABLES_ID)
 	if not missing.is_empty():
 		content_error = "missing required tunables: %s" % ", ".join(PackedStringArray(missing))
-		push_error(
-			"LevelSimulation: content pack is missing required stable IDs; actors were not spawned: %s"
-			% content_error
-		)
-		return
+		return false
+
+	# Every player slot is armed from these IDs before _ready. This is a
+	# LevelSimulation spawn requirement: ContentRegistry and ContentPackStore do
+	# not require these defaults, so a pack without them still validates and can
+	# activate, but this simulation refuses to spawn half-configured actors.
+	var default_loadout := registry.resolve_weapon_loadout(
+		PlayerCharacter.DEFAULT_WEAPON_IDS,
+		String(PlayerCharacter.DEFAULT_ACTIVE_WEAPON_ID)
+	)
+	if not default_loadout.is_valid():
+		content_error = "missing default weapon loadout:\n%s" % default_loadout.error_text()
+		return false
 
 	content = registry
+	return true
 
 
 func _physics_process(delta: float) -> void:
@@ -175,6 +189,16 @@ func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := t
 	body.player_slot = slot_id
 	body.local_control = local_control
 	body.apply_tunables(tunables)
+	if not body.apply_content_loadout(
+		content,
+		PlayerCharacter.DEFAULT_WEAPON_IDS,
+		PlayerCharacter.DEFAULT_ACTIVE_WEAPON_ID
+	):
+		body.free()
+		push_error(
+			"Player slot %d could not apply a validated weapon loadout" % slot_id
+		)
+		return null
 	add_child(body)
 	body.global_position = spawn_position
 	player_slots[slot_id] = body

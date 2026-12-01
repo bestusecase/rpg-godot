@@ -37,6 +37,37 @@ const CLOSE_TOO_BIG := 1009
 const CHANNEL_RELIABLE := "reliable"
 const CHANNEL_STATE := "state"
 
+## Replicated actor kinds and the delay used to build the interpolation target
+## that travels with every actor record.
+const ACTOR_KIND_PLAYER := "player"
+const ACTOR_KIND_ENEMY := "enemy"
+const ACTOR_KIND_ARROW := "arrow"
+const ACTOR_KIND_STORM := "storm"
+const ACTOR_KINDS := [
+	ACTOR_KIND_PLAYER,
+	ACTOR_KIND_ENEMY,
+	ACTOR_KIND_ARROW,
+	ACTOR_KIND_STORM,
+]
+const INTERPOLATION_DELAY_MS := 100
+
+## The complete actor-record vocabulary. Tests assert that serialized records
+## use only these keys so node identity cannot sneak onto the wire.
+const ACTOR_RECORD_KEYS := [
+	"actor_id",
+	"kind",
+	"content_id",
+	"pos",
+	"vel",
+	"target",
+	"alive",
+	"state",
+	"health",
+	"max_health",
+	"player_slot",
+	"weapon_id",
+]
+
 ## Hard wire limit. A snapshot with four players is far below this.
 const MAX_MESSAGE_BYTES := 16 * 1024
 const MAX_NAME_LENGTH := 32
@@ -106,8 +137,8 @@ static func verify_hello(
 	return ""
 
 
-static func welcome(slot_id: int, connection_id: int) -> Dictionary:
-	return {
+static func welcome(slot_id: int, connection_id: int, actor_id: int = -1) -> Dictionary:
+	var message := {
 		"t": "welcome",
 		"ch": CHANNEL_RELIABLE,
 		"protocol": PROTOCOL_VERSION,
@@ -116,6 +147,9 @@ static func welcome(slot_id: int, connection_id: int) -> Dictionary:
 		"connection": connection_id,
 		"rates": rates(),
 	}
+	if actor_id >= 0:
+		message["actor_id"] = actor_id
+	return message
 
 
 static func reject(code: String, message: String, extra: Dictionary = {}) -> Dictionary:
@@ -132,12 +166,50 @@ static func reject(code: String, message: String, extra: Dictionary = {}) -> Dic
 	return rejection
 
 
+## One replicated actor in the stable actor-registry vocabulary. Node names,
+## node paths, and instance IDs never appear in the record: `actor_id` is the
+## only identity the client uses, and `content_id` names validated content.
+static func actor(
+	actor_id: int,
+	kind: String,
+	content_id: String,
+	position: Vector3,
+	velocity: Vector3,
+	alive: bool,
+	state: String,
+	health: float = -1.0,
+	max_health: float = -1.0,
+	extra: Dictionary = {}
+) -> Dictionary:
+	var record := {
+		"actor_id": actor_id,
+		"kind": kind,
+		"content_id": content_id,
+		"pos": _vector3_array(position),
+		"vel": _vector3_array(velocity),
+		"target": _vector3_array(
+			position + velocity * (float(INTERPOLATION_DELAY_MS) / 1000.0)
+		),
+		"alive": alive,
+		"state": state,
+	}
+	if health >= 0.0:
+		record["health"] = snappedf(health, 0.1)
+	if max_health >= 0.0:
+		record["max_health"] = snappedf(max_health, 0.1)
+	for key in extra:
+		if not record.has(key):
+			record[key] = extra[key]
+	return record
+
+
 static func snapshot(
 	sequence: int,
 	tick: int,
 	players: Array,
 	enemies_alive: int,
-	ended: bool
+	ended: bool,
+	actors: Array = []
 ) -> Dictionary:
 	return {
 		"t": "snapshot",
@@ -145,13 +217,55 @@ static func snapshot(
 		"seq": sequence,
 		"tick": tick,
 		"players": players,
+		"actors": actors,
 		"enemies_alive": enemies_alive,
 		"ended": ended,
 	}
 
 
-static func lifecycle(event: String, connection_id: int, slot_id: int, player_count: int) -> Dictionary:
+## Reliable full-world message sent to a joining client after `welcome` and
+## before the next frequent-state snapshot. It seeds the snapshot tracker so
+## the client never needs an older snapshot to build the actor set.
+static func world_state(
+	sequence: int,
+	tick: int,
+	players: Array,
+	actors: Array,
+	enemies_alive: int,
+	ended: bool
+) -> Dictionary:
 	return {
+		"t": "world_state",
+		"ch": CHANNEL_RELIABLE,
+		"seq": sequence,
+		"tick": tick,
+		"players": players,
+		"actors": actors,
+		"enemies_alive": enemies_alive,
+		"ended": ended,
+	}
+
+
+## Reliable actor lifecycle event. `event` is `spawn`, `death`, or `despawn`.
+## The record is included for every event so the receiver can update or remove
+## the actor without consulting a snapshot.
+static func actor_event(event: String, record: Dictionary) -> Dictionary:
+	return {
+		"t": "actor_event",
+		"ch": CHANNEL_RELIABLE,
+		"event": event,
+		"actor": record,
+	}
+
+
+static func lifecycle(
+	event: String,
+	connection_id: int,
+	slot_id: int,
+	player_count: int,
+	actor_id: int = -1
+) -> Dictionary:
+	var message := {
 		"t": "lifecycle",
 		"ch": CHANNEL_RELIABLE,
 		"event": event,
@@ -159,6 +273,51 @@ static func lifecycle(event: String, connection_id: int, slot_id: int, player_co
 		"slot": slot_id,
 		"players": player_count,
 	}
+	if actor_id >= 0:
+		message["actor_id"] = actor_id
+	return message
+
+
+## Returns "" for a well-formed actor record. The client registry uses this
+## before trusting any state so malformed or identity-free records are ignored.
+static func validate_actor_record(record: Dictionary) -> String:
+	var actor_id: Variant = record.get("actor_id")
+	if typeof(actor_id) != TYPE_INT and typeof(actor_id) != TYPE_FLOAT:
+		return "missing_actor_id"
+	if int(actor_id) <= 0:
+		return "bad_actor_id"
+	var kind := String(record.get("kind", ""))
+	if kind not in ACTOR_KINDS:
+		return "bad_actor_kind"
+	if typeof(record.get("content_id")) != TYPE_STRING:
+		return "bad_content_id"
+	for key in ["pos", "vel", "target"]:
+		var vector: Variant = record.get(key)
+		if typeof(vector) != TYPE_ARRAY or vector.size() != 3:
+			return "bad_%s" % key
+		for value in vector:
+			if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+				return "bad_%s" % key
+	if typeof(record.get("alive")) != TYPE_BOOL:
+		return "bad_alive"
+	if typeof(record.get("state")) != TYPE_STRING:
+		return "bad_state"
+	return ""
+
+
+static func record_vector(record: Dictionary, key: String) -> Vector3:
+	var value: Variant = record.get(key, [])
+	if typeof(value) != TYPE_ARRAY or value.size() != 3:
+		return Vector3.ZERO
+	return Vector3(float(value[0]), float(value[1]), float(value[2]))
+
+
+static func _vector3_array(value: Vector3) -> Array:
+	return [
+		snappedf(value.x, 0.01),
+		snappedf(value.y, 0.01),
+		snappedf(value.z, 0.01),
+	]
 
 
 ## Token bucket for client input. `allow` consumes one token and is cheap enough
@@ -210,3 +369,8 @@ class SnapshotTracker:
 		latest_seq = sequence
 		applied += 1
 		return true
+
+	## Seeds the tracker from a reliable world state. The next snapshot must be
+	## strictly newer, but the world state itself is not counted as a snapshot.
+	func seed(sequence: int) -> void:
+		latest_seq = maxi(latest_seq, sequence)

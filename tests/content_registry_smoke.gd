@@ -74,6 +74,7 @@ func _run() -> void:
 	_test_discovered_resources(registry)
 	_test_weapons(registry)
 	_test_skills(registry)
+	_test_saved_equipment_references(registry)
 	_test_tunables(registry)
 	_test_server_client_agreement(registry)
 	_test_protocol_compatibility()
@@ -243,6 +244,164 @@ func _test_skills(registry) -> void:
 		_check(skill.projectile_count >= 0, "skill '%s' projectile count is non-negative" % id)
 
 
+func _test_saved_equipment_references(registry) -> void:
+	var valid: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["greatsword", "bow"], "greatsword"
+	)
+	_check(valid.is_valid(), "a saved greatsword/bow loadout resolves")
+	_check(
+		valid.weapon_ids == ["greatsword", "bow"],
+		"a saved loadout preserves the ordered stable weapon IDs"
+	)
+	_check(valid.active_index == 0, "a saved loadout preserves the equipped index")
+	_check(
+		valid.weapons.size() == 2
+			and valid.weapons[0] == registry.get_weapon("greatsword")
+			and valid.weapons[1] == registry.get_weapon("bow"),
+		"a saved loadout resolves to the validated registry resources"
+	)
+
+	var bow_equipped: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["greatsword", "bow"], "bow"
+	)
+	_check(
+		bow_equipped.is_valid() and bow_equipped.active_index == 1,
+		"a saved loadout preserves a non-first equipped weapon"
+	)
+
+	var unknown: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["greatsword", "missing_weapon"], "greatsword"
+	)
+	_check(
+		not unknown.is_valid() and unknown.weapons.is_empty(),
+		"an unknown saved weapon ID is rejected without returning weapons"
+	)
+	_check(_errors_contain(unknown.errors, "not registered"), "unknown weapon rejection explains the missing ID")
+
+	var skill_as_weapon: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["dash_attack"], "dash_attack"
+	)
+	_check(
+		not skill_as_weapon.is_valid() and skill_as_weapon.weapons.is_empty(),
+		"a skill ID used as a saved weapon is rejected"
+	)
+	_check(
+		_errors_contain(skill_as_weapon.errors, "expected 'weapon'"),
+		"wrong-type saved weapon rejection names the expected type"
+	)
+
+	var set_as_weapon: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["greatsword_skills"], "greatsword_skills"
+	)
+	_check(not set_as_weapon.is_valid(), "a skill-set ID used as a saved weapon is rejected")
+	_check(
+		_errors_contain(set_as_weapon.errors, "expected 'weapon'"),
+		"a skill-set saved as a weapon names the expected weapon type"
+	)
+
+	var duplicate: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["greatsword", "greatsword"], "greatsword"
+	)
+	_check(not duplicate.is_valid(), "a duplicated saved weapon is rejected")
+	_check(_errors_contain(duplicate.errors, "duplicated"), "duplicate saved weapon rejection explains the cause")
+
+	var empty: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		[], "greatsword"
+	)
+	_check(not empty.is_valid(), "an empty saved weapon list is rejected")
+
+	var missing_equipped: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["greatsword"], "bow"
+	)
+	_check(not missing_equipped.is_valid(), "an equipped weapon outside the saved list is rejected")
+	_check(
+		_errors_contain(missing_equipped.errors, "not in weapon_ids"),
+		"missing equipped selection rejection explains the mismatch"
+	)
+
+	var path_reference: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["res://resources/weapons/greatsword.tres"], "greatsword"
+	)
+	_check(
+		not path_reference.is_valid() and path_reference.weapons.is_empty(),
+		"a resource path used as a saved weapon reference is rejected"
+	)
+	_check(
+		_errors_contain(path_reference.errors, "not a valid stable id"),
+		"resource-path rejection names the stable-ID grammar"
+	)
+
+	var padded_list: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		[" greatsword ", "bow"], "greatsword"
+	)
+	_check(
+		not padded_list.is_valid() and padded_list.weapons.is_empty(),
+		"a padded saved weapon ID is rejected instead of trimmed"
+	)
+	_check(
+		_errors_contain(padded_list.errors, "not a valid stable id"),
+		"padded weapon rejection names the stable-ID grammar"
+	)
+
+	var padded_equipped: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["greatsword", "bow"], " bow "
+	)
+	_check(not padded_equipped.is_valid(), "a padded equipped weapon ID is rejected")
+	_check(
+		_errors_contain(padded_equipped.errors, "not a valid stable id"),
+		"padded equipped rejection names the stable-ID grammar"
+	)
+
+	var saved_loadout: PlayerLoadout = PlayerLoadout.new()
+	saved_loadout.equipped_weapon_id = "greatsword"
+	_check(
+		saved_loadout.validate(registry, ["greatsword", "bow"]),
+		"a stable-ID PlayerLoadout validates through the registry"
+	)
+	_check(
+		saved_loadout.to_dictionary() == {"equipped_weapon_id": "greatsword"},
+		"a saved loadout serializes only the equipped stable ID"
+	)
+
+	var decoded_loadout: PlayerLoadout = PlayerLoadout.from_dictionary(
+		saved_loadout.to_dictionary()
+	)
+	_check(
+		decoded_loadout.validate(registry, ["greatsword", "bow"]),
+		"a serialized PlayerLoadout round-trips through the registry"
+	)
+
+	saved_loadout.equipped_weapon_id = " greatsword "
+	_check(
+		not saved_loadout.validate(registry, ["greatsword", "bow"]),
+		"a padded saved equipped weapon ID is rejected instead of trimmed"
+	)
+	_check(
+		_errors_contain(saved_loadout.errors, "leading or trailing whitespace"),
+		"padded saved equipped rejection explains the whitespace"
+	)
+
+	saved_loadout.equipped_weapon_id = "res://resources/weapons/greatsword.tres"
+	_check(
+		not saved_loadout.validate(registry, ["greatsword", "bow"]),
+		"a resource path saved as the equipped weapon is rejected"
+	)
+	_check(
+		_errors_contain(saved_loadout.errors, "not a valid stable id"),
+		"path-like saved equipped rejection names the stable-ID grammar"
+	)
+
+	saved_loadout.equipped_weapon_id = "dash_attack"
+	_check(
+		not saved_loadout.validate(registry, ["greatsword", "bow"]),
+		"a skill ID saved as the equipped weapon is rejected"
+	)
+	_check(
+		_errors_contain(saved_loadout.errors, "not in weapon_ids"),
+		"wrong-type saved equipped rejection explains the weapon list mismatch"
+	)
+
+
 func _test_tunables(registry) -> void:
 	var player: PlayerTunables = registry.get_player_tunables("player_default")
 	_check(player != null, "player tunables resolve by stable ID")
@@ -401,6 +560,42 @@ func _test_invalid_manifests() -> void:
 	_assert_rejected("manifest with an unresolved skill reference", path, ["unresolved reference"])
 
 	data = _base_manifest()
+	var greatsword_index := _entry_index(data, "greatsword")
+	data["resources"][greatsword_index]["references"][0] = "bow"
+	path = _write_manifest("weapon_as_skill_reference", data)
+	_assert_rejected(
+		"manifest with a weapon used as a skill reference", path, ["expected 'skill'"]
+	)
+
+	data = _base_manifest()
+	greatsword_index = _entry_index(data, "greatsword")
+	data["resources"][greatsword_index]["skill_set"] = "missing_skill_set"
+	path = _write_manifest("missing_skill_set", data)
+	_assert_rejected(
+		"weapon with a missing skill set", path, ["unresolved skill_set 'missing_skill_set'"]
+	)
+
+	data = _base_manifest()
+	greatsword_index = _entry_index(data, "greatsword")
+	data["resources"][greatsword_index]["skill_set"] = "dash_attack"
+	path = _write_manifest("skill_as_skill_set", data)
+	_assert_rejected(
+		"weapon with a skill used as its skill set",
+		path,
+		["expected 'weapon_skill_set'"]
+	)
+
+	data = _base_manifest()
+	var set_index := _entry_index(data, "greatsword_skills")
+	data["resources"].remove_at(set_index)
+	path = _write_manifest("missing_skill_set_entry", data)
+	_assert_rejected(
+		"manifest missing a weapon skill-set entry",
+		path,
+		["unresolved skill_set 'greatsword_skills'"]
+	)
+
+	data = _base_manifest()
 	var player_index := _entry_index(data, "player_default")
 	data["resources"][player_index]["references"] = ["missing_tunable"]
 	path = _write_manifest("unresolved_tunables_reference", data)
@@ -537,6 +732,11 @@ func _assert_rejected(label: String, path: String, expected_fragments: Array) ->
 			joined.contains(String(fragment).to_lower()),
 			"%s reports '%s'" % [label, fragment]
 		)
+
+
+func _errors_contain(errors: Array[String], fragment: String) -> bool:
+	var joined := "\n".join(PackedStringArray(errors)).to_lower()
+	return joined.contains(fragment.to_lower())
 
 
 func _write_invalid_skill_resource() -> String:

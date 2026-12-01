@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/shell"
 )
@@ -52,6 +53,10 @@ func MainWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, std
 			return verifyCommand(ctx, args[1:], stdout, stderr)
 		case "resend":
 			return resendCommand(ctx, args[1:], stdout, stderr)
+		case "login":
+			return loginCommand(ctx, args[1:], stdin, stdout, stderr)
+		case "logout":
+			return logoutCommand(ctx, args[1:], stdout, stderr)
 		}
 	}
 
@@ -111,11 +116,12 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	flags := flag.NewFlagSet("player-launcher run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--game <dir>] [-- <extra godot args>]")
+		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [-- <extra godot args>]")
 	}
 	godot := flags.String("godot", "godot", "path to the Godot executable")
 	gameDir := flags.String("game", ".", "path to the Godot project")
 	mode := flags.String("mode", string(shell.ModeOffline), "online or offline")
+	sessionFile := flags.String("session-file", "", "override the per-user session file")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
@@ -127,6 +133,16 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return ExitUsage
 	}
 
+	handoffOptions := handoff.Options{}
+	if *mode == string(shell.ModeOnline) {
+		var err error
+		handoffOptions, err = onlineHandoffOptions(ctx, *sessionFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+			return ExitError
+		}
+	}
+
 	err := launcher.Run(ctx, launcher.Config{
 		Executable: *godot,
 		GameDir:    *gameDir,
@@ -135,6 +151,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		Stdout:     stdout,
 		Stderr:     stderr,
 		Log:        stderr,
+		Handoff:    handoffOptions,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -150,14 +167,14 @@ func renderScreen(w io.Writer, state *shell.State) {
 	fmt.Fprintf(w, "Screen: %s\n", state.Screen())
 	switch state.Screen() {
 	case shell.ScreenAccount:
-		fmt.Fprintln(w, "Register, verify, or resend with: player-launcher register|verify|resend --help")
-		fmt.Fprintln(w, "Sign-in and password reset arrive in a later issue.")
+		fmt.Fprintln(w, "Login or manage the account with: player-launcher login|logout|register|verify|resend --help")
+		fmt.Fprintln(w, "Password reset arrives in a later issue.")
 	case shell.ScreenCharacter:
 		fmt.Fprintln(w, "Character selection and creation arrive in a later issue.")
 	case shell.ScreenOnline:
-		fmt.Fprintln(w, "Online play will use the auth/portal service and a local handoff to Godot.")
+		fmt.Fprintln(w, "Online play uses the saved auth session and a short-lived game token in the local handoff.")
 	case shell.ScreenOffline:
-		fmt.Fprintln(w, "Offline play will run the same local services against an isolated database.")
+		fmt.Fprintln(w, "Offline play runs the same local services against an isolated database.")
 	case shell.ScreenDiagnostics:
 		fmt.Fprintf(w, "Launcher: %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		fmt.Fprintln(w, "Handoff: loopback-only, single-use, 60-second token lifetime and handshake deadline")
@@ -175,13 +192,17 @@ func printUsage(w io.Writer) {
   player-launcher [--screen <%s>] [--action <action> ...]
   player-launcher --self-test
   player-launcher --version
-  player-launcher run --godot <path> --mode online|offline [--game <dir>] [-- <extra godot args>]
+  player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [-- <extra godot args>]
+  player-launcher login --email <address> [--auth-url <url>] [--session-file <path>]
+  player-launcher logout [--session-file <path>]
   player-launcher register --email <address> [--join-code <code>] [--auth-url <url>]
   player-launcher verify --token <verification-code> [--auth-url <url>]
   player-launcher resend --email <address> [--auth-url <url>]
 
-register reads the password from standard input. The default auth URL is the
-offline loopback service; online play expects the public HTTPS URL.
+register and login read the password from standard input. The default auth URL
+is the offline loopback service; online play expects the public HTTPS URL.
+login saves an opaque session under the per-user config directory with 0600
+permissions. RPG_GODOT_SESSION_FILE overrides that path.
 `, strings.Join(screenNames(), "|"))
 }
 

@@ -1,9 +1,10 @@
 // Package handoff implements the one-shot local token handoff used to pass a
 // short-lived launcher session from the native launcher to the Godot client.
 //
-// The token is generated with crypto/rand, written only to a 0600 descriptor
-// inside a fresh 0700 temporary directory, and accepted exactly once over a
-// loopback TCP connection. It is never placed in command-line arguments,
+// The local handoff token is generated with crypto/rand, written only to a 0600
+// descriptor inside a fresh 0700 temporary directory, and accepted exactly once
+// over a loopback TCP connection. The optional auth-service game token uses the
+// same private descriptor. Neither secret is placed in command-line arguments,
 // environment variables, or log output.
 package handoff
 
@@ -59,11 +60,13 @@ var (
 // Descriptor is the bootstrap document written for the Godot process. The
 // launcher never passes its contents on the command line.
 type Descriptor struct {
-	Version   int    `json:"version"`
-	Port      int    `json:"port"`
-	Token     string `json:"token"`
-	Protocol  string `json:"protocol"`
-	ExpiresAt int64  `json:"expires_at"`
+	Version            int    `json:"version"`
+	Port               int    `json:"port"`
+	Token              string `json:"token"`
+	Protocol           string `json:"protocol"`
+	ExpiresAt          int64  `json:"expires_at"`
+	GameToken          string `json:"game_token,omitempty"`
+	GameTokenExpiresAt int64  `json:"game_token_expires_at,omitempty"`
 }
 
 // Options controls a handoff server. Zero values select the secure defaults.
@@ -76,12 +79,20 @@ type Options struct {
 	// TempParent optionally overrides the parent of the private handoff
 	// directory. The directory itself is always newly created with mode 0700.
 	TempParent string
+	// GameToken is the short-lived auth-service token for the game handshake.
+	// It is written only to the private descriptor and never passed in argv or
+	// the environment. Empty omits the fields for offline play.
+	GameToken string
+	// GameTokenExpiresAt is the auth service's absolute expiry for GameToken.
+	// A zero value uses the descriptor's own TTL.
+	GameTokenExpiresAt time.Time
 }
 
 // Server owns one loopback listener, one handoff token, and one descriptor.
 type Server struct {
 	listener         net.Listener
 	token            string
+	gameToken        string
 	protocol         string
 	expiresAt        time.Time
 	descriptorPath   string
@@ -137,12 +148,29 @@ func New(opts Options) (*Server, error) {
 	}
 
 	expiresAt := time.Now().Add(ttl)
+	gameToken := strings.TrimSpace(opts.GameToken)
+	gameTokenExpiresAt := opts.GameTokenExpiresAt
+	if gameToken != "" {
+		if gameTokenExpiresAt.IsZero() {
+			gameTokenExpiresAt = expiresAt
+		}
+		if !gameTokenExpiresAt.After(time.Now()) {
+			listener.Close()
+			os.RemoveAll(dir)
+			return nil, errors.New("game token expiry must be in the future")
+		}
+	}
+
 	descriptor := Descriptor{
 		Version:   Version,
 		Port:      port.Port,
 		Token:     token,
 		Protocol:  Protocol,
 		ExpiresAt: expiresAt.Unix(),
+	}
+	if gameToken != "" {
+		descriptor.GameToken = gameToken
+		descriptor.GameTokenExpiresAt = gameTokenExpiresAt.Unix()
 	}
 	data, err := json.Marshal(descriptor)
 	if err != nil {
@@ -179,6 +207,7 @@ func New(opts Options) (*Server, error) {
 	return &Server{
 		listener:         listener,
 		token:            token,
+		gameToken:        gameToken,
 		protocol:         Protocol,
 		expiresAt:        expiresAt,
 		descriptorPath:   path,
@@ -192,13 +221,17 @@ func (s *Server) DescriptorPath() string {
 	return s.descriptorPath
 }
 
-// Redact removes the handoff token from text. It is used as defence in depth
-// around launcher logging; normal log messages never include the token.
+// Redact removes both the local handoff token and the auth-service game token
+// from text. It is used as defence in depth around launcher logging; normal log
+// messages never include either token.
 func (s *Server) Redact(text string) string {
-	if s.token == "" {
-		return text
+	if s.token != "" {
+		text = strings.ReplaceAll(text, s.token, "[redacted]")
 	}
-	return strings.ReplaceAll(text, s.token, "[redacted]")
+	if s.gameToken != "" {
+		text = strings.ReplaceAll(text, s.gameToken, "[redacted]")
+	}
+	return text
 }
 
 // Wait accepts exactly one loopback connection and validates its HELLO line.

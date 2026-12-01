@@ -202,9 +202,11 @@ WebSocket runs on TCP, so every frame is ordered and reliable at the transport
 layer. Channels are an application contract:
 
 - **`reliable`** — handshake, welcome, rejection, full `world_state` on join,
-  join/leave `lifecycle` events (`player_joined`, `player_left`), and
-  `actor_event` spawn/death/despawn events. The receiver processes every
-  message in order and never drops one.
+  join/leave `lifecycle` events (`player_joined`, `player_left`),
+  `actor_event` spawn/death/despawn events, authoritative `combat_event`
+  messages, and the per-player temporary-death `player_death` /
+  `player_respawned` replies. The receiver processes every message in order and
+  never drops one.
 - **`state`** — 20 Hz snapshots of all actors, the authoritative simulation
   tick, enemy count, and run outcome. Every snapshot carries a monotonically
   increasing `seq`.
@@ -285,13 +287,18 @@ Spawn, death, and despawn are reliable `actor_event` messages:
 - `spawn` is sent once after an actor enters the registry. The joining player
   learns its own actor from `world_state`; existing clients receive the spawn
   event.
-- `death` is sent once when a player or enemy transitions from alive to dead.
-  The server listens to the simulation's `player_died`/`enemy_died` signals,
-  so the event is emitted at death time rather than waiting for a later
-  registry poll. The actor remains in snapshots (with `alive:false`) until
-  despawn so late state cannot resurrect it.
+- `death` is sent once when an enemy transitions from alive to dead. The server
+  listens to the simulation's `enemy_died` signal, so the event is emitted at
+  death time rather than waiting for a later registry poll. The actor remains
+  in snapshots (with `alive:false`) until despawn so late state cannot
+  resurrect it.
+- A player death uses the per-player temporary flow below instead: every client
+  receives a `despawn` for the dead player, while only the dying connection
+  receives the `player_death` menu event. No player `death` actor event is
+  broadcast.
 - `despawn` is sent when an actor leaves the world: an arrow hits or expires, a
-  storm ends, an enemy corpse is freed, or a player disconnects.
+  storm ends, an enemy corpse is freed, a player dies temporarily, or a player
+  disconnects.
 
 The existing `lifecycle` `player_joined`/`player_left` messages remain for
 compatibility and now also carry the player's `actor_id`. Join/leave remain the
@@ -339,6 +346,64 @@ Swing, damage, and death are reliable `combat_event` messages:
   existing clients, and no new field is required in `hello`, `welcome`, or a
   snapshot.
 
+## Per-player temporary death and respawn
+
+Issue #88 makes death a per-player event. Combat damage or the town harbour kill
+plane kills only the player that was hit or fell; the town and every other
+player keep simulating on the same scene, with no pause, world reload, reset, or
+run-wide overlay. The dedicated server disables the local "last player dies"
+run outcome when it takes ownership of the simulation.
+
+When the authoritative body dies, the server:
+
+1. captures that character's durable state and keeps its session, slot, online
+   lease, and attached character alive,
+2. removes the dead actor with a reliable `actor_event` `despawn` to every
+   client, and
+3. sends one `player_death` menu message to the dying connection only.
+
+No reliable `death` actor event is broadcast for a player death. Other clients
+therefore update their actor set without receiving a death UI or an
+interruption, and a dying client is the only one that sees the menu:
+
+```json
+{"t":"player_death","ch":"reliable","death_id":3,
+ "actor_id":19,"slot":0,"cause":"harbour",
+ "character":{"id":101,"name":"Ayla","body_color":"#aabbcc"},
+ "can_respawn":true,"can_switch":true}
+```
+
+`cause` is `combat` or `harbour`; `death_id` is server-monotonic, so a replayed
+menu event is ignored. The client's actor is already gone from its registry
+because the reliable despawn precedes the menu.
+
+The dying client may ask for a temporary respawn:
+
+```json
+{"t":"respawn","ch":"reliable"}
+{"t":"player_respawned","ch":"reliable","ok":true,
+ "actor_id":24,"slot":0,"position":[44.0,0.05,14.0],
+ "character":{"id":101,"name":"Ayla","body_color":"#aabbcc"}}
+```
+
+The server owns the placement: it respawns at the slot's safe spawn point,
+restores a living health value, and assigns a fresh stable `actor_id` (IDs are
+never reused). The successful reply is followed by a fresh `world_state` for the
+respawning client, and other clients receive the reliable `spawn` for its new
+actor. A failure reports `ok:false` with a stable `code` such as `not_dead` or
+`server_full`.
+
+While dead, the existing `character_switch` path also works: the outgoing dead
+character is saved, the selected living character is attached atomically, and
+neither character is archived or deleted. Disconnecting from the death menu
+saves the character and releases its lease exactly like any other clean leave,
+so a fresh launcher token can rejoin the same living character. Permanent death,
+the dead archive, and automatic respawn without the menu remain follow-up work.
+
+These message types, the `respawn` request, and the actor-despawn behaviour are
+additive within protocol 1. A client that does not know them ignores the new
+types and keeps its existing actor-event handling.
+
 ## Co-op enemy targeting
 
 `EnemyCharacter` selects targets from the live player group only:
@@ -361,6 +426,15 @@ The in-process acceptance test drives two real clients through this contract:
 
 ```sh
 godot --headless --path . res://tests/shared_melee_smoke.tscn
+```
+
+The per-player death scenario drives two authenticated clients through combat
+and harbour deaths, the dying-client-only menu, live snapshots for the
+survivor, server-owned respawn placement, rejoin, and a temporary replacement
+character:
+
+```sh
+godot --headless --path . res://tests/death_flow_smoke.tscn
 ```
 
 
@@ -602,7 +676,8 @@ godot --headless --path . res://tests/movement_authority_smoke.tscn
 
 - Party/social features beyond the teammate presence roster.
 - Reconnect grace, session refresh inside a running game, and the dead archive.
-- Automatic respawn at the saved location after a character death.
+- Permanent character death, dead-character archiving, and automatic respawn
+  without the temporary death menu.
 - Public Caddy configuration, VPS deployment, systemd, and monitoring.
 - Rendering a full 3D client world; the client mode exposes prediction and
   presence data to presentation while the headless harness proves the paths.

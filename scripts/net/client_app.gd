@@ -42,6 +42,8 @@ func _ready() -> void:
 	client.disconnected.connect(_on_disconnected)
 	client.presence_changed.connect(_on_presence_changed)
 	client.prediction_updated.connect(_on_prediction_updated)
+	client.player_death_received.connect(_on_player_death)
+	client.player_respawned.connect(_on_player_respawned)
 
 	var game_token := ""
 	var character_id := 0
@@ -98,6 +100,38 @@ func _on_prediction_updated(_state: Dictionary) -> void:
 	# A real client draws its local avatar at the predicted render position here.
 	# The headless client proves the data path without a 3D presentation.
 	pass
+
+
+## Only the dying client receives this. A playable client shows its temporary
+## death menu here; the headless shell prints the event and keeps the connection
+## alive so the town and teammates continue without interruption.
+func _on_player_death(event: Dictionary) -> void:
+	print(
+		"CLIENT PLAYER DEATH ",
+		JSON.stringify({
+			"death_id": event.get("death_id", 0),
+			"cause": event.get("cause", ""),
+			"can_respawn": event.get("can_respawn", false),
+		})
+	)
+
+
+func _on_player_respawned(event: Dictionary) -> void:
+	if not bool(event.get("ok", false)):
+		printerr(
+			"CLIENT RESPAWN FAIL ",
+			JSON.stringify({"code": event.get("code", ""), "message": event.get("message", "")})
+		)
+		return
+	print(
+		"CLIENT PLAYER RESPAWNED ",
+		JSON.stringify({
+			"actor_id": event.get("actor_id", -1),
+			"slot": event.get("slot", -1),
+			"position": event.get("position", []),
+		})
+	)
+	_refresh_presence()
 
 
 func _on_rejected(code: String, message: String) -> void:

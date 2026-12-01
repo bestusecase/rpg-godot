@@ -46,6 +46,11 @@ const SUMMON_SIDE_OFFSET := 1.2
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
 
+## Local play ends the run when the last player dies. A dedicated co-op server
+## keeps the world running and treats each death as temporary, so GameServer
+## disables this when it takes ownership of the simulation.
+@export var end_run_on_last_player_death := true
+
 ## Manifest this simulation validates at startup. Production uses the
 ## checked-in pack; tests can point it at a generated pack.
 @export var content_manifest_path := CONTENT_MANIFEST
@@ -388,8 +393,9 @@ func _on_player_died(player: PlayerCharacter) -> void:
 	player_died.emit(player)
 	player_removed.emit(player)
 	# The run ends when the last local body dies. Future co-op slots keep the
-	# world running while another player is still alive.
-	if get_living_players().is_empty():
+	# world running while another player is still alive. A dedicated server
+	# disables this so a temporary per-player death never ends the shared run.
+	if end_run_on_last_player_death and get_living_players().is_empty():
 		_end_run("death", "YOU DIED", Color(0.92, 0.20, 0.20))
 
 

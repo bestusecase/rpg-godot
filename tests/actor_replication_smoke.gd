@@ -383,8 +383,9 @@ func _test_death_and_despawn(active: Array, player_client: NetworkClient) -> voi
 	_check(_all_have_actor_count(active, 20), "clients converge after the enemy despawn")
 	_check(town.enemies_alive == 14, "dead enemy leaves the authoritative roster")
 
-	# Player death must arrive as a reliable death event too, long before the
-	# disconnect that eventually despawns the body.
+	# A temporary player death removes the dying actor from every client and
+	# sends the death/menu event only to the dying connection. Other clients see
+	# a despawn, not a death, and keep simulating.
 	var player_slot := int(player_client.welcome.get("slot", -1))
 	var player: PlayerCharacter = town.player_slots.get(player_slot)
 	var player_actor := int(player_client.welcome.get("actor_id", -1))
@@ -393,25 +394,39 @@ func _test_death_and_despawn(active: Array, player_client: NetworkClient) -> voi
 		return
 	player.take_damage(player.max_health + 1.0, Vector3.ZERO)
 	await _wait_until(
-		func() -> bool: return _all_have_event(active, "death", player_actor),
+		func() -> bool:
+			return player_client.death_events_applied == 1 \
+				and _all_have_event(active, "despawn", player_actor),
 		DEFAULT_TIMEOUT
 	)
 	_check(
-		_all_have_event(active, "death", player_actor),
-		"player death event reaches every client, including the dying player"
+		player_client.death_events_applied == 1,
+		"the dying player receives exactly one death menu event"
 	)
 	_check(
-		_all_event_kind(active, "death", player_actor, NetProtocol.ACTOR_KIND_PLAYER),
-		"player death events report the player kind"
+		String(player_client.death_event.get("cause", "")) == "combat",
+		"the death menu reports the combat cause"
 	)
-	_check(_all_dead(active, player_actor), "every client marks the dead player actor")
+	var other_deaths := 0
+	for client in active:
+		if client != player_client:
+			other_deaths += client.death_events_applied
+	_check(other_deaths == 0, "no other client receives the death menu event")
 	_check(
-		not _all_have_event(active, "despawn", player_actor),
-		"player death stays distinct from the later despawn"
+		_all_have_event(active, "despawn", player_actor),
+		"every client removes the dead player's actor"
 	)
 	_check(
-		_all_have_actor_count(active, 20),
-		"the dead player remains in the actor set until despawn"
+		not _all_have_actor(active, player_actor),
+		"the dead player is no longer replicated"
+	)
+	_check(
+		not _all_have_event(active, "death", player_actor),
+		"a temporary player death does not broadcast an actor death event"
+	)
+	_check(
+		_all_have_actor_count(active, 19),
+		"clients converge after the player death despawn"
 	)
 
 
@@ -444,12 +459,12 @@ func _test_leave_and_reuse(
 		"freeing the storm despawns its actor"
 	)
 	await _wait_until(
-		func() -> bool: return _all_have_actor_count(remaining, 18),
+		func() -> bool: return _all_have_actor_count(remaining, 17),
 		DEFAULT_TIMEOUT
 	)
 	_check(
-		_all_have_actor_count(remaining, 18),
-		"clients converge after enemy, arrow, and storm despawns"
+		_all_have_actor_count(remaining, 17),
+		"clients converge after enemy, player, arrow, and storm despawns"
 	)
 	_check(
 		_all_have_event(remaining, "despawn", arrow_actor),
@@ -482,8 +497,8 @@ func _test_leave_and_reuse(
 		DEFAULT_TIMEOUT
 	)
 	_check(
-		_all_have_event(remaining, "death", leaving_actor),
-		"the leaving player's death event preceded the leave despawn"
+		not _all_have_event(remaining, "death", leaving_actor),
+		"a temporary player death never broadcasts a player death event"
 	)
 	_check(
 		_all_have_event(remaining, "despawn", leaving_actor),

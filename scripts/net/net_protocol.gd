@@ -654,7 +654,8 @@ static func town_enemy_slot(
 	post: Vector3,
 	alive: bool,
 	actor_id: int = -1,
-	position: Vector3 = Vector3.INF
+	position: Vector3 = Vector3.INF,
+	health: float = -1.0
 ) -> Dictionary:
 	var slot := {
 		"slot": int(slot_index),
@@ -666,6 +667,8 @@ static func town_enemy_slot(
 		slot["actor_id"] = int(actor_id)
 	if position.is_finite():
 		slot["pos"] = _vector3_array(position)
+	if health >= 0.0:
+		slot["health"] = snappedf(health, 0.1)
 	return slot
 
 

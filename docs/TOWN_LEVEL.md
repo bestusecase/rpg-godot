@@ -10,8 +10,10 @@ Online, the dedicated server owns a shared sixty-second clear countdown. Every
 client sees the same deadline, a reconnect keeps the remaining time, and the
 authored roster respawns in place at safe posts away from active players. The
 countdown and roster slots travel in the versioned town snapshot described in
-[`NETWORKING.md`](NETWORKING.md). Local play keeps the immediate AREA CLEARED
-overlay and `R` restart.
+[`NETWORKING.md`](NETWORKING.md). That timeline is also durable: the cleared
+state, enemy health, and absolute deadline are written through the auth service
+to SQLite and restored in place across a server restart. Local play keeps the
+immediate AREA CLEARED overlay and `R` restart.
 
 Run it with `./run.sh`. The original arena remains available directly:
 
@@ -108,6 +110,7 @@ dies. A reset removes every summoned body and restores the initial roster.
 ```sh
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/town_clear_smoke.tscn
+godot --headless --path . res://tests/town_persistence_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
 godot --headless --path . res://tests/reconnect_grace_smoke.tscn
 ```
@@ -128,3 +131,10 @@ proves the shared one-minute deadline reaches both clients, survives a token
 reconnect without restarting, keeps the world ticking and cleared, respawns the
 current authored roster in place, keeps every respawn on valid ground away from
 active players, and round-trips the versioned deadline and enemy slots.
+
+The town persistence scenario restarts the real server against the same durable
+timeline store repeatedly. It proves a partial-damage roster survives with its
+health, a cleared town restores the original absolute deadline and remaining
+time, and a deadline that elapsed while the server was down respawns the whole
+roster immediately on valid posts away from an active player, without resetting
+the timer or reloading the scene.

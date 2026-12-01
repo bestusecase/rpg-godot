@@ -529,8 +529,11 @@ The dedicated Godot server is the gameplay authority, but this service is the
 only writer of the auth database. It reaches these endpoints over loopback with
 `--auth-url=`. The game server never opens SQLite.
 
-All five endpoints are `POST`, return `Cache-Control: no-store`, and use the same
-generic JSON envelope as the account API.
+All game endpoints are `POST`, return `Cache-Control: no-store`, and use the
+same generic JSON envelope as the account API. Character entry, save, switch,
+leave, and death authenticate with the per-character run token. The town
+timeline endpoints are service-internal and rely on the listener being
+loopback-only; they carry no account credential because the town is global.
 
 ### Enter
 
@@ -636,6 +639,39 @@ record instead of inserting a duplicate. The run token is still required for
 the first call; a retry with an already-consumed token succeeds only when the
 supplied character id already has an archive row. An unknown token without a
 receipt returns HTTP 401 `{"status":"invalid_game_token"}`.
+
+### Town timeline
+
+`POST /api/v1/game/town/load` and `POST /api/v1/game/town/save` persist the
+durable shared town timeline. They are service-internal: the auth listener is
+loopback-only, and only the dedicated game server calls them. No account token
+is involved because the town is global rather than owned by a character.
+
+```json
+// load request
+{"server_id": "vps-1"}
+// load response (found)
+{"status":"ok","found":true,
+ "town":{"version":1,"phase":"countdown","respawn_at_ms":1796114833307,
+         "enemies":[{"slot":0,"content_id":"summoner",
+                     "post":[8.0,0.05,1.0],"alive":false,"health":0.0}]}}
+// save request
+{"server_id":"vps-1",
+ "town":{"version":1,"phase":"countdown","respawn_at_ms":1796114833307,
+         "enemies":[...]}}
+// save response
+{"status":"saved"}
+```
+
+The whole document is one `world_state` row under the key `town_timeline`.
+`Save` validates the version, phase, absolute deadline, and every roster slot,
+then upserts the row in one transaction: the deadline and roster cannot commit
+separately. `Load` returns `found:false` when the row does not exist yet (a
+first run). Actor IDs and live positions are runtime state and are rejected by
+omission: unknown JSON fields are ignored and never stored. Malformed state
+returns 400 `invalid_town_state`; a newer snapshot version returns 409
+`unsupported_town_state_version`. This adds no new table or migration: the
+versioned document reuses the `world_state` table created by migration `003`.
 
 ### Public dead archive
 
@@ -772,3 +808,10 @@ removal, lease release, one-record archive write, retried-request idempotency,
 cap eviction, public show/list, and the deletion/archiving distinction. HTTP
 coverage adds the enter/save/switch/leave/death statuses, unknown-key dropping,
 invalid-state rejection, and invalid run tokens.
+
+Town-timeline coverage opens a real SQLite file, saves a cleared roster and
+absolute deadline, closes and reopens the database (a simulated restart), and
+proves the same deadline and every roster slot's alive/health state come back
+unchanged. It also proves the stored deadline stays absolute rather than being
+reset, a later save replaces the whole document atomically, malformed states are
+rejected, and the HTTP load/save endpoints round-trip the versioned document.

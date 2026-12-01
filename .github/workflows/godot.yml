@@ -100,6 +100,16 @@ jobs:
           grep -q "HANDOFF SMOKE: PASS" handoff-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" handoff-smoke.log
 
+      - name: Networking smoke and WSS process harness
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/net_smoke.tscn 2>&1 | tee net-smoke.log
+          grep -q "NET SMOKE: PASS" net-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" net-smoke.log
+          GODOT_BIN=godot ./scripts/net/wss_harness.sh 2>&1 | tee wss-harness.log
+          grep -q "WSS HARNESS: PASS" wss-harness.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" wss-harness.log
+
       - name: Export Linux client and dedicated server
         run: scripts/export-builds.sh
         env:
@@ -124,6 +134,15 @@ jobs:
           grep -q '"mode":"dedicated_server"' linux-server-build-info.log
           grep -q '"protocol":1}' linux-server-build-info.log
 
+      - name: Linux dedicated server starts in server mode
+        run: |
+          set -o pipefail
+          stdbuf -oL -eL timeout 10 ./build/linux-server/rpg-godot-server.x86_64 \
+            --headless -- --port=0 > linux-server-start.log 2>&1 || true
+          grep -q "SERVER READY " linux-server-start.log
+          grep -q '"players":0' linux-server-start.log
+          ! grep -q "SCRIPT ERROR:" linux-server-start.log
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -146,6 +165,10 @@ jobs:
             handoff-smoke.log
             content-smoke.log
             content-pack-smoke.log
+            net-smoke.log
+            wss-harness.log
+            linux-server-start.log
+            build/wss-harness/*.log
           if-no-files-found: ignore
 
   windows-export:

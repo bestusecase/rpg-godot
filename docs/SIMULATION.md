@@ -1,11 +1,12 @@
 # Simulation and presentation
 
 The town and arena share one authoritative simulation. Local play and the
-planned dedicated server run the same world rules and actor slots. Local play
-adds the presentation adapter. The player body still carries its local camera
-and input rig for now; `local_control = false` disables every local input read
-for server-owned slots, and issue #82 replaces that rig with per-client input
-commands.
+dedicated server run the same world rules and actor slots. Local play adds the
+presentation adapter. The player body still carries its local camera and input
+rig for now; `local_control = false` disables every local input read for
+server-owned slots, and issue #82 replaces that rig with per-client input
+commands. The headless server bootstrap, WSS handshake, and channel contract
+live in [`NETWORKING.md`](NETWORKING.md).
 
 ## Seam
 

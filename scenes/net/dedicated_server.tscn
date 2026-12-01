@@ -1,0 +1,15 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/net/dedicated_server.gd" id="1_server"]
+[ext_resource type="Script" path="res://scripts/town.gd" id="2_town"]
+[ext_resource type="Script" path="res://scripts/net/game_server.gd" id="3_game_server"]
+
+[node name="DedicatedServer" type="Node"]
+script = ExtResource("1_server")
+
+[node name="Town" type="Node3D" parent="."]
+script = ExtResource("2_town")
+spawn_local_player = false
+
+[node name="GameServer" type="Node" parent="."]
+script = ExtResource("3_game_server")

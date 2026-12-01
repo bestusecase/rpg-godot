@@ -6,9 +6,10 @@ lookup table so a headless server, a connected client, or the deployment worker
 can use the same stable IDs to reach the same `.tres` data.
 
 The pack covers the existing weapons and skills plus the player and enemy
-tunables that drive health, movement, combat stats, awareness, and archetype
-presentation. Geometry, scenes, navigation, and code remain deploy-only and are
-intentionally not described by the manifest.
+tunables that drive health, movement, combat stats, awareness, behaviour
+selection, ranged attacks, and archetype presentation. Geometry, scenes,
+navigation, and code remain deploy-only and are intentionally not described by
+the manifest.
 
 ## Files
 
@@ -38,7 +39,7 @@ whole packs without exposing the live registry to candidates.
 ```json
 {
   "content_schema_version": 1,
-  "content_version": "1.3.0",
+  "content_version": "1.4.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
@@ -109,9 +110,9 @@ the deploy worker replaces that field with the candidate commit before
 activation. Keep the order stable to make reviews and diffs predictable.
 
 The simulation resolves the player body from the `player_default` stable ID and
-each enemy from the `grunt` or `brute` stable ID. Both the server and a client
-loading the same pack therefore apply the same values; no actor scene carries
-its own stat overrides.
+each enemy from its archetype stable ID (`grunt`, `brute`, `dagger`, `archer`,
+or `summoner`). Both the server and a client loading the same pack therefore
+apply the same values; no actor scene carries its own stat overrides.
 
 ## Runtime weapon loadout
 
@@ -187,8 +188,9 @@ through two independently loaded registries.
 - Player tunables require positive health, movement, jump, camera, dodge, and
   vertical-band values, unit-range `air_control`, at least one dodge charge,
   and ordered pitch limits inside `-90..90`.
-- Enemy tunables require positive health, movement, attack, awareness, and body
-  values, non-negative damage/timings, and a unit-range body colour.
+- Enemy tunables require positive health, movement, attack, awareness, ranged,
+  and body values, non-negative damage/timings/summon-cap, a unit-range body
+  colour, and a valid `behavior` / `weapon_kind` value.
 - References always use IDs, never object paths, resource instance IDs, or
   display names.
 - Saved equipment references use the shared stable-ID grammar. IDs are checked
@@ -240,9 +242,9 @@ After the manifest structure passes, the registry:
 10. Checks manifest references match the actual slot order in the resources.
 11. Checks player tunables for positive stats and movement values, unit-range
     air control, a valid dodge charge count, and ordered pitch limits.
-12. Checks enemy tunables for positive stats, attack, awareness, and body
-    values, non-negative damage and timing fields, and a unit-range body
-    colour.
+12. Checks enemy tunables for positive stats, attack, awareness, ranged, and
+    body values, non-negative damage, timing, and summon-cap fields, valid
+    `behavior` and `weapon_kind` names, and a unit-range body colour.
 
 `LevelSimulation` additionally requires the default starting loadout to resolve
 before it spawns actors. This is a simulation spawn requirement, not a registry
@@ -413,6 +415,6 @@ them before exiting. Generated files are never committed.
 ## Current inventory
 
 The checked-in pack contains 2 weapons, 2 weapon skill sets, 10 standalone
-`SkillDef` resources, 1 `PlayerTunables` resource, and 2 `EnemyTunables`
-resources. The two other `.tres` files in `resources/skills/` are the weapon
-skill sets, not skills.
+`SkillDef` resources, 1 `PlayerTunables` resource, and 5 `EnemyTunables`
+resources (`grunt`, `brute`, `dagger`, `archer`, `summoner`). The two other
+`.tres` files in `resources/skills/` are the weapon skill sets, not skills.

@@ -31,6 +31,17 @@ const CONTENT_MANIFEST := "res://content/manifest.json"
 const PLAYER_TUNABLES_ID := "player_default"
 const GRUNT_TUNABLES_ID := "grunt"
 const BRUTE_TUNABLES_ID := "brute"
+const DAGGER_TUNABLES_ID := "dagger"
+const ARCHER_TUNABLES_ID := "archer"
+const SUMMONER_TUNABLES_ID := "summoner"
+const REQUIRED_ENEMY_TUNABLES_IDS: Array[String] = [
+	GRUNT_TUNABLES_ID,
+	BRUTE_TUNABLES_ID,
+	DAGGER_TUNABLES_ID,
+	ARCHER_TUNABLES_ID,
+	SUMMONER_TUNABLES_ID,
+]
+const SUMMON_SIDE_OFFSET := 1.2
 
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
@@ -52,6 +63,8 @@ var enemies_alive := 0
 var ended := false
 var run_outcome := ""
 var simulation_ticks := 0
+
+var _summon_serial := 0
 
 
 func _ready() -> void:
@@ -84,10 +97,9 @@ func _load_content() -> bool:
 	var missing: Array[String] = []
 	if registry.get_player_tunables(PLAYER_TUNABLES_ID) == null:
 		missing.append(PLAYER_TUNABLES_ID)
-	if registry.get_enemy_tunables(GRUNT_TUNABLES_ID) == null:
-		missing.append(GRUNT_TUNABLES_ID)
-	if registry.get_enemy_tunables(BRUTE_TUNABLES_ID) == null:
-		missing.append(BRUTE_TUNABLES_ID)
+	for enemy_id in REQUIRED_ENEMY_TUNABLES_IDS:
+		if registry.get_enemy_tunables(enemy_id) == null:
+			missing.append(enemy_id)
 	if not missing.is_empty():
 		content_error = "missing required tunables: %s" % ", ".join(PackedStringArray(missing))
 		return false
@@ -220,17 +232,19 @@ func despawn_player_slot(slot_id: int) -> void:
 	player_removed.emit(body)
 
 
-## Creates one enemy slot from the shared enemy scene. Grunts and brutes resolve
-## their combat stats, awareness timings, and archetype body from stable-ID
-## content instead of a hard-coded profile in the simulation.
-func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> EnemyCharacter:
+## Creates one enemy slot from the shared enemy scene. Every archetype resolves
+## its combat stats, awareness timings, behaviour, and body from stable-ID
+## content instead of a hard-coded profile in the simulation. Placed and
+## summoned enemies both use this single spawn path.
+func spawn_enemy(
+	node_name: String, spawn_position: Vector3, tunables_id: String = GRUNT_TUNABLES_ID
+) -> EnemyCharacter:
 	if enemy_slots.has(node_name):
 		push_error("Enemy slot %s already exists" % node_name)
 		return enemy_slots[node_name]
 	if content == null:
 		push_error("Enemy slot %s needs a validated content pack" % node_name)
 		return null
-	var tunables_id := BRUTE_TUNABLES_ID if brute else GRUNT_TUNABLES_ID
 	var tunables: EnemyTunables = content.get_enemy_tunables(tunables_id)
 	if tunables == null:
 		push_error("Enemy slot %s is missing tunables '%s'" % [node_name, tunables_id])
@@ -238,6 +252,7 @@ func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> 
 	var body: EnemyCharacter = ENEMY_SCENE.instantiate()
 	body.name = node_name
 	body.apply_tunables(tunables)
+	body.simulation = self
 	add_child(body)
 	body.global_position = spawn_position
 	enemy_slots[node_name] = body
@@ -249,9 +264,45 @@ func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> 
 	return body
 
 
-func spawn_grunt_group(prefix: String, positions: Array) -> void:
+## A summoner asks through here so the simulation keeps one spawn entry point
+## and one naming authority. Returns null when the per-summoner cap is full.
+func request_summon(summoner: EnemyCharacter) -> EnemyCharacter:
+	if summoner == null or not is_instance_valid(summoner) or not summoner.is_alive():
+		return null
+	if summoner._living_minion_count() >= summoner.max_summons:
+		return null
+	_summon_serial += 1
+	var node_name := "%sMinion%d" % [summoner.name, _summon_serial]
+	var offset := Vector3(SUMMON_SIDE_OFFSET, 0.0, 0.0).rotated(
+		Vector3.UP, summoner.visual.rotation.y
+	)
+	var spawn_position := _snap_to_navmesh(summoner.global_position + offset)
+	var minion := spawn_enemy(node_name, spawn_position, DAGGER_TUNABLES_ID)
+	if minion == null:
+		return null
+	minion.summon_owner = summoner
+	minion.aggro_now()
+	return minion
+
+
+## Summoned minions appear beside the summoner even on uneven ground.
+func _snap_to_navmesh(point: Vector3) -> Vector3:
+	var map := get_world_3d().navigation_map
+	if map.is_valid():
+		var snapped := NavigationServer3D.map_get_closest_point(map, point)
+		if not snapped.is_finite():
+			return point
+		return snapped
+	return point
+
+
+func spawn_enemy_group(prefix: String, positions: Array, tunables_id: String) -> void:
 	for i in range(positions.size()):
-		spawn_enemy("%s%d" % [prefix, i + 1], positions[i])
+		spawn_enemy("%s%d" % [prefix, i + 1], positions[i], tunables_id)
+
+
+func spawn_grunt_group(prefix: String, positions: Array) -> void:
+	spawn_enemy_group(prefix, positions, GRUNT_TUNABLES_ID)
 
 
 ## Restarts the world in place: actors are replaced, geometry and navmesh stay.
@@ -270,6 +321,7 @@ func reset() -> void:
 	ended = false
 	run_outcome = ""
 	simulation_ticks = 0
+	_summon_serial = 0
 	_layout_spawns()
 	_capture_posts()
 	run_reset.emit()

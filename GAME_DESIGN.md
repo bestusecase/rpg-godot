@@ -19,6 +19,30 @@ The game is envisioned as a hybrid inspired by **Guild Wars 2** and
 This is a directional target rather than locked scope; the specific systems
 borrowed from each reference will be decided as they are designed.
 
+### World & Technology
+
+**Status:** Design note — not yet implemented.
+
+The world is **science fantasy**: a medieval society whose most advanced
+technology is driven by **aether**, a force that behaves like magic and is
+studied with the rigor of engineering. Aethercraft is rare, handmade, and
+guild-bound — rune-inscribed brass and oak, aether-lit halls, engines tended
+by licensed attuners — so daily life still looks medieval even where the
+machinery is extraordinary.
+
+An aether engine is part machine, part instrument, and part shrine. It cannot be
+mass-produced; it depends on rare **ley springs**, skilled **attuners**, and the
+charters that control both. That scarcity is the setting's central political
+fact: powers that monopolize aethercraft keep the Wilds — the lands between
+the cities — dependent, and the current flows toward the cities long before it
+reaches the settlements.
+
+This is not steampunk with a fantasy coat. There are no factories or universal
+fuel; each engine is built for its site and purpose, and its maintenance is a
+guild secret. The playable slice does not yet show aethercraft — this note
+describes how technology should read as it is introduced, visible in lamps,
+workshops, and engines before it becomes common in play.
+
 ### Characters
 
 Characters are **anthropomorphic animals** presented in a

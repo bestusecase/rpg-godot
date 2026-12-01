@@ -24,6 +24,10 @@ signal presence_changed(teammates: Array)
 signal prediction_updated(state: Dictionary)
 signal character_saved(result: Dictionary)
 signal character_switched(result: Dictionary)
+signal combat_event_received(message: Dictionary)
+signal combat_swing_received(event: Dictionary)
+signal combat_damage_received(event: Dictionary)
+signal combat_death_received(event: Dictionary)
 
 enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
@@ -44,6 +48,8 @@ var presence := ClientPresence.new()
 ## the caller opts in with `predict_local_movement`; the server remains the
 ## source of truth either way.
 var prediction := MovementPrediction.new()
+## Local swing presentation and the mirror of authoritative combat events.
+var combat := ClientCombat.new()
 ## Configurable interpolation delay used to smooth previous/current positions.
 var interpolation_delay_ms := NetProtocol.INTERPOLATION_DELAY_MS
 var snapshots_applied := 0
@@ -94,6 +100,7 @@ var _synthetic_move := Vector2.ZERO
 var _synthetic_sprint := false
 var _synthetic_look := Vector2.ZERO
 var _synthetic_buttons := 0
+var _last_buttons := 0
 var _client_tick := 0
 
 
@@ -148,6 +155,8 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	actor_registry.clear()
 	presence.clear_local()
 	prediction.reset(Vector3.ZERO)
+	combat.reset()
+	_last_buttons = 0
 	_tracker = NetProtocol.SnapshotTracker.new()
 	latest_world_state = {}
 	latest_world_state_seq = -1
@@ -296,6 +305,8 @@ func _handle_packet(packet: PackedByteArray) -> void:
 			_handle_world_state(message)
 		"actor_event":
 			_handle_actor_event(message)
+		"combat_event":
+			_handle_combat_event(message)
 		"lifecycle":
 			lifecycle_received.emit(message)
 		"character_saved":
@@ -330,6 +341,7 @@ func _handle_welcome(message: Dictionary) -> void:
 		int(message.get("slot", -1)),
 		client_name
 	)
+	combat.set_local_actor(int(message.get("actor_id", -1)))
 	joined.emit(message)
 
 
@@ -392,6 +404,24 @@ func _handle_actor_event(message: Dictionary) -> void:
 	presence_changed.emit(presence.teammates(actor_registry))
 
 
+## Reliable authoritative swing/damage/death event. The combat model applies
+## each event at most once; repeated state is counted, never re-applied.
+func _handle_combat_event(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var applied := combat.apply_event(message, Time.get_ticks_msec())
+	if not applied:
+		return
+	combat_event_received.emit(message)
+	match String(message.get("event", "")):
+		"swing":
+			combat_swing_received.emit(message)
+		"damage":
+			combat_damage_received.emit(message)
+		"death":
+			combat_death_received.emit(message)
+
+
 ## Asks the server to persist the local character now. The reply arrives on the
 ## `character_saved` signal.
 func request_character_save() -> Error:
@@ -431,6 +461,7 @@ func _handle_character_switch_result(message: Dictionary) -> void:
 			client_name
 		)
 		prediction.reset(Vector3.ZERO)
+		combat.reset(int(message.get("actor_id", -1)))
 	character_switched.emit(message)
 
 
@@ -470,13 +501,27 @@ func _send_input() -> Error:
 	input_seq += 1
 	_client_tick += maxi(1, NetProtocol.SIMULATION_HZ / NetProtocol.INPUT_HZ)
 	var sampled := _sample_command()
+	var buttons := int(sampled["buttons"])
+	var pressed := buttons & ~_last_buttons
+	_last_buttons = buttons
 	var command := NetProtocol.input_command(
 		input_seq,
 		_client_tick,
 		sampled["move"],
 		sampled["look"],
-		int(sampled["buttons"])
+		buttons
 	)
+	# Local presentation reacts to the button edge immediately. The server
+	# still owns the swing, hit, damage, cooldown, and death; this only keeps
+	# the local animation from waiting for a round trip.
+	if pressed & NetProtocol.INPUT_BUTTON_ATTACK:
+		combat.begin_local_swing("light")
+	elif pressed & (
+		NetProtocol.INPUT_BUTTON_SKILL_1 | NetProtocol.INPUT_BUTTON_SKILL_2
+		| NetProtocol.INPUT_BUTTON_SKILL_3 | NetProtocol.INPUT_BUTTON_SKILL_4
+		| NetProtocol.INPUT_BUTTON_SKILL_5
+	):
+		combat.begin_local_swing("skill")
 	_recent_commands.push_front(command)
 	while _recent_commands.size() > NetProtocol.INPUT_REDUNDANCY:
 		_recent_commands.pop_back()
@@ -643,6 +688,7 @@ func describe() -> Dictionary:
 		"inputs_queued": inputs_queued,
 		"teammates": presence.teammates(actor_registry).size(),
 		"prediction": prediction.get_state(Time.get_ticks_msec()),
+		"combat": combat.describe(),
 		"rejection": rejection_code,
 		"character_id": character_id,
 		"character_name": str(character.get("name", "")),

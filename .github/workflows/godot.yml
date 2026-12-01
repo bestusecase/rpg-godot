@@ -124,6 +124,13 @@ jobs:
           grep -q "ACTOR REPLICATION SMOKE: PASS" actor-replication-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" actor-replication-smoke.log
 
+      - name: Shared melee smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/shared_melee_smoke.tscn 2>&1 | tee shared-melee-smoke.log
+          grep -q "SHARED MELEE SMOKE: PASS" shared-melee-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" shared-melee-smoke.log
+
       - name: Loadout smoke scenario
         run: |
           set -o pipefail

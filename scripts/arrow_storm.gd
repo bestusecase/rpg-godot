@@ -78,7 +78,7 @@ func _tick() -> void:
 		var enemy = entry.get("collider")
 		if enemy == null or not enemy.has_method("apply_hit"):
 			continue
-		enemy.apply_hit(tick_damage, 0.0, Vector3.ZERO, hit_kind)
+		enemy.apply_hit(tick_damage, 0.0, Vector3.ZERO, hit_kind, attacker)
 		hit_any = true
 
 	if hit_any and attacker != null and is_instance_valid(attacker) \

@@ -14,6 +14,11 @@ signal skill_set_changed(new_set: WeaponSkillSet)
 signal dodge_state_changed(charges: int, maximum: int, recharge_ratio: float)
 signal storm_target_changed(valid: bool)
 signal hit_landed(kind: String)
+## Server-side swing confirmation. The dedicated server turns this into the
+## reliable `combat_event` swing message; local play ignores it.
+signal attack_started(attack_index: int, kind: String)
+## Server-side skill start. Skills run through the same authoritative body.
+signal skill_started(skill_id: String, behavior: int)
 signal hurt
 signal died
 
@@ -128,6 +133,10 @@ var finisher_stun := 0.0
 ## When false the body is a simulation-owned actor (a future server slot) and
 ## must not capture the mouse or consume local input.
 var local_control := true
+## False for a body that must never be selected by enemy targeting: an offline
+## placeholder or a session that is already detaching. Authority still owns the
+## body's movement and health.
+var targetable := true
 
 ## Replicated control intent for a server-owned slot. When attached, movement,
 ## look, jump, dodge, sprint, attack, and skill actions come from the sequenced
@@ -828,6 +837,7 @@ func _try_start_air_slash() -> bool:
 	_air_slash_dir = _camera_forward_3d()
 	visual.rotation.y = _yaw_for_dir(_air_slash_dir)
 	_play_swing(0)
+	attack_started.emit(0, "air_slash")
 	return true
 
 
@@ -893,6 +903,7 @@ func _start_storm_aim(slot: int, skill: SkillDef) -> void:
 	_storm_skill = skill
 	_ensure_storm_marker()
 	_refresh_storm_target()
+	skill_started.emit(String(skill.id), int(skill.behavior))
 
 
 func _ensure_storm_marker() -> void:
@@ -1092,6 +1103,7 @@ func _start_skill(slot: int, skill: SkillDef) -> void:
 	if skill.behavior != SkillDef.Behavior.DASH:
 		_play_skill_swing(skill)
 	_sync_hit_zone()
+	skill_started.emit(String(skill.id), int(skill.behavior))
 
 
 func _process_skill(delta: float) -> void:
@@ -1422,7 +1434,8 @@ func _apply_skill_hit(enemy: Node, dir: Vector3) -> void:
 		_active_skill.damage,
 		_active_skill.stun_time,
 		dir * _active_skill.knockback_speed,
-		_active_skill.hit_kind
+		_active_skill.hit_kind,
+		self
 	)
 
 
@@ -1487,7 +1500,8 @@ func _perform_air_slash_hit() -> void:
 			weapon.air_slash_damage,
 			weapon.air_slash_stun,
 			push.normalized() * weapon.air_slash_knockback,
-			"light"
+			"light",
+			self
 		)
 		hit_any = true
 
@@ -1552,6 +1566,7 @@ func _start_attack(index: int) -> void:
 	_combo_landing_reset = false
 	visual.rotation.y = camera_yaw.rotation.y
 	_play_swing(index)
+	attack_started.emit(index, "finisher" if index == 2 else "light")
 
 
 func _update_attack(delta: float) -> void:
@@ -1606,7 +1621,13 @@ func _perform_hit() -> void:
 		if nearest != null:
 			var dir := _flat_dir_to(nearest.global_position)
 			var damage := weapon.light1_damage if _attack_index == 0 else weapon.light2_damage
-			nearest.apply_hit(damage, weapon.light_stun, dir * weapon.light_knockback, "light")
+			nearest.apply_hit(
+				damage,
+				weapon.light_stun,
+				dir * weapon.light_knockback,
+				"light",
+				self
+			)
 			_register_hit("light")
 	else:
 		var hit_any := false
@@ -1616,7 +1637,8 @@ func _perform_hit() -> void:
 				weapon.finisher_damage,
 				weapon.finisher_stun,
 				dir * weapon.finisher_knockback,
-				"finisher"
+				"finisher",
+				self
 			)
 			hit_any = true
 		if hit_any:
@@ -2195,6 +2217,12 @@ func take_damage(amount: float, _from_position: Vector3 = Vector3.ZERO) -> void:
 
 func is_alive() -> bool:
 	return state != State.DEAD
+
+
+## A body can only be an enemy's target while it is a live participant in this
+## world. Offline/detaching bodies stay in the tree briefly but are excluded.
+func is_targetable() -> bool:
+	return targetable and is_alive() and is_inside_tree()
 
 
 func is_attacking() -> bool:

@@ -9,6 +9,10 @@ extends CharacterBody3D
 signal died
 signal aggro_changed(active: bool)
 signal summoned_minion(minion: Node3D)
+## One authoritative damage application. The dedicated server relays this as a
+## reliable combat event; local play ignores it. `attacker` may be null for
+## environmental damage.
+signal damaged(amount: float, attacker: Node, kind: String)
 
 ## CHASE is kept at index 0 so existing scene-level tests can select it
 ## directly. IDLE and RETURN are appended after the established states.
@@ -99,6 +103,10 @@ var last_projectile_speed := 0.0
 var _dead := false
 var _lost_sight_time := 0.0
 var _provoked := false
+## True once a player has damaged this enemy. The first attacker owns the
+## target until it dies or detaches; ordinary sight only acquires while
+## unclaimed.
+var _claimed_target := false
 var _summon_timer := 0.0
 var _orb_timer := 0.0
 var _body_mat: StandardMaterial3D
@@ -396,7 +404,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	if target == null or not is_instance_valid(target):
-		target = get_tree().get_first_node_in_group("player")
+		target = _first_targetable_player()
 
 	attack_cd = maxf(attack_cd - delta, 0.0)
 
@@ -432,30 +440,123 @@ func _physics_process(delta: float) -> void:
 
 func _update_awareness(delta: float) -> void:
 	if not _target_is_alive():
-		if state != State.IDLE and state != State.RETURN:
+		var replacement := _acquire_visible_target(INF)
+		if replacement != null:
+			_set_target(replacement)
+			_lost_sight_time = 0.0
+			if state == State.IDLE or state == State.RETURN:
+				_begin_chase()
+		elif state != State.IDLE and state != State.RETURN:
 			_begin_return()
 		return
 
-	var distance := global_position.distance_to(target.global_position)
 	var visible := _has_line_of_sight()
 
 	if state == State.IDLE or state == State.RETURN:
 		if state == State.RETURN and global_position.distance_to(home_position) <= return_tolerance:
 			_enter_idle()
 			return
-		if distance <= aggro_radius and visible:
+		# Unclaimed acquisition is deterministic: the first targetable player
+		# in slot order that is both inside aggro range and visible.
+		var acquired := _acquire_visible_target()
+		if acquired != null:
+			_set_target(acquired)
 			_begin_chase()
 		return
 
 	# There is no hard post leash: an engaged enemy keeps chasing while it can
-	# see the player, no matter how far it has been pulled from its post. It
-	# disengages only after give_up_time seconds without line of sight.
+	# see the player, no matter how far it has been pulled from its post. A
+	# brief sight break is held. Only after more than give_up_time seconds does
+	# it look for another visible player and otherwise return to its post.
 	if visible:
 		_lost_sight_time = 0.0
-	else:
-		_lost_sight_time += delta
-		if _lost_sight_time >= give_up_time:
-			_begin_return()
+		return
+
+	_lost_sight_time += delta
+	if _lost_sight_time < give_up_time:
+		return
+	# Any visible player can take over after the grace, not only one already
+	# inside the original aggro radius.
+	var retarget := _acquire_visible_target(INF)
+	if retarget != null:
+		_set_target(retarget)
+		_lost_sight_time = 0.0
+		_begin_chase()
+		return
+	_begin_return()
+
+
+## Locks this enemy onto the first player that damages it. A later attacker
+## cannot steal a live claim; it only takes over when the current target has
+## died or left the world.
+func claim_target(attacker: Node) -> bool:
+	if _dead or not _is_targetable_player(attacker):
+		return false
+	if _claimed_target and _target_is_alive() and target != attacker:
+		return false
+	target = attacker
+	_claimed_target = true
+	return true
+
+
+func is_claimed() -> bool:
+	return _claimed_target
+
+
+## The player this enemy is currently tracking, for tests and diagnostics.
+func get_target() -> Node3D:
+	return target
+
+
+## Deterministic acquisition order for co-op: stable player slot, then instance
+## id as a final tie-break for bodies outside the normal slot layout.
+func _targetable_players() -> Array:
+	var candidates: Array = []
+	for node in get_tree().get_nodes_in_group("player"):
+		if _is_targetable_player(node):
+			candidates.append(node)
+	candidates.sort_custom(func(a: Node, b: Node) -> bool:
+		var a_slot := int(a.get("player_slot"))
+		var b_slot := int(b.get("player_slot"))
+		if a_slot != b_slot:
+			return a_slot < b_slot
+		return a.get_instance_id() < b.get_instance_id()
+	)
+	return candidates
+
+
+func _first_targetable_player() -> Node3D:
+	var candidates := _targetable_players()
+	return candidates[0] if not candidates.is_empty() else null
+
+
+func _is_targetable_player(node: Variant) -> bool:
+	if not (node is Node) or not is_instance_valid(node):
+		return false
+	if not (node as Node).is_inside_tree():
+		return false
+	if node.has_method("is_targetable"):
+		return bool(node.is_targetable())
+	if node.has_method("is_alive"):
+		return bool(node.is_alive())
+	return true
+
+
+## First targetable player inside `max_distance` with a clear eye-to-chest ray.
+func _acquire_visible_target(max_distance: float = -1.0) -> Node3D:
+	var limit := aggro_radius if max_distance < 0.0 else max_distance
+	for candidate in _targetable_players():
+		if global_position.distance_to(candidate.global_position) > limit:
+			continue
+		if _has_line_of_sight_to(candidate):
+			return candidate
+	return null
+
+
+func _set_target(new_target: Node3D) -> void:
+	if new_target == null:
+		return
+	target = new_target
 
 
 func _begin_chase() -> void:
@@ -468,13 +569,19 @@ func _begin_chase() -> void:
 
 
 ## Any hit makes the damaged enemy retaliate, even from beyond its normal
-## aggro radius. Only the enemy that took the hit is provoked.
-func _provoke() -> void:
+## aggro radius. Only the enemy that took the hit is provoked. The first
+## attacker claims the target; later attackers cannot steal it while it lives.
+func _provoke(attacker: Node = null) -> void:
 	if _dead:
 		return
-	var player_node := get_tree().get_first_node_in_group("player")
-	if player_node != null:
-		target = player_node
+	var claimant := attacker
+	if not _is_targetable_player(claimant):
+		claimant = _first_targetable_player()
+	if claimant != null:
+		var keep_claim := _claimed_target and _target_is_alive()
+		if not keep_claim:
+			target = claimant
+		_claimed_target = true
 	_provoked = true
 	_lost_sight_time = 0.0
 	if state == State.IDLE or state == State.RETURN:
@@ -488,6 +595,7 @@ func _begin_return() -> void:
 	state_timer = 0.0
 	_lost_sight_time = 0.0
 	_provoked = false
+	_claimed_target = false
 	velocity.x = 0.0
 	velocity.z = 0.0
 	hit_zone.hide_zone()
@@ -502,6 +610,7 @@ func _enter_idle() -> void:
 	state_timer = 0.0
 	_lost_sight_time = 0.0
 	_provoked = false
+	_claimed_target = false
 	velocity.x = 0.0
 	velocity.z = 0.0
 	hit_zone.hide_zone()
@@ -847,6 +956,10 @@ func _separation() -> Vector3:
 func _target_is_alive() -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
+	if not target.is_inside_tree():
+		return false
+	if target.has_method("is_targetable"):
+		return bool(target.is_targetable())
 	if target.has_method("is_alive"):
 		return target.is_alive()
 	return true
@@ -904,10 +1017,16 @@ func _path_dir_to(point: Vector3) -> Vector3:
 func _has_line_of_sight() -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
+	return _has_line_of_sight_to(target)
+
+
+func _has_line_of_sight_to(candidate: Node3D) -> bool:
+	if candidate == null or not is_instance_valid(candidate):
+		return false
 	var from := global_position + Vector3.UP * (body_height * 0.85)
-	var to: Vector3 = target.get_aim_point() \
-		if target.has_method("get_aim_point") \
-		else target.global_position + Vector3.UP * 1.0
+	var to: Vector3 = candidate.get_aim_point() \
+		if candidate.has_method("get_aim_point") \
+		else candidate.global_position + Vector3.UP * 1.0
 	var query := PhysicsRayQueryParameters3D.create(from, to, 1)
 	query.collide_with_bodies = true
 	query.collide_with_areas = false
@@ -965,9 +1084,10 @@ func is_summoner() -> bool:
 ## Forces an aggroed state at spawn. Summoned minions use this so they attack
 ## immediately instead of waiting to notice the player.
 func aggro_now() -> void:
-	target = get_tree().get_first_node_in_group("player")
+	target = _first_targetable_player()
 	if target == null:
 		return
+	_claimed_target = false
 	_provoked = true
 	_lost_sight_time = 0.0
 	_summon_timer = summon_interval
@@ -982,15 +1102,25 @@ func _face_dir(dir: Vector3) -> void:
 	visual.rotation.y = lerp_angle(visual.rotation.y, target_yaw, 0.2)
 
 
-func apply_hit(amount: float, stun_time: float, knockback_velocity: Vector3, kind: String) -> void:
+func apply_hit(
+	amount: float,
+	stun_time: float,
+	knockback_velocity: Vector3,
+	kind: String,
+	attacker: Node = null
+) -> void:
 	if _dead or state == State.CARRIED:
 		return
 
+	var before := health
 	if weakness_time > 0.0:
 		amount *= 2.0
 	health = maxf(health - amount, 0.0)
+	var applied := before - health
 	_update_health_bar()
 	_flash()
+	if applied > 0.0:
+		damaged.emit(applied, attacker, kind)
 
 	var can_stun := stun_time > 0.0
 	if kind == "light" and light_stun_immune:
@@ -1012,7 +1142,7 @@ func apply_hit(amount: float, stun_time: float, knockback_velocity: Vector3, kin
 		_die()
 		return
 
-	_provoke()
+	_provoke(attacker)
 
 
 func _enter_stun(duration: float, impulse: Vector3) -> void:

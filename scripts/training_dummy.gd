@@ -61,7 +61,13 @@ func _physics_process(delta: float) -> void:
 		_flash()
 
 
-func apply_hit(amount: float, _stun_time: float, _knockback_velocity: Vector3, _kind: String) -> void:
+func apply_hit(
+	amount: float,
+	_stun_time: float,
+	_knockback_velocity: Vector3,
+	_kind: String,
+	_attacker: Node = null
+) -> void:
 	if _refilling:
 		return
 	health = maxf(health - amount, 0.0)

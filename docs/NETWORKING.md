@@ -297,6 +297,73 @@ The existing `lifecycle` `player_joined`/`player_left` messages remain for
 compatibility and now also carry the player's `actor_id`. Join/leave remain the
 session-level events; `actor_event` is the replicated-actor-level event.
 
+## Authoritative melee, damage, and death
+
+Issue #83 moves the combat outcome to the dedicated server. The client still
+sends only the attack/skill button bits; the authoritative body runs the swing
+state machine, `HitZone` shape query, line-of-sight check, weapon and skill
+cooldowns, weakness multiplier, knockback, enemy health, and enemy death. The
+client predicts a swing for presentation the same frame the button edge is
+sampled, so the animation never waits for a round trip, but that prediction
+deals no damage and is replaced by the server's confirmation.
+
+Swing, damage, and death are reliable `combat_event` messages:
+
+```json
+{"t":"combat_event","ch":"reliable","event":"swing",
+ "swing_id":18,"actor_id":14,"attack":"light","attack_index":0,
+ "weapon_id":"greatsword","tick":4620}
+{"t":"combat_event","ch":"reliable","event":"damage",
+ "hit_id":31,"swing_id":18,"attacker":14,"target":9,
+ "amount":12.0,"health":68.0,"max_health":80.0,
+ "kind":"light","killed":false,"tick":4621}
+{"t":"combat_event","ch":"reliable","event":"death",
+ "death_id":4,"hit_id":31,"attacker":14,"target":9,
+ "kind":"light","tick":4621}
+```
+
+- `swing_id`, `hit_id`, and `death_id` are server-monotonic. The server records
+  at most one damage event per `(swing_id, target)` pair and at most one death
+  event per victim, so a replayed command, duplicate message, or reordered
+  retransmission cannot apply an outcome twice.
+- `damage.health` is the authoritative remaining health at the moment of the
+  hit. It matches the next snapshot and gives both clients the same value even
+  before that snapshot arrives.
+- `death` is emitted once for the kill and is separate from the lifecycle
+  `actor_event` death, which still drives spawn/despawn bookkeeping. The
+  attacker may be omitted (`-1`) for an environmental death.
+- A client applies each ID at most once and counts duplicates. Reliable
+  delivery keeps events ordered; TCP replay/duplicate protection is defense in
+  depth for reconnects and scripted probes.
+- This is additive within protocol 1: unknown message types are ignored by
+  existing clients, and no new field is required in `hello`, `welcome`, or a
+  snapshot.
+
+## Co-op enemy targeting
+
+`EnemyCharacter` selects targets from the live player group only:
+
+- A player body exposes `is_targetable()`; offline placeholders and detaching
+  sessions set `targetable = false`, and a disconnected body leaves the tree
+  and is never acquired.
+- An unclaimed enemy acquires the first **visible** player in stable
+  `player_slot` order (instance id only breaks a slot tie). This is the
+  deterministic first-visible rule.
+- The first player who damages an enemy claims it. A later attacker cannot
+  steal a living claim; the claim clears when the target dies, detaches, or the
+  enemy returns to its post.
+- A brief line-of-sight break is held. After more than three seconds without
+  sight the enemy acquires another visible player or returns to its post.
+- Players only ever query the `enemies` group for damage, so player attacks
+  cannot damage teammates (no friendly fire).
+
+The in-process acceptance test drives two real clients through this contract:
+
+```sh
+godot --headless --path . res://tests/shared_melee_smoke.tscn
+```
+
+
 ## Snapshots
 
 Every 20 Hz snapshot keeps the legacy `players`, `enemies_alive`, `ended`,

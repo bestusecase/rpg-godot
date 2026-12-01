@@ -67,7 +67,7 @@ func _run() -> void:
 	await _test_four_clients([first, second, third, fourth])
 	await _test_fifth_rejected()
 
-	await _test_death_and_despawn([first, second, third, fourth])
+	await _test_death_and_despawn([first, second, third, fourth], third)
 	await _test_leave_and_reuse(third, [first, second, fourth], arrow, storm)
 	await _test_wire_and_diagnostics([first, second, fourth])
 	await _shutdown()
@@ -352,7 +352,7 @@ func _test_fifth_rejected() -> void:
 	await _wait(0.1)
 
 
-func _test_death_and_despawn(active: Array) -> void:
+func _test_death_and_despawn(active: Array, player_client: NetworkClient) -> void:
 	var enemy: EnemyCharacter = town.enemies[0]
 	var binding := server.actors.get_by_node(enemy)
 	_check(binding != null, "target enemy is in the actor registry")
@@ -364,8 +364,12 @@ func _test_death_and_despawn(active: Array) -> void:
 		func() -> bool: return _all_have_event(active, "death", enemy_id),
 		DEFAULT_TIMEOUT
 	)
-	_check(_all_have_event(active, "death", enemy_id), "death event reaches every client")
+	_check(_all_have_event(active, "death", enemy_id), "enemy death event reaches every client")
 	_check(_all_dead(active, enemy_id), "every client marks the dead enemy actor")
+	_check(
+		_all_event_kind(active, "death", enemy_id, NetProtocol.ACTOR_KIND_ENEMY),
+		"enemy death events report the enemy kind"
+	)
 	await _wait_until(
 		func() -> bool: return _all_have_event(active, "despawn", enemy_id),
 		DEFAULT_TIMEOUT
@@ -378,6 +382,37 @@ func _test_death_and_despawn(active: Array) -> void:
 	)
 	_check(_all_have_actor_count(active, 18), "clients converge after the enemy despawn")
 	_check(town.enemies_alive == 12, "dead enemy leaves the authoritative roster")
+
+	# Player death must arrive as a reliable death event too, long before the
+	# disconnect that eventually despawns the body.
+	var player_slot := int(player_client.welcome.get("slot", -1))
+	var player: PlayerCharacter = town.player_slots.get(player_slot)
+	var player_actor := int(player_client.welcome.get("actor_id", -1))
+	_check(player != null and player_actor > 0, "the dying player has a registered actor")
+	if player == null or player_actor <= 0:
+		return
+	player.take_damage(player.max_health + 1.0, Vector3.ZERO)
+	await _wait_until(
+		func() -> bool: return _all_have_event(active, "death", player_actor),
+		DEFAULT_TIMEOUT
+	)
+	_check(
+		_all_have_event(active, "death", player_actor),
+		"player death event reaches every client, including the dying player"
+	)
+	_check(
+		_all_event_kind(active, "death", player_actor, NetProtocol.ACTOR_KIND_PLAYER),
+		"player death events report the player kind"
+	)
+	_check(_all_dead(active, player_actor), "every client marks the dead player actor")
+	_check(
+		not _all_have_event(active, "despawn", player_actor),
+		"player death stays distinct from the later despawn"
+	)
+	_check(
+		_all_have_actor_count(active, 18),
+		"the dead player remains in the actor set until despawn"
+	)
 
 
 func _test_leave_and_reuse(
@@ -447,6 +482,10 @@ func _test_leave_and_reuse(
 		DEFAULT_TIMEOUT
 	)
 	_check(
+		_all_have_event(remaining, "death", leaving_actor),
+		"the leaving player's death event preceded the leave despawn"
+	)
+	_check(
 		_all_have_event(remaining, "despawn", leaving_actor),
 		"every remaining client receives the player despawn"
 	)
@@ -512,8 +551,12 @@ func _test_wire_and_diagnostics(active: Array) -> void:
 			"client reports no missing-actor snapshot removals"
 		)
 		_check(
-			client.actor_registry.despawned_sightings == 0,
+			client.actor_registry.reuse_violations == 0,
 			"no despawned actor ID reappears on the wire"
+		)
+		_check(
+			client.actor_registry.stale_snapshots == 0,
+			"no stale snapshot reaches the client registry"
 		)
 		_check(
 			_wire_clean(client.latest_snapshot),
@@ -590,6 +633,22 @@ func _all_have_event(clients: Array, event_name: String, actor_id: int) -> bool:
 	return true
 
 
+func _all_event_kind(
+	clients: Array, event_name: String, actor_id: int, kind: String
+) -> bool:
+	for client in clients:
+		var events: Dictionary = client_events.get(client.get_instance_id(), {})
+		var found := false
+		for message in events.get(event_name, []):
+			var actor: Dictionary = message.get("actor", {})
+			if int(actor.get("actor_id", -1)) == actor_id:
+				found = String(actor.get("kind", "")) == kind
+				break
+		if not found:
+			return false
+	return true
+
+
 func _has_event(client: NetworkClient, event_name: String, actor_id: int) -> bool:
 	var events: Dictionary = client_events.get(client.get_instance_id(), {})
 	for message in events.get(event_name, []):
@@ -649,6 +708,32 @@ func _wire_clean(message: Dictionary) -> bool:
 		return false
 	for key in ["\"name\":", "\"node\":", "\"path\":"]:
 		if key in encoded:
+			return false
+	if message.has("actor") and typeof(message["actor"]) == TYPE_DICTIONARY:
+		if not _actor_record_keys_ok(message["actor"]):
+			return false
+	if message.has("actors") and typeof(message["actors"]) == TYPE_ARRAY:
+		for record in message["actors"]:
+			if typeof(record) != TYPE_DICTIONARY or not _actor_record_keys_ok(record):
+				return false
+	if message.has("players") and typeof(message["players"]) == TYPE_ARRAY:
+		for record in message["players"]:
+			if typeof(record) != TYPE_DICTIONARY:
+				return false
+			for key in record:
+				if key not in ["slot", "actor_id", "pos", "health", "alive"]:
+					return false
+	return true
+
+
+func _actor_record_keys_ok(record: Dictionary) -> bool:
+	for key in record:
+		if key not in NetProtocol.ACTOR_RECORD_KEYS:
+			return false
+	for key in [
+		"actor_id", "kind", "content_id", "pos", "vel", "target", "alive", "state"
+	]:
+		if not record.has(key):
 			return false
 	return true
 

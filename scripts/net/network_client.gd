@@ -81,8 +81,10 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	_handshake_timeout = float(
 		options.get("handshake_timeout", DEFAULT_HANDSHAKE_TIMEOUT)
 	)
+	# A new connection always starts from the documented default unless the
+	# caller explicitly overrides it for this connection.
 	interpolation_delay_ms = int(
-		options.get("interpolation_delay_ms", interpolation_delay_ms)
+		options.get("interpolation_delay_ms", NetProtocol.INTERPOLATION_DELAY_MS)
 	)
 	actor_registry.set_interpolation_delay_ms(interpolation_delay_ms)
 	actor_registry.clear()
@@ -358,6 +360,8 @@ func describe() -> Dictionary:
 		"actors": actor_registry.count(),
 		"duplicate_records": actor_registry.duplicate_records,
 		"missing_removals": actor_registry.missing_removals,
+		"stale_snapshots": actor_registry.stale_snapshots,
+		"reuse_violations": actor_registry.reuse_violations,
 		"inputs_sent": inputs_sent,
 		"rejection": rejection_code,
 	}

@@ -283,6 +283,8 @@ func _run_actors(require_existing_player := false) -> void:
 	_check(client.actor_registry.duplicate_records == 0, "no duplicate actor IDs arrive")
 	_check(client.actor_registry.unknown_actor_events == 0, "all actor events name known actors")
 	_check(client.actor_registry.missing_removals == 0, "snapshots converge without missing actors")
+	_check(client.actor_registry.stale_snapshots == 0, "no stale snapshot reaches the registry")
+	_check(client.actor_registry.reuse_violations == 0, "no actor ID is ever reused")
 	var interpolation := client.get_interpolation(own_actor)
 	_check(not interpolation.is_empty(), "the client exposes an interpolation target")
 	_check(int(interpolation.get("delay_ms", 0)) == 100, "interpolation delay defaults to 100 ms")
@@ -303,6 +305,25 @@ func _wire_clean(message: Dictionary) -> bool:
 		return false
 	for key in ["\"name\":", "\"node\":", "\"path\":"]:
 		if key in encoded:
+			return false
+	if message.has("actor") and typeof(message["actor"]) == TYPE_DICTIONARY:
+		if not _actor_record_keys_ok(message["actor"]):
+			return false
+	if message.has("actors") and typeof(message["actors"]) == TYPE_ARRAY:
+		for record in message["actors"]:
+			if typeof(record) != TYPE_DICTIONARY or not _actor_record_keys_ok(record):
+				return false
+	return true
+
+
+func _actor_record_keys_ok(record: Dictionary) -> bool:
+	for key in record:
+		if key not in NetProtocol.ACTOR_RECORD_KEYS:
+			return false
+	for key in [
+		"actor_id", "kind", "content_id", "pos", "vel", "target", "alive", "state"
+	]:
+		if not record.has(key):
 			return false
 	return true
 

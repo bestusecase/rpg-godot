@@ -176,8 +176,10 @@ Spawn, death, and despawn are reliable `actor_event` messages:
   learns its own actor from `world_state`; existing clients receive the spawn
   event.
 - `death` is sent once when a player or enemy transitions from alive to dead.
-  The actor remains in snapshots (with `alive:false`) until despawn so late
-  state cannot resurrect it.
+  The server listens to the simulation's `player_died`/`enemy_died` signals,
+  so the event is emitted at death time rather than waiting for a later
+  registry poll. The actor remains in snapshots (with `alive:false`) until
+  despawn so late state cannot resurrect it.
 - `despawn` is sent when an actor leaves the world: an arrow hits or expires, a
   storm ends, an enemy corpse is freed, or a player disconnects.
 
@@ -210,17 +212,27 @@ protocol-age anomalies instead of trusting malformed data:
 | `duplicate_spawn_events` | A spawn event named an already-known actor. |
 | `unknown_actor_events` | A death/despawn named an actor the client does not know. |
 | `missing_removals` | A snapshot removed an actor without a despawn event. |
-| `despawned_sightings` | A despawned ID appeared again (a never-reuse violation). |
+| `stale_snapshots` | A snapshot at or below the last applied sequence was ignored. |
+| `reuse_violations` | An ID at or below the monotonic high-water mark appeared outside the active set. Never-reuse detection never forgets old IDs. |
 | `invalid_records` | A malformed actor record or event was ignored. |
 
+`ClientActorRegistry.apply_snapshot()` also enforces the sequence guard itself,
+so direct callers cannot apply duplicate or stale state even if they bypass
+`NetworkClient`.
+
 Each actor keeps `previous_position` and `position` (the last two authoritative
-samples), the server `target`, and the time of the newest sample. The client
-interpolation delay defaults to 100 ms (`NetProtocol.INTERPOLATION_DELAY_MS`)
-and is configurable per connection with the `interpolation_delay_ms` option.
-Presentation code can call `get_interpolation(actor_id)` for
-`previous`/`current`/`target`/sampled `position`, or `sample_position()` for a
-smoothed value. This ticket only exposes those targets; rendering remote actors
-and predicting the local body are #82/#95.
+samples), the server `target`, and the current interpolation segment. The
+server's `target` is the position the actor should reach one delay horizon
+after the sample (`pos + vel * 0.1 s`). `sample_position()` advances from the
+current sampled point toward that target over the configured delay, and the
+segment only restarts once the delay horizon has elapsed. This means the target
+is actually consumed: alpha reaches 1.0 at the horizon instead of resetting at
+every 20 Hz snapshot. The delay defaults to 100 ms
+(`NetProtocol.INTERPOLATION_DELAY_MS`) and is configurable per connection with
+the `interpolation_delay_ms` option. `get_interpolation()` returns
+`previous`, `current`, `target`, segment `from`/`to`, sampled `position`, and
+`alpha`. This ticket only exposes those targets; rendering remote actors and
+predicting the local body are #82/#95.
 
 ## Limits
 

@@ -132,6 +132,7 @@ func start(config: Dictionary = {}) -> Error:
 
 	_actual_port = _tcp.get_local_port()
 	_running = true
+	_connect_simulation_signals()
 	# Register the enemies that already occupy the world before the first
 	# client can join, so its reliable world state is complete.
 	_sync_actors()
@@ -152,6 +153,7 @@ func stop() -> void:
 			_destroy_connection(_connections[connection_id], "shutdown")
 	_connections.clear()
 	_sessions.clear()
+	_disconnect_simulation_signals()
 	if _tcp != null:
 		_tcp.stop()
 		_tcp = null
@@ -160,13 +162,12 @@ func stop() -> void:
 func _physics_process(delta: float) -> void:
 	if not _running:
 		return
-	# Pick up actors spawned by the simulation before building this tick's
-	# snapshot, and announce every reliable spawn/death/despawn first.
-	_sync_actors()
 	_accept_connections()
 	for connection_id in _connections.keys():
 		if _connections.has(connection_id):
 			_poll_connection(_connections[connection_id])
+	# Pick up actors spawned by the simulation before building this tick's
+	# snapshot, and announce every reliable spawn/death/despawn first.
 	_sync_actors()
 	if _sessions.is_empty():
 		return
@@ -464,19 +465,20 @@ func _sync_actors() -> void:
 			_broadcast_actor_event("despawn", despawn_record)
 			continue
 
+		if not binding.announced:
+			binding.announced = true
+			_broadcast_actor_event("spawn", actors.record(binding))
+
+		# Death normally arrives through the simulation death signals. This
+		# fallback only covers an actor that was already registered before a
+		# signal connection existed; the announcement guard prevents doubles.
 		if binding.kind in [
 			NetProtocol.ACTOR_KIND_PLAYER,
 			NetProtocol.ACTOR_KIND_ENEMY,
 		]:
-			var alive := _actor_is_alive(binding)
-			if binding.was_alive and not alive and not binding.death_announced:
+			if not binding.is_alive() and not binding.death_announced:
 				binding.death_announced = true
 				_broadcast_actor_event("death", actors.record(binding))
-			binding.was_alive = alive
-
-		if not binding.announced:
-			binding.announced = true
-			_broadcast_actor_event("spawn", actors.record(binding))
 
 
 func _discover_actors() -> void:
@@ -513,12 +515,50 @@ func _is_simulation_actor(node: Node) -> bool:
 		and simulation.is_ancestor_of(node)
 
 
-func _actor_is_alive(binding: ActorRegistry.Binding) -> bool:
-	if binding.node is PlayerCharacter:
-		return binding.node.is_alive()
-	if binding.node is EnemyCharacter:
-		return binding.node.is_alive()
-	return true
+func _connect_simulation_signals() -> void:
+	if simulation == null:
+		return
+	if not simulation.player_died.is_connected(_on_simulation_player_died):
+		simulation.player_died.connect(_on_simulation_player_died)
+	if not simulation.enemy_died.is_connected(_on_simulation_enemy_died):
+		simulation.enemy_died.connect(_on_simulation_enemy_died)
+
+
+func _disconnect_simulation_signals() -> void:
+	if simulation == null:
+		return
+	if simulation.player_died.is_connected(_on_simulation_player_died):
+		simulation.player_died.disconnect(_on_simulation_player_died)
+	if simulation.enemy_died.is_connected(_on_simulation_enemy_died):
+		simulation.enemy_died.disconnect(_on_simulation_enemy_died)
+
+
+func _on_simulation_player_died(player: PlayerCharacter) -> void:
+	_announce_actor_death(
+		NetProtocol.ACTOR_KIND_PLAYER, player, player.player_slot
+	)
+
+
+func _on_simulation_enemy_died(enemy: EnemyCharacter) -> void:
+	_announce_actor_death(NetProtocol.ACTOR_KIND_ENEMY, enemy)
+
+
+## Emits the reliable death event at signal time, before any later despawn.
+func _announce_actor_death(kind: String, node: Node, player_slot := -1) -> void:
+	var binding := actors.get_by_node(node)
+	if binding == null:
+		binding = actors.register(kind, node, player_slot)
+		if binding == null:
+			return
+		# An actor killed before the next registry sync still needs a spawn
+		# event so clients can apply the death that follows it.
+		if not binding.announced:
+			binding.announced = true
+			_broadcast_actor_event("spawn", actors.record(binding))
+	if binding.death_announced:
+		return
+	binding.death_announced = true
+	_broadcast_actor_event("death", actors.record(binding))
 
 
 func _broadcast_actor_event(

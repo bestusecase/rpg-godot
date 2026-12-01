@@ -11,9 +11,14 @@ GODOT_BIN="${GODOT_BIN:-godot}"
 LOG_DIR="${WSS_HARNESS_LOG_DIR:-$ROOT/build/wss-harness}"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rpg-wss-harness.XXXXXX")"
 SERVER_PID=""
+LATE_HOLD_PID=""
 FAILURES=0
 
 cleanup() {
+  if [[ -n "$LATE_HOLD_PID" ]] && kill -0 "$LATE_HOLD_PID" 2>/dev/null; then
+    kill "$LATE_HOLD_PID" 2>/dev/null || true
+    wait "$LATE_HOLD_PID" 2>/dev/null || true
+  fi
   if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
@@ -150,12 +155,26 @@ if grep -q '^CLIENT JOINED ' "$LATE_HOLD_LOG" 2>/dev/null; then
 else
   fail "late_join_holder_joins"
 fi
-if wait "$LATE_HOLD_PID" && grep -q 'CLIENT PROBE: PASS' "$LATE_HOLD_LOG"; then
+
+# Never block forever on a holder that failed to finish. Bounded wait, then
+# kill so a failed join cannot keep a character slot occupied.
+LATE_HOLD_WAIT_DEADLINE=$((SECONDS + 15))
+while kill -0 "$LATE_HOLD_PID" 2>/dev/null \
+  && (( SECONDS < LATE_HOLD_WAIT_DEADLINE )); do
+  sleep 0.1
+done
+if kill -0 "$LATE_HOLD_PID" 2>/dev/null; then
+  kill "$LATE_HOLD_PID" 2>/dev/null || true
+  wait "$LATE_HOLD_PID" 2>/dev/null || true
+  fail "late_join_holder_client (timed out)"
+  tail -n 30 "$LATE_HOLD_LOG" 2>/dev/null || true
+elif wait "$LATE_HOLD_PID" && grep -q 'CLIENT PROBE: PASS' "$LATE_HOLD_LOG"; then
   pass "late_join_holder_client"
 else
   fail "late_join_holder_client"
   tail -n 30 "$LATE_HOLD_LOG" 2>/dev/null || true
 fi
+LATE_HOLD_PID=""
 
 run_probe "handshake_timeout" --probe=timeout || true
 run_probe "message_size_limit" --probe=oversize || true

@@ -9,20 +9,6 @@ extends RefCounted
 ## resets. Node names, node paths, and instance IDs stay local to the server
 ## and never enter an actor record.
 
-const PLAYER_STATES := ["normal", "dodge", "skill", "dead"]
-const ENEMY_STATES := [
-	"chase",
-	"windup",
-	"active",
-	"recover",
-	"stun",
-	"carried",
-	"dead",
-	"idle",
-	"return",
-]
-
-
 class Binding:
 	extends RefCounted
 
@@ -33,8 +19,16 @@ class Binding:
 	var player_slot := -1
 	var announced := false
 	var death_announced := false
-	var was_alive := true
 	var last_record: Dictionary = {}
+
+	func is_alive() -> bool:
+		if node == null or not is_instance_valid(node):
+			return false
+		if node is PlayerCharacter:
+			return node.is_alive()
+		if node is EnemyCharacter:
+			return node.is_alive()
+		return true
 
 
 var _next_actor_id := 1
@@ -60,7 +54,6 @@ func register(kind: String, node: Node, player_slot := -1) -> Binding:
 	binding.node = node
 	binding.player_slot = player_slot
 	binding.content_id = _resolve_content_id(kind, node)
-	binding.was_alive = _is_alive(kind, node)
 	_bindings[binding.actor_id] = binding
 	_node_ids[node.get_instance_id()] = binding.actor_id
 	return binding
@@ -161,7 +154,7 @@ func record(binding: Binding) -> Dictionary:
 		health = node.health
 		max_health = node.max_health
 		alive = node.is_alive()
-		state = _state_name(PLAYER_STATES, int(node.state))
+		state = player_state_name(int(node.state))
 		extra["player_slot"] = binding.player_slot
 		var weapon: WeaponDef = node.get_active_weapon()
 		if weapon != null:
@@ -171,7 +164,7 @@ func record(binding: Binding) -> Dictionary:
 		health = node.health
 		max_health = node.max_health
 		alive = node.is_alive()
-		state = _state_name(ENEMY_STATES, int(node.state))
+		state = enemy_state_name(int(node.state))
 	elif binding.kind == NetProtocol.ACTOR_KIND_ARROW and node is ArrowProjectile:
 		var direction: Vector3 = node.direction
 		if direction.length_squared() > 0.0001:
@@ -220,15 +213,40 @@ static func _resolve_content_id(kind: String, node: Node) -> String:
 	return ""
 
 
-static func _is_alive(kind: String, node: Node) -> bool:
-	if kind == NetProtocol.ACTOR_KIND_PLAYER and node is PlayerCharacter:
-		return node.is_alive()
-	if kind == NetProtocol.ACTOR_KIND_ENEMY and node is EnemyCharacter:
-		return node.is_alive()
-	return true
+## Stable wire names, independent of enum ordinal values. Adding or reordering
+## PlayerCharacter.State must not silently relabel existing snapshots.
+static func player_state_name(state: int) -> String:
+	match state:
+		PlayerCharacter.State.NORMAL:
+			return "normal"
+		PlayerCharacter.State.DODGE:
+			return "dodge"
+		PlayerCharacter.State.SKILL:
+			return "skill"
+		PlayerCharacter.State.DEAD:
+			return "dead"
+	return "unknown"
 
 
-static func _state_name(names: Array, index: int) -> String:
-	if index < 0 or index >= names.size():
-		return "unknown"
-	return String(names[index])
+## Stable wire names for EnemyCharacter.State.
+static func enemy_state_name(state: int) -> String:
+	match state:
+		EnemyCharacter.State.CHASE:
+			return "chase"
+		EnemyCharacter.State.WINDUP:
+			return "windup"
+		EnemyCharacter.State.ACTIVE:
+			return "active"
+		EnemyCharacter.State.RECOVER:
+			return "recover"
+		EnemyCharacter.State.STUN:
+			return "stun"
+		EnemyCharacter.State.CARRIED:
+			return "carried"
+		EnemyCharacter.State.DEAD:
+			return "dead"
+		EnemyCharacter.State.IDLE:
+			return "idle"
+		EnemyCharacter.State.RETURN:
+			return "return"
+	return "unknown"

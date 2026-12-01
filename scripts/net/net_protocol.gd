@@ -51,6 +51,23 @@ const ACTOR_KINDS := [
 ]
 const INTERPOLATION_DELAY_MS := 100
 
+## The complete actor-record vocabulary. Tests assert that serialized records
+## use only these keys so node identity cannot sneak onto the wire.
+const ACTOR_RECORD_KEYS := [
+	"actor_id",
+	"kind",
+	"content_id",
+	"pos",
+	"vel",
+	"target",
+	"alive",
+	"state",
+	"health",
+	"max_health",
+	"player_slot",
+	"weapon_id",
+]
+
 ## Hard wire limit. A snapshot with four players is far below this.
 const MAX_MESSAGE_BYTES := 16 * 1024
 const MAX_NAME_LENGTH := 32

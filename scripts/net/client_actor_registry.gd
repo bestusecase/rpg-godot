@@ -7,9 +7,29 @@ extends RefCounted
 ## events update individual actors; frequent-state snapshots refresh transforms
 ## and converge the set by removing actors they no longer contain. Every actor
 ## keeps the previous and current authoritative positions plus the server
-## interpolation target so presentation code can smooth between snapshots.
+## interpolation target. `sample_position()` advances from the current sampled
+## point toward the newest target over the configured delay window, so the
+## target is consumed instead of being ignored.
 
-const MAX_DESPAWNED_HISTORY := 256
+## Diagnostics. A healthy session keeps all of these at zero.
+var interpolation_delay_ms := NetProtocol.INTERPOLATION_DELAY_MS
+
+var records_applied := 0
+var world_states_applied := 0
+var duplicate_records := 0
+var duplicate_spawn_events := 0
+var unknown_actor_events := 0
+var missing_removals := 0
+var stale_snapshots := 0
+var reuse_violations := 0
+var invalid_records := 0
+
+## Monotonic never-reuse invariant. Any actor ID at or below this value must
+## already be active; otherwise the server reused a retired ID.
+var highest_actor_id_seen := 0
+
+var _actors: Dictionary = {}
+var _latest_snapshot_seq := -1
 
 
 class Actor:
@@ -21,6 +41,9 @@ class Actor:
 	var position := Vector3.ZERO
 	var previous_position := Vector3.ZERO
 	var interpolation_target := Vector3.ZERO
+	var interpolation_from := Vector3.ZERO
+	var interpolation_to := Vector3.ZERO
+	var interpolation_started_ms := -1
 	var velocity := Vector3.ZERO
 	var health := -1.0
 	var max_health := -1.0
@@ -32,27 +55,20 @@ class Actor:
 	var updated_ms := 0
 	var last_seq := -1
 
-	func sample_position(now_ms: int, delay_ms: int) -> Vector3:
+	func interpolation_alpha(now_ms: int, delay_ms: int) -> float:
+		if interpolation_started_ms < 0:
+			return 0.0
 		var delay := maxf(float(delay_ms) / 1000.0, 0.001)
-		var elapsed := maxf(float(now_ms - updated_ms) / 1000.0, 0.0)
-		return previous_position.lerp(position, clampf(elapsed / delay, 0.0, 1.0))
+		var elapsed := maxf(float(now_ms - interpolation_started_ms) / 1000.0, 0.0)
+		return clampf(elapsed / delay, 0.0, 1.0)
 
-
-var interpolation_delay_ms := NetProtocol.INTERPOLATION_DELAY_MS
-
-## Diagnostics. A healthy session keeps all of these at zero.
-var records_applied := 0
-var world_states_applied := 0
-var duplicate_records := 0
-var duplicate_spawn_events := 0
-var unknown_actor_events := 0
-var missing_removals := 0
-var despawned_sightings := 0
-var invalid_records := 0
-
-var _actors: Dictionary = {}
-var _despawned_ids: Dictionary = {}
-var _despawned_order: Array[int] = []
+	func sample_position(now_ms: int, delay_ms: int) -> Vector3:
+		if interpolation_started_ms < 0:
+			return position
+		return interpolation_from.lerp(
+			interpolation_to,
+			interpolation_alpha(now_ms, delay_ms)
+		)
 
 
 func _init(delay_ms: int = NetProtocol.INTERPOLATION_DELAY_MS) -> void:
@@ -60,13 +76,21 @@ func _init(delay_ms: int = NetProtocol.INTERPOLATION_DELAY_MS) -> void:
 
 
 func set_interpolation_delay_ms(delay_ms: int) -> void:
+	var now := Time.get_ticks_msec()
+	var old_delay := interpolation_delay_ms
+	for actor_id in _actors:
+		var actor: Actor = _actors[actor_id]
+		var sampled := actor.sample_position(now, old_delay)
+		actor.interpolation_from = sampled
+		actor.interpolation_to = actor.interpolation_target
+		actor.interpolation_started_ms = now
 	interpolation_delay_ms = maxi(delay_ms, 0)
 
 
 func clear() -> void:
 	_actors.clear()
-	_despawned_ids.clear()
-	_despawned_order.clear()
+	_latest_snapshot_seq = -1
+	highest_actor_id_seen = 0
 
 
 func get_actor(actor_id: int) -> Actor:
@@ -117,40 +141,50 @@ func player_actor_ids() -> Array[int]:
 
 ## Applies a reliable full-world message. The actor set is replaced, never
 ## merged, so a late join cannot retain actors from an older world.
-func apply_world_state(message: Dictionary) -> void:
+func apply_world_state(message: Dictionary, now_ms: int = -1) -> void:
 	var records: Variant = message.get("actors")
 	if typeof(records) != TYPE_ARRAY:
 		invalid_records += 1
 		return
+	var now := now_ms if now_ms >= 0 else Time.get_ticks_msec()
+	var sequence := int(message.get("seq", -1))
 	_actors.clear()
-	_apply_records(records, int(message.get("seq", -1)), Time.get_ticks_msec())
+	_latest_snapshot_seq = maxi(_latest_snapshot_seq, sequence)
+	_apply_records(records, sequence, now, false)
 	world_states_applied += 1
 
 
 ## Applies a frequent-state snapshot. Actors missing from a valid snapshot are
 ## considered despawned and removed so the client converges even if a reliable
-## despawn event was lost.
-func apply_snapshot(snapshot: Dictionary) -> void:
+## despawn event was lost. Returns false for stale or duplicate sequences.
+func apply_snapshot(snapshot: Dictionary, now_ms: int = -1) -> bool:
 	var records: Variant = snapshot.get("actors")
 	if typeof(records) != TYPE_ARRAY:
-		return
-	var seen := _apply_records(
-		records,
-		int(snapshot.get("seq", -1)),
-		Time.get_ticks_msec()
-	)
+		invalid_records += 1
+		return false
+	var sequence_value: Variant = snapshot.get("seq")
+	if typeof(sequence_value) != TYPE_INT and typeof(sequence_value) != TYPE_FLOAT:
+		invalid_records += 1
+		return false
+	var sequence := int(sequence_value)
+	if sequence <= _latest_snapshot_seq:
+		stale_snapshots += 1
+		return false
+	_latest_snapshot_seq = sequence
+	var now := now_ms if now_ms >= 0 else Time.get_ticks_msec()
+	var seen := _apply_records(records, sequence, now, true)
 	var missing: Array[int] = []
 	for actor_id in _actors:
 		if not seen.has(int(actor_id)):
 			missing.append(int(actor_id))
 	for actor_id in missing:
 		_actors.erase(actor_id)
-		_note_despawned(actor_id)
 		missing_removals += 1
+	return true
 
 
 ## Applies one reliable `actor_event` (`spawn`, `death`, or `despawn`).
-func apply_event(message: Dictionary) -> void:
+func apply_event(message: Dictionary, now_ms: int = -1) -> void:
 	var event := String(message.get("event", ""))
 	var record_value: Variant = message.get("actor")
 	if typeof(record_value) != TYPE_DICTIONARY:
@@ -162,19 +196,22 @@ func apply_event(message: Dictionary) -> void:
 		invalid_records += 1
 		return
 	var actor_id := int(record["actor_id"])
-	var now := Time.get_ticks_msec()
+	var now := now_ms if now_ms >= 0 else Time.get_ticks_msec()
 
 	match event:
 		"spawn":
-			if _despawned_ids.has(actor_id):
-				despawned_sightings += 1
 			if _actors.has(actor_id):
 				duplicate_spawn_events += 1
+			elif actor_id <= highest_actor_id_seen:
+				reuse_violations += 1
+				return
+			_remember_actor_id(actor_id)
 			_upsert(record, int(message.get("seq", -1)), now)
 		"death":
 			var actor := get_actor(actor_id)
 			if actor == null:
 				unknown_actor_events += 1
+				_remember_actor_id(actor_id)
 				return
 			actor.alive = false
 			actor.health = 0.0 if actor.has_health else actor.health
@@ -183,31 +220,31 @@ func apply_event(message: Dictionary) -> void:
 		"despawn":
 			if not _actors.has(actor_id):
 				unknown_actor_events += 1
+				_remember_actor_id(actor_id)
 				return
 			_actors.erase(actor_id)
-			_note_despawned(actor_id)
 		_:
 			invalid_records += 1
 
 
 ## Previous/current positions, the server interpolation target, and the sampled
-## position for this instant. `delay_ms` is configurable per client.
+## position for this instant. The sampled position advances from the current
+## rendered point toward the newest target over `interpolation_delay_ms`.
 func get_interpolation(actor_id: int, now_ms: int = -1) -> Dictionary:
 	var actor := get_actor(actor_id)
 	if actor == null:
 		return {}
 	var now := now_ms if now_ms >= 0 else Time.get_ticks_msec()
-	var delay := maxf(float(interpolation_delay_ms) / 1000.0, 0.001)
-	var elapsed := maxf(float(now - actor.updated_ms) / 1000.0, 0.0)
-	var alpha := clampf(elapsed / delay, 0.0, 1.0)
 	return {
 		"actor_id": actor_id,
 		"kind": actor.kind,
 		"previous": actor.previous_position,
 		"current": actor.position,
 		"target": actor.interpolation_target,
-		"position": actor.previous_position.lerp(actor.position, alpha),
-		"alpha": alpha,
+		"from": actor.interpolation_from,
+		"to": actor.interpolation_to,
+		"position": actor.sample_position(now, interpolation_delay_ms),
+		"alpha": actor.interpolation_alpha(now, interpolation_delay_ms),
 		"delay_ms": interpolation_delay_ms,
 	}
 
@@ -229,12 +266,16 @@ func summary() -> Dictionary:
 		"duplicate_spawn_events": duplicate_spawn_events,
 		"unknown_actor_events": unknown_actor_events,
 		"missing_removals": missing_removals,
-		"despawned_sightings": despawned_sightings,
+		"stale_snapshots": stale_snapshots,
+		"reuse_violations": reuse_violations,
+		"highest_actor_id_seen": highest_actor_id_seen,
 		"invalid_records": invalid_records,
 	}
 
 
-func _apply_records(records: Array, sequence: int, now_ms: int) -> Dictionary:
+func _apply_records(
+	records: Array, sequence: int, now_ms: int, detect_reuse: bool
+) -> Dictionary:
 	var seen := {}
 	for value in records:
 		if typeof(value) != TYPE_DICTIONARY:
@@ -250,9 +291,15 @@ func _apply_records(records: Array, sequence: int, now_ms: int) -> Dictionary:
 			duplicate_records += 1
 			continue
 		seen[actor_id] = true
-		if _despawned_ids.has(actor_id):
-			despawned_sightings += 1
-			continue
+		var existing: Actor = _actors.get(actor_id, null)
+		if detect_reuse:
+			if existing == null and actor_id <= highest_actor_id_seen:
+				reuse_violations += 1
+				continue
+			if existing != null and existing.kind != String(record.get("kind", "")):
+				reuse_violations += 1
+				continue
+		_remember_actor_id(actor_id)
 		_upsert(record, sequence, now_ms)
 	return seen
 
@@ -260,19 +307,25 @@ func _apply_records(records: Array, sequence: int, now_ms: int) -> Dictionary:
 func _upsert(record: Dictionary, sequence: int, now_ms: int) -> void:
 	var actor_id := int(record["actor_id"])
 	var position := NetProtocol.record_vector(record, "pos")
+	var target := NetProtocol.record_vector(record, "target")
 	var actor := get_actor(actor_id)
+	var delay_ms := maxi(interpolation_delay_ms, 1)
+	var sampled_from := position
 	if actor == null:
 		actor = Actor.new()
 		actor.actor_id = actor_id
 		actor.previous_position = position
 	else:
+		sampled_from = actor.sample_position(now_ms, delay_ms)
 		actor.previous_position = actor.position
 
+	var refresh_segment := actor.interpolation_started_ms < 0 \
+		or now_ms - actor.interpolation_started_ms >= delay_ms
 	actor.kind = String(record.get("kind", ""))
 	actor.content_id = String(record.get("content_id", ""))
 	actor.position = position
 	actor.velocity = NetProtocol.record_vector(record, "vel")
-	actor.interpolation_target = NetProtocol.record_vector(record, "target")
+	actor.interpolation_target = target
 	actor.has_health = record.has("health")
 	actor.health = float(record.get("health", -1.0))
 	actor.max_health = float(record.get("max_health", -1.0))
@@ -282,13 +335,13 @@ func _upsert(record: Dictionary, sequence: int, now_ms: int) -> void:
 	actor.weapon_id = String(record.get("weapon_id", ""))
 	actor.updated_ms = now_ms
 	actor.last_seq = sequence
+	if refresh_segment:
+		actor.interpolation_from = sampled_from
+		actor.interpolation_to = actor.interpolation_target
+		actor.interpolation_started_ms = now_ms
 	_actors[actor_id] = actor
 	records_applied += 1
 
 
-func _note_despawned(actor_id: int) -> void:
-	_despawned_ids[actor_id] = true
-	_despawned_order.append(actor_id)
-	if _despawned_order.size() > MAX_DESPAWNED_HISTORY:
-		var oldest: int = _despawned_order.pop_front()
-		_despawned_ids.erase(oldest)
+func _remember_actor_id(actor_id: int) -> void:
+	highest_actor_id_seen = maxi(highest_actor_id_seen, actor_id)

@@ -369,6 +369,24 @@ func TestUpdateRejectsIncompatibleReleases(t *testing.T) {
 	}
 }
 
+func TestUpdateInstallsBridgeReleaseForServerRequiredProtocol(t *testing.T) {
+	fixture := newFixture(t, func(manifest *release.Manifest) {
+		manifest.Game.Protocol = 2
+		manifest.Compatibility.Protocol = 2
+	})
+	server, client := startReleaseServer(t, fixture.dir)
+	installDir, executable := installLayout(t, "old-launcher")
+	config := testConfig(t, server, client, installDir, executable, &bytes.Buffer{})
+	config.TrustedKeys = trustedKeys(fixture)
+	config.RequiredProtocol = 2
+	if _, err := Update(context.Background(), config); err != nil {
+		t.Fatalf("bridge update error = %v", err)
+	}
+	if got := readFile(t, executable); got == "old-launcher" {
+		t.Fatal("bridge update did not replace the launcher")
+	}
+}
+
 func TestUpdateRejectsPlatformWithoutArtifact(t *testing.T) {
 	fixture := newFixture(t, func(manifest *release.Manifest) {
 		otherPlatform := "linux"

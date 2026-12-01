@@ -246,7 +246,9 @@ requires:
 - the target to satisfy `compatibility.min_launcher` and
   `launcher.min_version`;
 - `compatibility.protocol` and `compatibility.content_schema` to match the
-  launcher build;
+  launcher build (or the server-required values supplied by the
+  update-required UX through `--required-protocol` /
+  `--required-content-schema`);
 - a `launcher` artifact (and optional `client` artifact) for its platform/arch.
 
 Only then does it download, checking the signed size and SHA-256 while

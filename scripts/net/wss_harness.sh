@@ -272,7 +272,7 @@ fi
 # Every disconnected character keeps its slot for the ten-second reconnect
 # grace. Wait for every reservation logged so far to expire before proving a
 # fresh entry can take a released slot.
-RESERVED="$(grep -c '"reserved":true' "$SERVER_LOG" || true)"
+RESERVED="$(grep -c '^SERVER LEAVE .*"reserved":true' "$SERVER_LOG" || true)"
 EXPIRE_DEADLINE=$((SECONDS + 16))
 EXPIRES=0
 while (( SECONDS < EXPIRE_DEADLINE )); do

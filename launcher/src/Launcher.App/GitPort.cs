@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -18,6 +19,13 @@ namespace Launcher.App
     internal sealed class GitPort : IGitPort
     {
         private const string GitExe = "git.exe";
+        // Git writes the useful part of a failure last. Keeping the tail stops
+        // clone progress from pushing the actual error out of the message.
+        private const int MaxErrorCharacters = 2000;
+        // Network operations may take a while, but a stalled Git must not hang
+        // the launcher forever. Cancellation still ends them immediately.
+        private const int GitCommandTimeoutMilliseconds = 10 * 60 * 1000;
+        private const int TaskkillTimeoutMilliseconds = 2000;
         private string _gitExecutablePath;
 
         public GitDiscoveryResult Discover()
@@ -154,52 +162,30 @@ namespace Launcher.App
             }
 
             string arguments = CloneArguments(request);
-            try
+            GitCommandResult result = RunGitCommand(
+                git, arguments, progress, cancellationToken);
+            if (result.Canceled)
             {
-                ProcessStartInfo start = CreateStartInfo(git, arguments);
-
-                using (Process process = new Process())
-                {
-                    process.StartInfo = start;
-                    if (!process.Start())
-                    {
-                        return CloneOutcome.Failure("Could not start Git at " + git + ".");
-                    }
-
-                    Task<string> stdout = process.StandardOutput.ReadToEndAsync();
-                    Task<string> stderr = Task.Factory.StartNew<string>(
-                        () => ReadProgress(process.StandardError, progress));
-
-                    using (CancellationTokenRegistration registration =
-                        cancellationToken.Register(delegate { Kill(process); }))
-                    {
-                        process.WaitForExit();
-                    }
-
-                    string detail = stderr.GetAwaiter().GetResult();
-                    string standardOutput = stdout.GetAwaiter().GetResult();
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        return CloneOutcome.Cancellation();
-                    }
-                    if (process.ExitCode != 0)
-                    {
-                        string error = string.IsNullOrWhiteSpace(detail) ? standardOutput : detail;
-                        error = (error ?? string.Empty).Trim();
-                        if (error.Length > 2000)
-                        {
-                            error = error.Substring(error.Length - 2000);
-                        }
-                        return CloneOutcome.Failure(
-                            "git clone failed (exit " + process.ExitCode + "): " + error);
-                    }
-                    return CloneOutcome.Success("Cloned " + request.Destination);
-                }
+                return CloneOutcome.Cancellation();
             }
-            catch (Exception ex)
+            if (result.Status == GitCommandStatus.StartFailed)
             {
-                return CloneOutcome.Failure("git clone could not run: " + ex.Message);
+                return CloneOutcome.Failure("Could not start Git at " + git + ".");
             }
+            if (result.Status == GitCommandStatus.Crashed)
+            {
+                return CloneOutcome.Failure("git clone could not run: " + result.StandardError);
+            }
+            if (result.Status == GitCommandStatus.TimedOut)
+            {
+                return CloneOutcome.Failure(TimeoutMessage("git clone"));
+            }
+            if (result.ExitCode != 0)
+            {
+                return CloneOutcome.Failure(
+                    "git clone failed (exit " + result.ExitCode + "): " + ErrorText(result));
+            }
+            return CloneOutcome.Success("Cloned " + request.Destination);
         }
 
         // The only mutating Git operation the launcher offers. It re-checks the
@@ -266,6 +252,10 @@ namespace Launcher.App
             {
                 return UpdateOutcome.Cancellation();
             }
+            if (fetch.Status == GitCommandStatus.TimedOut)
+            {
+                return UpdateOutcome.Failure(TimeoutMessage("git fetch"));
+            }
             if (fetch.ExitCode != 0)
             {
                 return UpdateOutcome.Failure(
@@ -288,6 +278,10 @@ namespace Launcher.App
             {
                 return UpdateOutcome.Cancellation();
             }
+            if (merge.Status == GitCommandStatus.TimedOut)
+            {
+                return UpdateOutcome.Failure(TimeoutMessage("git merge --ff-only"));
+            }
             if (merge.ExitCode != 0)
             {
                 return UpdateOutcome.Failure(
@@ -303,22 +297,40 @@ namespace Launcher.App
             return UpdateOutcome.Updated("Fast-forwarded main from origin.");
         }
 
+        private enum GitCommandStatus
+        {
+            Completed,
+            Canceled,
+            StartFailed,
+            TimedOut,
+            Crashed
+        }
+
         private sealed class GitCommandResult
         {
-            public GitCommandResult(int exitCode, string standardOutput, string standardError, bool canceled)
+            public GitCommandResult(
+                GitCommandStatus status,
+                int exitCode,
+                string standardOutput,
+                string standardError)
             {
+                Status = status;
                 ExitCode = exitCode;
                 StandardOutput = standardOutput ?? string.Empty;
                 StandardError = standardError ?? string.Empty;
-                Canceled = canceled;
             }
 
+            public GitCommandStatus Status { get; private set; }
             public int ExitCode { get; private set; }
             public string StandardOutput { get; private set; }
             public string StandardError { get; private set; }
-            public bool Canceled { get; private set; }
+            public bool Canceled { get { return Status == GitCommandStatus.Canceled; } }
         }
 
+        // The single process runner for clone, fetch, and merge. It captures both
+        // streams, forwards progress, kills Git (and its helper processes) on
+        // cancellation or timeout, and reports why a run did not complete so the
+        // callers can keep their existing messages.
         private static GitCommandResult RunGitCommand(
             string git,
             string arguments,
@@ -327,7 +339,8 @@ namespace Launcher.App
         {
             if (cancellationToken.IsCancellationRequested)
             {
-                return new GitCommandResult(-1, string.Empty, string.Empty, true);
+                return new GitCommandResult(
+                    GitCommandStatus.Canceled, -1, string.Empty, string.Empty);
             }
             try
             {
@@ -339,43 +352,78 @@ namespace Launcher.App
                     if (!process.Start())
                     {
                         return new GitCommandResult(
-                            -1, string.Empty, "Could not start Git at " + git + ".", false);
+                            GitCommandStatus.StartFailed,
+                            -1,
+                            string.Empty,
+                            "Could not start Git at " + git + ".");
                     }
 
                     Task<string> stdout = process.StandardOutput.ReadToEndAsync();
-                    Task<string> stderr = Task.Factory.StartNew<string>(
-                        () => ReadProgress(process.StandardError, progress));
+                    Task<string> stderr = progress == null
+                        ? process.StandardError.ReadToEndAsync()
+                        : Task.Factory.StartNew<string>(
+                            () => ReadProgress(process.StandardError, progress));
 
+                    bool exited;
                     using (CancellationTokenRegistration registration =
                         cancellationToken.Register(delegate { Kill(process); }))
                     {
+                        exited = process.WaitForExit(GitCommandTimeoutMilliseconds);
+                    }
+                    if (!exited)
+                    {
+                        Kill(process);
                         process.WaitForExit();
                     }
 
                     string error = stderr.GetAwaiter().GetResult();
                     string output = stdout.GetAwaiter().GetResult();
-                    return new GitCommandResult(
-                        process.ExitCode, output, error, cancellationToken.IsCancellationRequested);
+                    GitCommandStatus status = !exited
+                        ? GitCommandStatus.TimedOut
+                        : cancellationToken.IsCancellationRequested
+                            ? GitCommandStatus.Canceled
+                            : GitCommandStatus.Completed;
+                    return new GitCommandResult(status, process.ExitCode, output, error);
                 }
             }
             catch (Exception ex)
             {
                 return new GitCommandResult(
-                    -1, string.Empty, ex.Message, cancellationToken.IsCancellationRequested);
+                    cancellationToken.IsCancellationRequested
+                        ? GitCommandStatus.Canceled
+                        : GitCommandStatus.Crashed,
+                    -1,
+                    string.Empty,
+                    ex.Message);
             }
         }
 
+        private static string TimeoutMessage(string operation)
+        {
+            return operation + " timed out after " +
+                (GitCommandTimeoutMilliseconds / 60000).ToString(CultureInfo.InvariantCulture) +
+                " minutes.";
+        }
+
         private static string GitError(GitCommandResult result)
+        {
+            string text = ErrorText(result);
+            return text.Length == 0 ? "(no Git output)" : text;
+        }
+
+        // Error text prefers stderr (where Git reports failures) and keeps only
+        // the tail so progress lines cannot crowd out the actual cause.
+        private static string ErrorText(GitCommandResult result)
         {
             string text = string.IsNullOrWhiteSpace(result.StandardError)
                 ? result.StandardOutput
                 : result.StandardError;
             text = (text ?? string.Empty).Trim();
-            if (text.Length > 2000)
+            if (text.Length > MaxErrorCharacters)
             {
-                text = text.Substring(text.Length - 2000);
+                text = text.Substring(text.Length - MaxErrorCharacters);
             }
-            return text.Length == 0 ? "(no Git output)" : text;
+            return text;
         }
 
         private bool TryCandidate(
@@ -555,9 +603,50 @@ namespace Launcher.App
 
         private static void Kill(Process process)
         {
+            if (process == null)
+            {
+                return;
+            }
+
             try
             {
-                if (process != null && !process.HasExited)
+                if (process.HasExited)
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                return;
+            }
+
+            // Git starts transport and index helpers as child processes. Killing
+            // only git.exe would leave them holding the redirected pipes, so ask
+            // Windows to end the whole tree first and fall back to the direct
+            // kill when taskkill is unavailable.
+            try
+            {
+                ProcessStartInfo start = new ProcessStartInfo(
+                    "taskkill.exe",
+                    "/PID " + process.Id.ToString(CultureInfo.InvariantCulture) + " /T /F");
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                using (Process taskkill = Process.Start(start))
+                {
+                    if (taskkill != null)
+                    {
+                        taskkill.WaitForExit(TaskkillTimeoutMilliseconds);
+                    }
+                }
+            }
+            catch
+            {
+                // Fall through to the direct kill.
+            }
+
+            try
+            {
+                if (!process.HasExited)
                 {
                     process.Kill();
                 }

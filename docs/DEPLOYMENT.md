@@ -50,8 +50,15 @@ exposing a backend.
    `rpg-godot-client` user can read it (for example an `IdentityFile` in that
    user's SSH config) and set `DATA_DEPLOY_REPO` in
    `/etc/rpg-godot/deploy.env`.
-7. **A database backup** before changing binaries, because the auth service is
-   the only migration authority and runs migrations at startup.
+7. **An encrypted backup key and off-site destination.** Generate 32 random
+   bytes into `/etc/rpg-godot/backup.key` (root:rpg-godot, `0640`), keep a
+   second copy outside the VPS, and configure a private S3-compatible bucket in
+   `deployment.backup` plus its credentials in `/etc/rpg-godot/backup.env`.
+   Without these, `ops deploy code` refuses at preflight. See
+   [Encrypted off-site backups](#encrypted-off-site-backups).
+8. **A database backup** before changing binaries, because the auth service is
+   the only migration authority and runs migrations at startup. The code-deploy
+   preflight now takes one automatically.
 
 ## Install
 
@@ -72,6 +79,8 @@ It creates:
 | `/srv/rpg-godot/.godot` | `rpg-godot:rpg-godot` | `0750` | the only writable path in the checkout: Godot's import cache |
 | `/var/lib/rpg-godot` | `rpg-godot:rpg-godot` | `0750` | auth data and SQLite database |
 | `/var/lib/rpg-godot/snapshots` | `rpg-godot:rpg-godot` | `0750` | consistent SQLite snapshots before code deploys |
+| `/var/lib/rpg-godot/backups` | `rpg-godot:rpg-godot` | `0750` | encrypted backup staging and lock |
+| `/var/lib/rpg-godot/backups/offsite` | `rpg-godot:rpg-godot` | `0750` | local rehearsal destination |
 | `/var/lib/rpg-godot/builds` | `rpg-godot:rpg-godot` | `0750` | previous-build backups for rollback |
 | `/var/lib/rpg-godot-server` | `rpg-godot:rpg-godot` | `0750` | game server `HOME` and Godot user cache |
 | `/var/lib/rpg-deploy` | `rpg-godot-client:rpg-godot` | `0750` | worker mirror, packs, `state.json` |
@@ -91,10 +100,12 @@ After installing, edit the env files and start:
 sudoedit /etc/rpg-godot/auth.env
 sudoedit /etc/rpg-godot/server.env
 sudoedit /etc/rpg-godot/deploy.env
+sudoedit /etc/rpg-godot/backup.env
 
 sudo systemctl start rpg-godot-auth rpg-godot-deploy
 sudo systemctl start rpg-godot-server
 sudo systemctl start rpg-godot-healthcheck.timer
+sudo systemctl start rpg-godot-backup.timer
 sudo systemctl reload caddy
 ```
 
@@ -106,6 +117,7 @@ sudo systemctl reload caddy
 | `rpg-godot-server.service` | game on `127.0.0.1:9100`, admin on `127.0.0.1:9101` | `on-failure`, `RestartSec=3s`, 10 starts / 60s |
 | `rpg-godot-deploy.service` | pull-only content worker | `on-failure`, `RestartSec=10s`, 5 starts / 120s |
 | `rpg-godot-healthcheck.service` + `.timer` | `ops status --json` every minute | oneshot, retried by the timer |
+| `rpg-godot-backup.service` + `.timer` | `ops backup --json` daily | oneshot, failed run alerts and the timer retries |
 
 All three long-running units:
 
@@ -188,7 +200,7 @@ unchanged.
 
 ```sh
 systemctl is-active rpg-godot-auth rpg-godot-server rpg-godot-deploy
-systemctl list-timers rpg-godot-healthcheck.timer
+systemctl list-timers rpg-godot-healthcheck.timer rpg-godot-backup.timer
 /usr/local/bin/ops status --config /etc/rpg-godot/ops.json
 ```
 
@@ -265,6 +277,7 @@ The orchestrator performs this state machine:
 | `guard` | One admin-socket probe. Any player refuses. An unreachable socket or missing count is treated as occupied. |
 | `autosave` | Wait for a completed town autosave with no pending/in-flight write. A player joining refuses. |
 | `snapshot` | `VACUUM INTO` a standalone SQLite snapshot, run `PRAGMA integrity_check`, and compare schema versions. |
+| `offsite_backup` | Encrypt the snapshot and upload it to the configured off-site destination, then rotate old objects. A failure aborts before any service stops. |
 | `stop` | Stop `rpg-godot-server.service`, then `rpg-godot-auth.service`. |
 | `backup` | Copy the installed binaries into `/var/lib/rpg-godot/builds/<operation>/`. |
 | `install` | Atomically install the release server and auth binaries. |
@@ -299,6 +312,125 @@ known zero.
 The auth service also accepts `-migrate-only` with `-db <path>`. It opens no
 listener, applies pending migrations, prints `schema_version=<n>`, and exits.
 This is the migration step the orchestrator uses; it is not a public command.
+
+### Encrypted off-site backups
+
+Backups are taken in two situations:
+
+1. **Before every code deploy.** The `offsite_backup` stage runs after the
+   SQLite snapshot and before any service stops. `ops deploy code` fails at
+   preflight if the key or destination is not configured.
+2. **Daily.** `rpg-godot-backup.timer` runs `rpg-godot-backup.service`
+   (`ops backup --config /etc/rpg-godot/ops.json --json`) with `OnCalendar=daily`,
+   `Persistent=true`, and a randomised delay.
+
+The backup is a `VACUUM INTO` snapshot, which includes committed WAL frames,
+followed by `PRAGMA integrity_check`. It is encrypted before it leaves the
+host: AES-256-CTR with an HMAC-SHA256 tag over the header and ciphertext, using
+keys derived from one 32-byte master key. The plaintext staging file is removed
+immediately after encryption; only the authenticated `.rpgbak` object is
+uploaded. The header records a non-secret key fingerprint, reported as
+`key_id`.
+
+#### Key management
+
+The key is never in the repository or `ops.json`. The installed service reads
+`/etc/rpg-godot/backup.env` (root:rpg-godot `0640`) and resolves the key from:
+
+- `RPG_BACKUP_KEY_FILE` (recommended; overrides the config path), or
+- `RPG_BACKUP_KEY` (inline 32 raw bytes, 64 hex characters, or base64).
+
+Create it once and keep a second copy **outside the VPS** (password manager,
+hardware token, or sealed envelope). Backups that can only be decrypted by a
+key that lived on the lost VPS are not recoverable:
+
+```sh
+sudo sh -c 'umask 0077; openssl rand 32 > /etc/rpg-godot/backup.key'
+sudo chown root:rpg-godot /etc/rpg-godot/backup.key
+sudo chmod 0640 /etc/rpg-godot/backup.key
+```
+
+The key is never written to the deploy journal, a report, or a log. A report
+contains only `key_id`, the first 8 bytes of SHA-256(key) as hex. Rotating the
+key means starting a new key file, keeping the old key available until every
+backup encrypted under it has aged out of retention, and passing
+`--backup-key-file <old-key>` to drill those older objects.
+
+#### Destination and credentials
+
+Set `deployment.backup.destination` to `s3` in `/etc/rpg-godot/ops.json` and
+fill in the endpoint, region, private bucket, prefix, and path style. S3
+credentials are read only from the environment in
+`/etc/rpg-godot/backup.env`:
+
+```sh
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+# AWS_SESSION_TOKEN=...
+```
+
+Use a bucket-scoped key limited to `PutObject`, `GetObject`, `ListBucket`, and
+`DeleteObject` in that prefix. `local` is available for tests and rehearsal but
+is not off-site; do not use it for the public VPS.
+
+#### Retention
+
+Retention is 30 days by default (`deployment.backup.retention_days`). Objects
+are named `auth-<UTC timestamp>-<operation>.rpgbak`. Rotation runs under the
+same exclusive `.backup.lock` as deploy preflight and restore drills. It
+deletes only parseable names whose filename timestamp is older than the
+window, ignores unknown objects, and always keeps the newest backup. A partial
+or failed rotation marks the run failed and alerts; the new object remains.
+
+#### Restore drill
+
+Run a drill after the first backup, after changing the key, and on a regular
+operator cadence:
+
+```sh
+sudo systemd-run --wait --pipe --unit=rpg-godot-restore-drill \
+  --property=User=rpg-godot \
+  --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+  --property=EnvironmentFile=/etc/rpg-godot/backup.env \
+  /usr/local/bin/ops backup restore-drill --config /etc/rpg-godot/ops.json
+```
+
+It downloads the newest object (or `--backup-from <name>`), authenticates
+before writing any plaintext, restores into a scratch directory, opens it
+read-only, and verifies integrity, accounts, living characters, the dead
+archive, town state (`world_state`), content versions, the active content
+version, schema version, hash, and size against the encrypted manifest. It
+prints `scratch_restore: true` and the observed counts, then removes the
+scratch database. Any mismatch prints both values and exits nonzero.
+
+#### Daily cron alternative
+
+If systemd timers are unavailable, run the same CLI from root's or the service
+user's crontab. Keep secrets in a root-owned env file, not on the command line:
+
+```cron
+15 3 * * * rpg-godot /usr/local/bin/ops backup --config /etc/rpg-godot/ops.json --json >> /var/log/rpg-godot/backup.log 2>&1
+```
+
+Provide variables from `/etc/rpg-godot/backup.env` through the cron daemon's
+environment or a wrapper that sources the file. The CLI's exit code is the
+alert trigger; configure cron mail or an external monitor on a nonzero exit.
+
+#### Failure alerts
+
+A failed backup or drill always writes one structured JSON event to stderr
+(journald under systemd) and exits nonzero. Optionally set
+`deployment.backup.alert_webhook_url` (or the secret-friendly
+`RPG_BACKUP_ALERT_WEBHOOK` environment variable) to receive the same event over
+HTTP and `deployment.backup.alert_command` to run a command with the JSON on
+stdin. The event contains the event name, message, timestamp, destination, and
+backup object name only. It never contains the key, S3 credentials, or database
+rows. Monitoring issue #117 can extend this hook.
+
+```sh
+journalctl -u rpg-godot-backup.service --since "2 days ago"
+systemctl list-timers rpg-godot-backup.timer
+```
 
 ### Certificate problem
 

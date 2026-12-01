@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bestusecase/rpg-godot/services/ops/internal/backup"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/config"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/status"
 )
@@ -56,10 +57,20 @@ type Report struct {
 	Previous              *Expectation `json:"previous,omitempty"`
 	Target                *Expectation `json:"target,omitempty"`
 	Snapshot              string       `json:"snapshot,omitempty"`
+	Backup                string       `json:"backup,omitempty"`
+	BackupDestination     string       `json:"backup_destination,omitempty"`
+	BackupKeyID           string       `json:"backup_key_id,omitempty"`
 	Database              string       `json:"database,omitempty"`
 	Journal               string       `json:"journal,omitempty"`
 	RolledBack            bool         `json:"rolled_back"`
 	Errors                []string     `json:"errors"`
+}
+
+// OffsiteBackup is the backup seam for the code-deploy preflight. The real
+// implementation is *backup.Manager; tests can supply a fake that still proves
+// the deploy refuses to run without an encrypted off-site copy.
+type OffsiteBackup interface {
+	BackupSnapshot(ctx context.Context, snapshot, operation string, now time.Time) (backup.Report, error)
 }
 
 // Options configures one deploy.
@@ -67,6 +78,10 @@ type Options struct {
 	Status     config.Status
 	Deployment config.Deployment
 	Release    Release
+
+	// Backup is required on the destructive path. A deploy refuses before
+	// touching a service when it is absent.
+	Backup OffsiteBackup
 
 	// Confirm gates every destructive step. Without it the command refuses
 	// before stopping a service or writing anything.
@@ -280,6 +295,33 @@ func (d *Deployer) Run(ctx context.Context) Report {
 	report.Snapshot = snapshot
 	if err := d.record(operation, StageSnapshot, "complete", snapshot, map[string]string{
 		"snapshot": snapshot,
+	}); err != nil {
+		report.Errors = append(report.Errors, err.Error())
+		return finish(StatusFailed, ExitFailed)
+	}
+
+	// The encrypted off-site copy is taken before the first destructive step.
+	// The local plaintext snapshot stays for rollback; only the encrypted
+	// object leaves the host.
+	report.Stage = StageOffsite
+	if err := d.record(operation, StageOffsite, "begin", "", nil); err != nil {
+		report.Errors = append(report.Errors, err.Error())
+		return finish(StatusFailed, ExitFailed)
+	}
+	offsite, err := d.opts.Backup.BackupSnapshot(ctx, snapshot, operation, d.now())
+	if err != nil {
+		report.Errors = append(report.Errors, "off-site backup: "+err.Error())
+		_ = d.record(operation, StageOffsite, "failed", err.Error(), nil)
+		return finish(StatusFailed, ExitFailed)
+	}
+	report.Backup = offsite.Backup
+	report.BackupDestination = offsite.Destination
+	report.BackupKeyID = offsite.KeyID
+	if err := d.record(operation, StageOffsite, "complete", offsite.Backup, map[string]string{
+		"backup":      offsite.Backup,
+		"destination": offsite.Destination,
+		"key_id":      offsite.KeyID,
+		"size":        fmt.Sprint(offsite.EncryptedSize),
 	}); err != nil {
 		report.Errors = append(report.Errors, err.Error())
 		return finish(StatusFailed, ExitFailed)
@@ -507,6 +549,9 @@ func (d *Deployer) validatePreflight(release Release) error {
 	}
 	if strings.TrimSpace(d.opts.Deployment.BackupDir) == "" {
 		problems = append(problems, "build backup directory is not configured")
+	}
+	if d.opts.Backup == nil {
+		problems = append(problems, "encrypted off-site backup is not configured; refusing to deploy without a backup")
 	}
 	if strings.TrimSpace(release.ServerArtifact) == "" {
 		problems = append(problems, "release has no server artifact")

@@ -16,12 +16,16 @@ the manifest.
 | `content/manifest.json` | Checked-in content pack description. |
 | `scripts/content/content_manifest.gd` | JSON reader and structural validator. |
 | `scripts/content/content_registry.gd` | Resource loader, range/reference validator, and stable-ID lookup. |
+| `scripts/content/content_pack_store.gd` | Isolated candidate staging, atomic activation, and rollback. |
 | `scripts/content/validate_content_cli.gd` | Headless pass/fail entry point for CI or a deploy worker. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
+| `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
 
 `ContentRegistry.load_and_validate(path)` returns a `Result` with an `errors`
-array. The `registry` field stays `null` unless every check passes, so callers
-never activate a partially loaded pack.
+array and a `failure` classification. The `registry` field stays `null` unless
+every check passes, so callers never activate a partially loaded pack.
+`ContentPackStore` builds on that entry point to stage, activate, and roll back
+whole packs without exposing the live registry to candidates.
 
 ## Manifest schema
 
@@ -151,6 +155,24 @@ After the manifest structure passes, the registry:
 Any failure leaves `Result.registry` null. The active registry is never
 mutated, so an invalid pack cannot change live content.
 
+### Failure classification
+
+`Result.failure` separates two conditions that both keep the registry null:
+
+| Classification | Meaning | Examples |
+| --- | --- | --- |
+| `Failure.INVALID` | The pack itself is broken or this build cannot parse it. | Malformed JSON, unsupported schema, duplicate or empty IDs, dangling references, unreadable resources, bad ranges. |
+| `Failure.INCOMPATIBLE` | The pack is well-formed, but its compatibility range excludes this build. | A protocol 2 pack on a protocol 1 build, or a pack that excludes the build's content schema. |
+
+Validation runs from the outside in. Manifest structure and identifiers are
+checked first, so a pack that cannot be parsed is `INVALID` even if its
+embedded compatibility claims would exclude this build. Compatibility is
+checked next, before resources load: a structurally valid candidate that
+excludes this build is `INCOMPATIBLE`, and its resources are not loaded. Only
+compatible packs proceed to resource and gameplay-range validation; failures
+there are `INVALID`. `ContentPackStore` maps these classifications directly to
+its `invalid` and `incompatible` staging outcomes.
+
 ## Compatibility and activation staging
 
 The manifest declares two compatibility axes:
@@ -162,25 +184,66 @@ The manifest declares two compatibility axes:
   manifest it cannot safely parse, and the manifest rejects a compatibility
   range that excludes its own schema.
 
-The deploy worker, synchronized hot reload, and rollback automation arrive in
-later issues (#100–#108). This section defines the activation contract the
-registry is designed to support:
+`ContentPackStore` implements the in-process staging, activation, and rollback
+contract. It has no Node, scene-tree, or tick dependency, so the deploy worker,
+dedicated server, client, and tests share it:
 
-1. The deploy worker checks out the candidate commit and reads
-   `content/manifest.json`.
-2. It loads the pack into a fresh, inactive registry.
-3. If validation fails, the worker logs the errors and leaves the current active
-   registry and content version untouched.
-4. If validation succeeds, the worker retains the previous pack for rollback and
-   atomically swaps the active registry at a safe simulation boundary.
-5. Connected clients receive the same `content_version` and manifest, validate
-   them locally through the same entry point, and hot-reload at their own safe
-   boundary.
+```gdscript
+var store := ContentPackStore.new()
 
-Incompatible structural changes are staged until a client release. The previous
-pack remains available. Gameplay code must keep a reference to the active
-registry and read entities through it so no tick can observe a half-applied
+var staged := store.stage("res://content/manifest.json")
+if staged.is_staged():
+    # staged.registry is validated but not live; other work can run here.
+    store.activate(staged)
+
+# At a later safe simulation boundary:
+if store.can_rollback():
+    store.rollback()
+```
+
+`stage(path)` reads and validates a candidate into a fresh, inactive
+`ContentRegistry`; it never reads or writes `store.active` or `store.previous`.
+Resources are reloaded from disk with `CACHE_MODE_IGNORE`, so a changed `.tres`
+cannot be validated from a stale instance that the active pack still caches.
+`activate(staged)` publishes that registry, and `stage_and_activate(path)` is
+the convenience form for callers with no separate safe-boundary scheduler.
+
+| Staging outcome | Meaning | Active pack |
+| --- | --- | --- |
+| `staged` | The candidate validated but is not live. | Unchanged. |
+| `activated` | The candidate was published; the old active pack became `previous`. | Replaced. |
+| `invalid` | The candidate has a schema, ID, reference, range, or resource failure. | Unchanged. |
+| `incompatible` | The candidate is well-formed but excludes this build's protocol or content schema. | Unchanged. |
+| `rolled_back` | `rollback()` restored the retained previous pack. | Replaced by the previous pack. |
+
+`ContentPackStore` exposes `active`, `previous`, `last_result`,
+`last_errors`, and `last_outcome_name()` for status and diagnostics. A failed
+staging operation never clears the active pack and never replaces the previous
 pack.
+
+Activation is atomic in the single-threaded gameplay sense. `activate()` assigns
+`previous = active` and then `active = staged.registry` in one synchronous call
+with no `await`, signal, or engine callback between the assignments. The
+candidate registry is fully built and immutable by convention before
+publication. A tick therefore reads either the whole old registry or the whole
+new one, never a partially applied pack. Callers that must apply compatible
+scalar changes to existing entities at a safe boundary (later issue #105)
+should schedule `activate()` themselves instead of using the immediate
+convenience form.
+
+A successful activation retains the pack that was active before it. The
+`previous` registry is exposed for inspection, and `rollback()` swaps it back
+into `active` while retaining the replaced pack as the new `previous`, so a
+rollback can itself be rolled forward. `can_rollback()` is false before the
+first activation. Each rollback records a fresh `rolled_back` result whose
+`registry` is the pack it just restored.
+
+The deploy worker and synchronized hot reload arrive in later issues
+(#106–#108). Connected clients receive the same `content_version` and manifest,
+validate them locally through the same entry point, and hot-reload at their own
+safe boundary. Incompatible packs are never activated; a deploy worker keeps
+the candidate commit staged until a compatible client release exists, while
+the previous compatible pack stays active.
 
 ### How server and client agree on a version
 
@@ -218,15 +281,17 @@ the same content version only if their resource data and schema are identical.
    and list the five skills in slot order under both `references` arrays.
 3. Keep all IDs and existing paths unchanged unless the change is intentionally
    structural.
-4. Run the content smoke test and the gameplay smoke tests.
+4. Run the content registry and content pack store smoke tests plus the
+   gameplay smoke tests.
 5. Let the deploy worker set `source_commit` and publish the validated pack.
 
 ## Running validation
 
-Full acceptance suite:
+Full acceptance suites:
 
 ```sh
 godot --headless --path . res://tests/content_registry_smoke.tscn
+godot --headless --path . res://tests/content_pack_store_smoke.tscn
 ```
 
 Small CI/deploy check:
@@ -237,10 +302,14 @@ godot --headless --path . -s res://scripts/content/validate_content_cli.gd \
     -- --manifest=res://content/manifest.json
 ```
 
-Both commands exit non-zero on the first invalid pack. The smoke test also
-generates temporary invalid manifests under `user://content_registry_smoke/`,
-generates invalid resource fixtures under `tests/.content_registry_tmp/`, and
-removes them before exiting. Generated files are never committed.
+Both commands exit non-zero on the first invalid or incompatible pack; the CLI
+prints `CONTENT VALIDATION: INCOMPATIBLE` for a well-formed pack outside this
+build's compatibility range and `CONTENT VALIDATION: FAIL` otherwise. The smoke
+tests generate temporary candidate packs under
+`user://content_registry_smoke/` and `user://content_pack_store_smoke/`, generate
+real resource fixtures under `tests/.content_registry_tmp/` and
+`tests/.content_pack_store_tmp/`, and remove them before exiting. Generated
+files are never committed.
 
 ## Current inventory
 

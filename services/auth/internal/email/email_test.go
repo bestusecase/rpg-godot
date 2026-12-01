@@ -41,6 +41,13 @@ func TestFakeProviderRecordsMessages(t *testing.T) {
 	}
 }
 
+func TestUnconfiguredProviderReportsNotConfigured(t *testing.T) {
+	var provider email.Provider = email.Unconfigured{}
+	if err := provider.Send(context.Background(), email.Message{To: "player@example.com"}); !errors.Is(err, email.ErrNotConfigured) {
+		t.Fatalf("Send() error = %v, want ErrNotConfigured", err)
+	}
+}
+
 func TestFakeProviderCanInjectFailure(t *testing.T) {
 	fake := email.NewFake()
 	wantErr := errors.New("smtp down")

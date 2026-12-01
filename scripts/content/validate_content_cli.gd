@@ -7,9 +7,9 @@ extends SceneTree
 ##   godot --headless --path . -s res://scripts/content/validate_content_cli.gd \
 ##       -- --manifest=res://path/to/manifest.json
 ##
-## Exits 0 only when the pack fully validates. A later deploy worker should use
-## ContentRegistry.load_and_validate() directly so it can inspect the same Result
-## object before atomically swapping the active registry.
+## Exits 0 only when the pack fully validates. A deploy worker should use
+## ContentPackStore so it can stage the candidate, inspect the same Result, and
+## activate or roll back through the validated path.
 
 const ContentRegistryScript = preload("res://scripts/content/content_registry.gd")
 const DEFAULT_MANIFEST := "res://content/manifest.json"
@@ -30,5 +30,8 @@ func _init() -> void:
 
 	for error in result.errors:
 		printerr("CONTENT VALIDATION ERROR: ", error)
-	print("CONTENT VALIDATION: FAIL")
+	if result.failure == ContentRegistryScript.Failure.INCOMPATIBLE:
+		print("CONTENT VALIDATION: INCOMPATIBLE")
+	else:
+		print("CONTENT VALIDATION: FAIL")
 	quit(1)

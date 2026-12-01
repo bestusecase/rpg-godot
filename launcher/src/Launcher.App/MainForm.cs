@@ -261,30 +261,12 @@ namespace Launcher.App
 
         private async void PlayClicked(object sender, EventArgs e)
         {
-            // The version re-check happens off the UI thread; the core refuses
-            // a second launch while one is starting or running.
-            _playButton.Enabled = false;
-            try
-            {
-                await LaunchAsync(_core.Play);
-            }
-            catch (Exception ex)
-            {
-                Render(_core.ReportFailure("play", ex.Message));
-            }
+            await LaunchAsync("play", _core.Play, _playButton);
         }
 
         private async void EditorClicked(object sender, EventArgs e)
         {
-            _editorButton.Enabled = false;
-            try
-            {
-                await LaunchAsync(_core.OpenEditor);
-            }
-            catch (Exception ex)
-            {
-                Render(_core.ReportFailure("open-editor", ex.Message));
-            }
+            await LaunchAsync("open-editor", _core.OpenEditor, _editorButton);
         }
 
         private async void UpdateClicked(object sender, EventArgs e)
@@ -305,14 +287,28 @@ namespace Launcher.App
             }
         }
 
-        private async Task LaunchAsync(Func<LauncherSnapshot> launch)
+        // Play and Open Editor share this launch path: the engine version
+        // re-check happens off the UI thread, the pressed action stays disabled
+        // until the snapshot renders again, the core refuses a second launch
+        // while one is starting or running, and any failure names the mode's
+        // own step ("play" or "open-editor").
+        private async Task LaunchAsync(
+            string step, Func<LauncherSnapshot> launch, Button button)
         {
-            LauncherSnapshot snapshot = await Task.Run(launch);
-            if (snapshot.State == LauncherState.Running && !_processTimer.Enabled)
+            button.Enabled = false;
+            try
             {
-                _processTimer.Start();
+                LauncherSnapshot snapshot = await Task.Run(launch);
+                if (snapshot.State == LauncherState.Running && !_processTimer.Enabled)
+                {
+                    _processTimer.Start();
+                }
+                Render(snapshot);
             }
-            Render(snapshot);
+            catch (Exception ex)
+            {
+                Render(_core.ReportFailure(step, ex.Message));
+            }
         }
 
         private void ProcessTimerTick(object sender, EventArgs e)

@@ -136,6 +136,15 @@ var finisher_stun := 0.0
 ## must not capture the mouse or consume local input.
 var local_control := true
 
+## Replicated control intent for a server-owned slot. When attached, movement,
+## look, jump, dodge, sprint, attack, and skill actions come from the sequenced
+## command stream instead of this machine's input devices.
+var input_state: PlayerInputState = null
+
+## Operator-supplied display name replicated for teammate HUD presence. It is
+## never a node name and never used as identity.
+var display_name := ""
+
 ## Stable slot id assigned by the simulation; -1 for a standalone body.
 var player_slot := -1
 
@@ -576,6 +585,22 @@ func _process(delta: float) -> void:
 
 func _physics_process(delta: float) -> void:
 	_sync_hit_zone()
+
+	# The server applies the newest replicated command at 30 Hz while bodies
+	# tick at 60 Hz. Latch button edges once per tick even while dead so a
+	# press cannot carry over to a later life.
+	if input_state != null and not local_control:
+		input_state.begin_tick()
+		if state == State.DEAD:
+			return
+		camera_yaw.rotation.y = input_state.look_yaw
+		_pitch = clampf(
+			input_state.look_pitch,
+			deg_to_rad(min_pitch_deg),
+			deg_to_rad(max_pitch_deg)
+		)
+		camera_pitch.rotation.x = _pitch
+
 	if state == State.DEAD:
 		return
 
@@ -1869,12 +1894,24 @@ func _move(delta: float) -> void:
 
 # Local input is a presentation capability. A server-owned slot still ticks
 # movement, cooldowns, and collisions but never reads this machine's keyboard or
-# mouse. Per-client input commands replace this in a later netcode issue.
+# mouse. A replicated command stream supplies the same verbs when attached.
+func _command_controls() -> bool:
+	return input_state != null and not local_control
+
+
 func _action_just_pressed(action: StringName) -> bool:
+	if _command_controls():
+		return input_state.just_pressed(PlayerInputState.action_bit(action))
 	return local_control and Input.is_action_just_pressed(action)
 
 
 func _action_pressed(action: StringName) -> bool:
+	if _command_controls():
+		# Sprint shares the dodge key: either bit counts as holding it down.
+		if action == &"dodge":
+			return input_state.is_held(NetProtocol.INPUT_BUTTON_DODGE) \
+				or input_state.is_held(NetProtocol.INPUT_BUTTON_SPRINT)
+		return input_state.is_held(PlayerInputState.action_bit(action))
 	return local_control and Input.is_action_pressed(action)
 
 
@@ -1895,7 +1932,13 @@ func _input_dir() -> Vector3:
 	forward = forward.normalized()
 	right = right.normalized()
 
-	var raw := _local_vector("move_left", "move_right", "move_forward", "move_back")
+	var raw: Vector2
+	if _command_controls():
+		# Commands carry the raw axes (x strafe, y forward). The existing local
+		# path uses get_vector, where forward is negative on the y axis.
+		raw = Vector2(input_state.move.x, -input_state.move.y)
+	else:
+		raw = _local_vector("move_left", "move_right", "move_forward", "move_back")
 	var dir := right * raw.x + forward * -raw.y
 	dir.y = 0.0
 	if dir.length_squared() > 1.0:

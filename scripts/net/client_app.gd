@@ -8,6 +8,7 @@ extends Node
 var client: NetworkClient
 var connect_url := ""
 var rejected := false
+var hud: Hud
 
 
 func _ready() -> void:
@@ -22,12 +23,17 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 
+	hud = Hud.new()
+	add_child(hud)
+
 	client = NetworkClient.new()
 	client.client_name = _name_from_args()
 	add_child(client)
 	client.joined.connect(_on_joined)
 	client.rejected.connect(_on_rejected)
 	client.disconnected.connect(_on_disconnected)
+	client.presence_changed.connect(_on_presence_changed)
+	client.prediction_updated.connect(_on_prediction_updated)
 
 	var error := client.connect_to(connect_url, {
 		"allow_unsafe_tls": _has_flag("--tls-unsafe"),
@@ -51,6 +57,32 @@ func _on_joined(welcome: Dictionary) -> void:
 		})
 	)
 	print("CLIENT ONLINE")
+	_refresh_presence()
+
+
+## The HUD health bar is bound only to the replicated local actor. Teammates go
+## to the separate roster panel with their own names and health.
+func _refresh_presence() -> void:
+	if hud == null:
+		return
+	var local := client.get_local_presence()
+	if not local.is_empty():
+		hud.set_local_identity(String(local.get("name", client.client_name)))
+		hud.set_health(
+			float(local.get("health", 100.0)),
+			float(local.get("max_health", 100.0))
+		)
+	hud.set_presence(client.get_teammates())
+
+
+func _on_presence_changed(_teammates: Array) -> void:
+	_refresh_presence()
+
+
+func _on_prediction_updated(_state: Dictionary) -> void:
+	# A real client draws its local avatar at the predicted render position here.
+	# The headless client proves the data path without a 3D presentation.
+	pass
 
 
 func _on_rejected(code: String, message: String) -> void:

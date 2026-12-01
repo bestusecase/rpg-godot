@@ -20,6 +20,8 @@ signal actor_event_received(message: Dictionary)
 signal actor_spawned(message: Dictionary)
 signal actor_died(message: Dictionary)
 signal actor_despawned(message: Dictionary)
+signal presence_changed(teammates: Array)
+signal prediction_updated(state: Dictionary)
 
 enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
@@ -34,12 +36,25 @@ var latest_world_state: Dictionary = {}
 var latest_world_state_seq := -1
 ## Registry of replicated actors keyed by stable actor ID.
 var actor_registry := ClientActorRegistry.new()
+## Local HUD presence: the local actor plus teammate roster.
+var presence := ClientPresence.new()
+## Client-side prediction for the local actor. It is only authoritative when
+## the caller opts in with `predict_local_movement`; the server remains the
+## source of truth either way.
+var prediction := MovementPrediction.new()
 ## Configurable interpolation delay used to smooth previous/current positions.
 var interpolation_delay_ms := NetProtocol.INTERPOLATION_DELAY_MS
 var snapshots_applied := 0
 var snapshots_dropped := 0
 var inputs_sent := 0
+var inputs_queued := 0
 var input_seq := 0
+var prediction_enabled := true
+## Test-only transport shaping: delay, duplicate, and reorder input messages so
+## the server's redundancy and sequence handling can be exercised end to end.
+var input_delay_ms := 0
+var duplicate_inputs := false
+var reorder_inputs := false
 var rejection_code := ""
 var rejection_message := ""
 var close_code := -1
@@ -60,6 +75,15 @@ var _input_accumulator := 0.0
 var _tracker := NetProtocol.SnapshotTracker.new()
 var _closing := false
 var _closed_emitted := false
+var _recent_commands: Array[Dictionary] = []
+var _outbox: Array[Dictionary] = []
+var _held_message := ""
+var _command_source: Callable = Callable()
+var _synthetic_move := Vector2.ZERO
+var _synthetic_sprint := false
+var _synthetic_look := Vector2.ZERO
+var _synthetic_buttons := 0
+var _client_tick := 0
 
 
 func _ready() -> void:
@@ -67,8 +91,11 @@ func _ready() -> void:
 
 
 ## Starts a connection. `options` may carry `allow_unsafe_tls` (test only),
-## `protocol`, `build`, `send_hello`, `auto_input`, `name`, and
-## `handshake_timeout`.
+## `protocol`, `build`, `send_hello`, `auto_input`, `name`,
+## `handshake_timeout`, `interpolation_delay_ms`, `predict_local_movement`,
+## `input_delay_ms`, `duplicate_inputs`, `reorder_inputs`, `command_source`
+## (a Callable returning `{move, look, buttons}`), and the scripted
+## `synthetic_move`/`synthetic_look`/`synthetic_sprint` helpers.
 func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	if _peer != null:
 		return ERR_ALREADY_IN_USE
@@ -81,6 +108,23 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	_handshake_timeout = float(
 		options.get("handshake_timeout", DEFAULT_HANDSHAKE_TIMEOUT)
 	)
+	prediction_enabled = bool(options.get("predict_local_movement", true))
+	input_delay_ms = maxi(int(options.get("input_delay_ms", 0)), 0)
+	duplicate_inputs = bool(options.get("duplicate_inputs", false))
+	reorder_inputs = bool(options.get("reorder_inputs", false))
+	_command_source = options.get("command_source", Callable())
+	if typeof(_command_source) != TYPE_CALLABLE or not _command_source.is_valid():
+		_command_source = Callable()
+	_synthetic_move = options.get("synthetic_move", Vector2.ZERO)
+	_synthetic_look = options.get("synthetic_look", Vector2.ZERO)
+	_synthetic_sprint = bool(options.get("synthetic_sprint", false))
+	_synthetic_buttons = int(options.get("synthetic_buttons", 0))
+	# Start from zero and sync to the server tick in world_state. Wall-clock
+	# uptime differs per process and must never look like a forged future tick.
+	_client_tick = 0
+	_recent_commands.clear()
+	_outbox.clear()
+	_held_message = ""
 	# A new connection always starts from the documented default unless the
 	# caller explicitly overrides it for this connection.
 	interpolation_delay_ms = int(
@@ -88,6 +132,8 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	)
 	actor_registry.set_interpolation_delay_ms(interpolation_delay_ms)
 	actor_registry.clear()
+	presence.clear_local()
+	prediction.reset(Vector3.ZERO)
 	_tracker = NetProtocol.SnapshotTracker.new()
 	latest_world_state = {}
 	latest_world_state_seq = -1
@@ -133,6 +179,27 @@ func send_input_now() -> Error:
 	return _send_input()
 
 
+## Installs a per-tick command provider. It returns
+## `{move: Vector2, look: Vector2, buttons: int}`; missing keys mean zero.
+func set_command_source(source: Callable) -> void:
+	_command_source = source if source.is_valid() else Callable()
+
+
+## Current HUD presence rows: teammate players only, never the local actor.
+func get_teammates() -> Array:
+	return presence.teammates(actor_registry)
+
+
+## The local actor's replicated record formatted for the local HUD. The local
+## health bar must use this, not any teammate record.
+func get_local_presence() -> Dictionary:
+	return presence.local_entry(actor_registry)
+
+
+func get_prediction_state() -> Dictionary:
+	return prediction.get_state(Time.get_ticks_msec())
+
+
 ## Escape hatch for the message-size probe. Normal callers never use it.
 func send_raw_text(text: String) -> Error:
 	if _peer == null or _peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
@@ -164,6 +231,7 @@ func _physics_process(delta: float) -> void:
 				return
 		if state == State.JOINED and not _closing and ws_state == WebSocketPeer.STATE_OPEN:
 			_tick_input(delta)
+			_flush_outbox(Time.get_ticks_msec())
 			return
 		if (
 			(state == State.CONNECTING or state == State.HANDSHAKING)
@@ -225,6 +293,11 @@ func _handle_welcome(message: Dictionary) -> void:
 	welcome = message
 	state = State.JOINED
 	_input_accumulator = 0.0
+	presence.bind_local(
+		int(message.get("actor_id", -1)),
+		int(message.get("slot", -1)),
+		client_name
+	)
 	joined.emit(message)
 
 
@@ -250,7 +323,9 @@ func _handle_snapshot(message: Dictionary) -> void:
 	latest_snapshot_seq = _tracker.latest_seq
 	latest_snapshot = message
 	actor_registry.apply_snapshot(message)
+	_apply_local_authority(message)
 	snapshot_applied.emit(message)
+	presence_changed.emit(presence.teammates(actor_registry))
 
 
 ## Reliable full-world state arrives once after the welcome and before regular
@@ -261,10 +336,13 @@ func _handle_world_state(message: Dictionary) -> void:
 		return
 	latest_world_state = message
 	latest_world_state_seq = int(message.get("seq", -1))
+	_client_tick = maxi(_client_tick, int(message.get("tick", _client_tick)))
 	actor_registry.apply_world_state(message)
+	_seed_local_authority()
 	# Every snapshot generated after this world state has a newer sequence.
 	_tracker.seed(latest_world_state_seq)
 	world_state_applied.emit(message)
+	presence_changed.emit(presence.teammates(actor_registry))
 
 
 func _handle_actor_event(message: Dictionary) -> void:
@@ -279,6 +357,7 @@ func _handle_actor_event(message: Dictionary) -> void:
 			actor_died.emit(message)
 		"despawn":
 			actor_despawned.emit(message)
+	presence_changed.emit(presence.teammates(actor_registry))
 
 
 func get_actor_ids() -> Array[int]:
@@ -310,18 +389,142 @@ func _tick_input(delta: float) -> void:
 	_send_input()
 
 
+## Builds one sequenced command from the installed command source or the
+## scripted synthetic axes, predicts it locally, and transmits the newest
+## redundant window.
 func _send_input() -> Error:
 	input_seq += 1
-	var error := _peer.send_text(NetProtocol.encode({
-		"t": "input",
-		"seq": input_seq,
-		"move": [0.0, 0.0],
-		"look": [0.0, 0.0],
-		"buttons": 0,
-	}))
-	if error == OK:
+	_client_tick += maxi(1, NetProtocol.SIMULATION_HZ / NetProtocol.INPUT_HZ)
+	var sampled := _sample_command()
+	var command := NetProtocol.input_command(
+		input_seq,
+		_client_tick,
+		sampled["move"],
+		sampled["look"],
+		int(sampled["buttons"])
+	)
+	_recent_commands.push_front(command)
+	while _recent_commands.size() > NetProtocol.INPUT_REDUNDANCY:
+		_recent_commands.pop_back()
+
+	if prediction_enabled and presence.local_actor_id > 0:
+		prediction.push_command(
+			command,
+			1.0 / float(NetProtocol.INPUT_HZ),
+			Time.get_ticks_msec()
+		)
+
+	_queue_or_send(NetProtocol.input_message(_recent_commands))
+	return OK
+
+
+func _sample_command() -> Dictionary:
+	var move := Vector2.ZERO
+	var look := Vector2.ZERO
+	var buttons := 0
+	if _command_source.is_valid():
+		var sampled: Variant = _command_source.call()
+		if typeof(sampled) == TYPE_DICTIONARY:
+			move = sampled.get("move", Vector2.ZERO)
+			look = sampled.get("look", Vector2.ZERO)
+			buttons = int(sampled.get("buttons", 0))
+	else:
+		move = _synthetic_move
+		look = _synthetic_look
+		buttons = _synthetic_buttons
+	if _synthetic_sprint:
+		buttons |= NetProtocol.INPUT_BUTTON_SPRINT
+	return {
+		"move": Vector2(move).limit_length(1.0),
+		"look": Vector2(look),
+		"buttons": buttons,
+	}
+
+
+## Normal clients send immediately. The test options delay, duplicate, and
+## reorder messages on purpose so the server's redundancy and sequence guards
+## are exercised by a real client process.
+func _queue_or_send(message: Dictionary) -> void:
+	var text := NetProtocol.encode(message)
+	if input_delay_ms <= 0 and not duplicate_inputs and not reorder_inputs:
+		_send_text(text)
+		return
+	var now := Time.get_ticks_msec()
+	var copies := 2 if duplicate_inputs else 1
+	for index in copies:
+		_outbox.append({
+			"text": text,
+			"due_ms": now + input_delay_ms + index,
+		})
+		inputs_queued += 1
+
+
+func _flush_outbox(now_ms: int) -> void:
+	if _outbox.is_empty():
+		return
+	var due: Array[String] = []
+	var pending: Array[Dictionary] = []
+	for entry in _outbox:
+		if int(entry["due_ms"]) <= now_ms:
+			due.append(String(entry["text"]))
+		else:
+			pending.append(entry)
+	_outbox = pending
+	if not reorder_inputs:
+		for text in due:
+			_send_text(text)
+		return
+	# Swap adjacent messages: send the newer one first, then the held older
+	# one. TCP preserves this send order, so the server sees out-of-order
+	# sequences and must fall back on the redundant command window.
+	if _held_message.is_empty():
+		if not due.is_empty():
+			_held_message = due.pop_back()
+		for text in due:
+			_send_text(text)
+		return
+	for text in due:
+		_send_text(text)
+	_send_text(_held_message)
+	_held_message = ""
+
+
+func _send_text(text: String) -> void:
+	if _peer == null or _closing:
+		return
+	if _peer.send_text(text) == OK:
 		inputs_sent += 1
-	return error
+
+
+func _seed_local_authority() -> void:
+	var actor := actor_registry.get_actor(presence.local_actor_id)
+	if actor == null:
+		return
+	prediction.reset(actor.position)
+
+
+## Rewinds the local prediction to this snapshot's authoritative position and
+## replays commands newer than the server's acknowledgement. Smoothing happens
+## in MovementPrediction, so a correction never appears as a visible snap.
+func _apply_local_authority(snapshot: Dictionary) -> void:
+	if not prediction_enabled or presence.local_actor_id < 0:
+		return
+	var actor := actor_registry.get_actor(presence.local_actor_id)
+	if actor == null:
+		return
+	var ack := prediction.last_acked_seq
+	var acks: Variant = snapshot.get("input_acks", {})
+	if typeof(acks) == TYPE_DICTIONARY:
+		if acks.has(presence.local_actor_id):
+			ack = int(acks[presence.local_actor_id])
+		elif acks.has(str(presence.local_actor_id)):
+			ack = int(acks[str(presence.local_actor_id)])
+	prediction.apply_authoritative(
+		{"pos": [actor.position.x, actor.position.y, actor.position.z]},
+		ack,
+		Time.get_ticks_msec()
+	)
+	prediction_updated.emit(prediction.get_state(Time.get_ticks_msec()))
 
 
 func _fail_handshake(code: String, message: String) -> void:
@@ -363,5 +566,8 @@ func describe() -> Dictionary:
 		"stale_snapshots": actor_registry.stale_snapshots,
 		"reuse_violations": actor_registry.reuse_violations,
 		"inputs_sent": inputs_sent,
+		"inputs_queued": inputs_queued,
+		"teammates": presence.teammates(actor_registry).size(),
+		"prediction": prediction.get_state(Time.get_ticks_msec()),
 		"rejection": rejection_code,
 	}

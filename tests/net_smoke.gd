@@ -34,6 +34,9 @@ func _run() -> void:
 	_test_actor_state_names()
 	_test_actor_protocol()
 	_test_client_actor_registry()
+	_test_input_commands()
+	_test_prediction_reconciliation()
+	_test_presence_model()
 
 
 func _test_rate_targets() -> void:
@@ -405,6 +408,229 @@ func _test_client_actor_registry() -> void:
 
 	registry.set_interpolation_delay_ms(50)
 	_check(registry.get_interpolation(1)["delay_ms"] == 50, "interpolation delay changes per client")
+
+
+func _test_input_commands() -> void:
+	var command := NetProtocol.input_command(
+		7, 420, Vector2(0.5, 0.5), Vector2(1.25, -0.1), NetProtocol.INPUT_BUTTON_JUMP
+	)
+	_check(command["seq"] == 7, "input commands carry a sequence number")
+	_check(command["tick"] == 420, "input commands carry a client tick")
+	_check(not command.has("pos"), "input commands never carry a position")
+	_check(
+		NetProtocol.validate_input_command(command, 6, 400) == "",
+		"a valid command passes server validation"
+	)
+	_check(
+		NetProtocol.validate_input_command(command, 7, 400) == "stale",
+		"a duplicate sequence is classified as stale, not an error"
+	)
+	var gap := NetProtocol.input_command(
+		700, 420, Vector2.ZERO, Vector2.ZERO, 0
+	)
+	_check(
+		NetProtocol.validate_input_command(gap, 6, 400) == "input_sequence_gap",
+		"an impossible sequence jump is rejected"
+	)
+	var future := NetProtocol.input_command(
+		8, 900, Vector2.ZERO, Vector2.ZERO, 0
+	)
+	_check(
+		NetProtocol.validate_input_command(future, 7, 400) == "input_tick_ahead",
+		"a command tick far ahead of the server is rejected"
+	)
+	var with_position := command.duplicate(true)
+	with_position["pos"] = [1.0, 2.0, 3.0]
+	_check(
+		NetProtocol.validate_input_command(with_position, 6, 400) == "untrusted_position",
+		"a client-supplied position is rejected"
+	)
+	var fast := NetProtocol.input_command(
+		8, 420, Vector2(8.0, 8.0), Vector2.ZERO, 0
+	)
+	_check(
+		NetProtocol.validate_input_command(fast, 7, 400) == "impossible_movement",
+		"a movement vector above unit length is impossible"
+	)
+	var bad_look := NetProtocol.input_command(
+		8, 420, Vector2.ZERO, Vector2(NAN, 0.0), 0
+	)
+	_check(
+		NetProtocol.validate_input_command(bad_look, 7, 400) == "invalid_look",
+		"a non-finite look angle is rejected"
+	)
+
+	var newest := NetProtocol.input_command(9, 420, Vector2.ZERO, Vector2.ZERO, 0)
+	var older := NetProtocol.input_command(8, 418, Vector2.ZERO, Vector2.ZERO, 0)
+	var oldest := NetProtocol.input_command(7, 416, Vector2.ZERO, Vector2.ZERO, 0)
+	var message := NetProtocol.input_message([newest, older, oldest])
+	_check(message["t"] == "input", "input messages use the input type")
+	_check(message["ch"] == NetProtocol.CHANNEL_RELIABLE, "input rides the reliable channel")
+	_check(message["seq"] == 9, "the message advertises the newest sequence")
+	_check(message["cmds"].size() == 3, "input messages repeat the redundancy window")
+	var extracted := NetProtocol.extract_input_commands(message)
+	_check(extracted["ok"], "redundant commands are extracted")
+	_check(
+		extracted["commands"].size() == 3
+			and int(extracted["commands"][0]["seq"]) == 7
+			and int(extracted["commands"][2]["seq"]) == 9,
+		"redundant commands are returned oldest first"
+	)
+
+	# Legacy clients still send a single top-level command.
+	var legacy := {
+		"t": "input", "seq": 10, "tick": 420,
+		"move": [0.0, 1.0], "look": [0.0, 0.0], "buttons": 0,
+	}
+	var legacy_extracted := NetProtocol.extract_input_commands(legacy)
+	_check(
+		legacy_extracted["ok"] and legacy_extracted["commands"].size() == 1,
+		"the legacy single-command input message still parses"
+	)
+	_check(
+		NetProtocol.validate_input_command(legacy, 9, 400) == "",
+		"the legacy input command still validates"
+	)
+
+	var oversized_window: Array = []
+	for index in NetProtocol.INPUT_MAX_REDUNDANCY + 1:
+		oversized_window.append(NetProtocol.input_command(
+			index + 1, 420, Vector2.ZERO, Vector2.ZERO, 0
+		))
+	_check(
+		not NetProtocol.extract_input_commands({"t": "input", "cmds": oversized_window})["ok"],
+		"a redundant window above the cap is rejected"
+	)
+
+
+func _test_prediction_reconciliation() -> void:
+	var predicted := MovementPrediction.new()
+	predicted.reset(Vector3.ZERO)
+	var server := MovementPrediction.new()
+	server.reset(Vector3.ZERO)
+	var deltas := 1.0 / float(NetProtocol.INPUT_HZ)
+	var now := 1000
+	var render_step_max := 0.0
+	var correction_snap_max := 0.0
+	var last_render := predicted.render_position(now)
+	var delivered := 0
+	var server_positions := {}
+
+	for sequence in range(1, 91):
+		var command := NetProtocol.input_command(
+			sequence,
+			sequence * 2,
+			Vector2(0.0, 1.0),
+			Vector2.ZERO,
+			NetProtocol.INPUT_BUTTON_SPRINT if sequence > 30 else 0
+		)
+		now += int(deltas * 1000.0)
+		predicted.push_command(command, deltas, now)
+		server.push_command(command, deltas, now)
+		server_positions[sequence] = server.position
+
+		# Five snapshots out of every six are delivered, and every third
+		# delivery carries a duplicate of an older snapshot. The stale snapshot
+		# must not rewind the acknowledgement or replay old history.
+		if sequence % 6 == 5:
+			continue
+		var ack := maxi(sequence - 2, 0)
+		var authoritative: Vector3 = server_positions.get(ack, server.position)
+		# Small server-side collision/grounding correction, not a teleport.
+		var jitter := Vector3(sin(float(sequence)) * 0.05, 0.0, 0.0)
+		if sequence % 3 == 0:
+			var before_correction := predicted.render_position(now)
+			predicted.apply_authoritative(
+				{"pos": [authoritative.x + jitter.x, 0.0, authoritative.z]},
+				ack,
+				now
+			)
+			var after_correction := predicted.render_position(now)
+			correction_snap_max = maxf(
+				correction_snap_max,
+				after_correction.distance_to(before_correction)
+			)
+			delivered += 1
+		if sequence % 3 == 1 and delivered > 0:
+			# Duplicate/stale snapshot: same or older ack, older position.
+			var stale_ack := maxi(ack - 1, 0)
+			var stale_position: Vector3 = server_positions.get(stale_ack, authoritative)
+			predicted.apply_authoritative(
+				{"pos": [stale_position.x - 0.2, 0.0, stale_position.z]},
+				stale_ack,
+				now
+			)
+		var render := predicted.render_position(now)
+		render_step_max = maxf(render_step_max, render.distance_to(last_render))
+		last_render = render
+
+	# Drain the final snapshot.
+	predicted.apply_authoritative(
+		{"pos": [server.position.x, 0.0, server.position.z]},
+		90,
+		now + 500
+	)
+	_check(
+		predicted.pending_commands() == 0,
+		"the acknowledged command history drains"
+	)
+	_check(
+		predicted.position.distance_to(server.position) < 0.05,
+		"prediction and the authoritative model agree at the end of the run"
+	)
+	_check(
+		predicted.max_correction < 1.0,
+		"corrections stay small under delayed and duplicated snapshots"
+	)
+	_check(
+		correction_snap_max < 0.001,
+		"a correction itself is continuous at the instant it is applied"
+	)
+	_check(
+		render_step_max < 0.6,
+		"rendered motion stays bounded between commands (%.3f m)" % render_step_max
+	)
+	_check(predicted.corrections > 0, "the reconciliation path actually ran")
+	_check(
+		server.position.z < -5.0,
+		"the scripted command stream actually moved the model"
+	)
+
+
+func _test_presence_model() -> void:
+	var registry := ClientActorRegistry.new(100)
+	var local_record := NetProtocol.actor(
+		1, "player", "player_default", Vector3.ZERO, Vector3.ZERO, true, "normal",
+		72.0, 100.0, {"player_slot": 0, "player_name": "LocalHero"}
+	)
+	var teammate_record := NetProtocol.actor(
+		2, "player", "player_default", Vector3(2.0, 0.0, 0.0), Vector3.ZERO, true,
+		"normal", 41.0, 100.0, {"player_slot": 1, "player_name": "Teammate"}
+	)
+	registry.apply_world_state({"seq": 1, "actors": [local_record, teammate_record]}, 1000)
+
+	var presence := ClientPresence.new()
+	presence.bind_local(1, 0, "LocalHero")
+	var teammates := presence.teammates(registry)
+	_check(teammates.size() == 1, "the local actor is excluded from the teammate roster")
+	_check(int(teammates[0]["actor_id"]) == 2, "the teammate is identified by actor ID")
+	_check(String(teammates[0]["name"]) == "Teammate", "teammate names are replicated")
+	_check(float(teammates[0]["health"]) == 41.0, "teammate health is replicated")
+	var local := presence.local_entry(registry)
+	_check(int(local["actor_id"]) == 1, "the local HUD binds only the local actor")
+	_check(float(local["health"]) == 72.0, "the local health value comes from the local actor")
+
+	# The HUD roster must never overwrite the local health bar with a remote
+	# value, and the local row is not duplicated in the teammate list.
+	var hud := Hud.new()
+	add_child(hud)
+	hud.set_health(72.0, 100.0)
+	hud.set_presence(teammates)
+	_check(is_equal_approx(hud.health_bar.value, 72.0), "presence rows leave the local health bar alone")
+	_check(hud.presence_rows.size() == 1, "the HUD shows one teammate row")
+	hud.set_presence([])
+	_check(hud.presence_rows.is_empty(), "the teammate roster clears when alone")
+	hud.queue_free()
 
 
 func _wire_clean(message: Dictionary) -> bool:

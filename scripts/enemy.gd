@@ -1077,6 +1077,50 @@ func get_behavior() -> String:
 	return behavior
 
 
+## Read-only enemy view for tests, diagnostics, and a future debug overlay.
+func get_enemy_snapshot() -> EnemySnapshot:
+	var snap := EnemySnapshot.new()
+	snap.state = state
+	snap.state_timer = state_timer
+	snap.attack_cd = attack_cd
+	snap.health = health
+	snap.max_health = max_health
+	snap.dead = _dead
+	snap.aggroed = is_aggroed()
+	snap.behavior = behavior
+	snap.target_id = target.get_instance_id() if target != null and is_instance_valid(target) else 0
+	snap.provoked = _provoked
+	snap.claimed = _claimed_target
+	snap.lost_sight_time = _lost_sight_time
+	snap.has_line_of_sight = has_line_of_sight()
+	snap.post_position = home_position
+	snap.weakness_time = weakness_time
+	snap.weakness_visible = _weak_label != null and _weak_label.visible
+	snap.weakness_label = _weak_label.text if _weak_label != null else ""
+	snap.carried = state == State.CARRIED
+	return snap.copy()
+
+
+## Clears awareness bookkeeping without touching the action state. Used by
+## scenario staging so a test does not hand-assemble private fields.
+func reset_awareness() -> void:
+	_provoked = false
+	_lost_sight_time = 0.0
+
+
+## Clears weakness and hides its label in one scenario step.
+func clear_weakness() -> void:
+	weakness_time = 0.0
+	if _weak_label != null:
+		_weak_label.visible = false
+
+
+## Public line-of-sight query used by tests and diagnostics.
+func has_line_of_sight() -> bool:
+	return _has_line_of_sight()
+
+
+
 func is_summoner() -> bool:
 	return behavior == "summoner"
 

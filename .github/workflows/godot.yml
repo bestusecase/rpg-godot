@@ -83,6 +83,13 @@ jobs:
           grep -q "SMOKE: PASS" combat-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" combat-smoke.log
 
+      - name: Move-set runtime scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/moveset_smoke.tscn 2>&1 | tee moveset-smoke.log
+          grep -q "MOVESET SMOKE: PASS" moveset-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" moveset-smoke.log
+
       - name: Hit-zone shape scenario
         run: |
           set -o pipefail

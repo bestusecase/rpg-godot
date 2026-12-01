@@ -31,7 +31,7 @@ scene:
 | Mouse | Aim the camera and attacks |
 | `Space` | Jump; press again in midair for the single air jump |
 | `LMB` | Equipped weapon's three-hit combo; greatsword air slash or airborne bow combo |
-| `Shift` | Press: dodge with i-frames (2 charges, 4 s each). Hold: sprint after the dodge |
+| `Shift` | Press: ground or midair dodge with i-frames (2 charges, 4 s each). Hold: sprint after the dodge |
 | `1`–`5` | Equipped weapon's skills (see below) |
 | `` ` `` | Swap between the greatsword and bow |
 | `R` | Reload the arena on the death / clear screen |
@@ -51,10 +51,16 @@ scene:
 | Dodge | 4 m over 0.25 s, 0.35 s i-frames, 2 charges, 4 s per charge, 0.5 s minimum between dodges |
 
 - The character always faces the camera aim, including while strafing.
-- Dodge cancels an attack during windup or recovery, never during active damage
-  frames. Dodge remains ground-only. It starts with two charges and refills one
-  charge every 4 s; the shared refill timer keeps running while dodging, using
-  skills, and airborne, and sprinting still works at zero charges.
+- Dodge works on the ground and in midair, and cancels an attack during windup
+  or recovery, never during active damage frames. It starts with two charges and
+  refills one charge every 4 s; the shared refill timer keeps running while
+  dodging, using skills, and airborne, and sprinting still works at zero charges.
+- An air dodge keeps the current vertical velocity, lets gravity continue, and
+  travels the same 4 m over 0.25 s. Movement input sets its direction; with no
+  input it follows horizontal momentum above 1 m/s, otherwise it backsteps
+  relative to the camera. It exits with the dodge's horizontal speed so normal
+  air control and drag take over, and a dodge that touches down early keeps
+  sliding for its remaining duration.
 - Combo window is 0.6 s after recovery; attack inputs buffer for 0.3 s.
 - The camera yaw pivot sits on the character and the shoulder offset is applied
   to the spring arm, so the character stays anchored to the lower-left of the
@@ -127,8 +133,12 @@ and the hotbar reads the active weapon's arrays when you swap back.
 ### Jump and air slash
 
 - Space jumps. A second press in midair spends the single air jump. The count
-  resets on landing and is never refreshed by dashing, so jump and dash stay
-  independent cooldowns.
+  resets on landing and is never refreshed by dashing or dodging, so jump and
+  dash stay independent cooldowns.
+- Shift dodges in midair as well as on the ground. It cannot interrupt active
+  damage frames, the dash skill, or the jump-slam dive, but it cancels an air
+  slash in windup or recovery and any cancelable skill. It spends the shared
+  dodge charge and does not refresh or consume the air jump.
 - Walking off a ledge keeps one air jump. A 0.1 s coyote window still treats a
   jump as a ground jump, and a 0.1 s buffer lets a jump pressed just before
   landing fire on touchdown.
@@ -304,7 +314,8 @@ travel and light-enemy carry, with the vertical rules above.
 Skills have one-way priority over the LMB combo: they interrupt combo windup and
 recovery, but never active damage frames. Another skill can interrupt a skill's
 windup, charge, or recovery, but not its active or committed frames. Dodge can
-cancel the same cancelable skill phases and never refunds the cooldown. Jump can
+cancel the same cancelable skill phases on the ground or midair and never
+refunds the cooldown. Jump can
 also cancel those phases, but not a dash. LMB never interrupts a skill, and
 skill input during a dodge is ignored. Weapon swapping follows the same rule:
 it cancels windup, recovery, and cancelable skill phases including the charged
@@ -461,7 +472,9 @@ dash direction, collide-and-slide, dash cooldown gating, jump height, double-jum
 reset rules, coyote time, jump buffering, jump cancels, sprint momentum,
 air-slash 3D aim and one-per-airtime gating, vertical hit bands, cover LOS,
 player-only enemy swing targets, camera framing across yaw angles,
-reticle-based light targeting, dodge i-frames, out-of-combat health regen,
+reticle-based light targeting, dodge i-frames and charges, air-dodge vertical
+conservation and direction fallbacks, air-slash committed frames, touchdown
+continuation, airborne exit velocity, out-of-combat health regen,
 both end screens, every greatsword skill (radial range/stun/push, reticle
 overhead and weakness, ground and air slam corridors, charged sweep
 delay/auto-fire/aim lock), hit-zone node ownership, visibility timing, cancels

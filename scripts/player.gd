@@ -34,6 +34,9 @@ const CHEST_HEIGHT := 1.0
 const ARROW_START_HEIGHT := 1.1
 const ARROW_AIM_DISTANCE := 300.0
 const STORM_MARKER_RAY_STEPS := 12
+## A no-input air dodge keeps its horizontal momentum above this speed; a
+## near-vertical jump falls back to the ground dodge's backstep instead.
+const AIR_DODGE_MOMENTUM_MIN_SPEED := 1.0
 
 ## Standard starting loadout, resolved through the validated ContentRegistry by
 ## LevelSimulation before each player's _ready. The order also defines the swap
@@ -716,10 +719,9 @@ func _handle_actions() -> void:
 	if _try_jump():
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
-		if not (_attack_active and _attack_phase == AttackPhase.ACTIVE):
-			_start_dodge(move_dir)
-			return
+	if _action_just_pressed("dodge") and _can_dodge():
+		_start_dodge(move_dir)
+		return
 
 	if _try_start_skill():
 		return
@@ -945,7 +947,7 @@ func _process_storm_aim(delta: float) -> void:
 		_try_jump()
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and _can_dodge():
 		_cancel_storm_aim()
 		_start_dodge(_input_dir())
 		return
@@ -1070,7 +1072,7 @@ func _process_skill(delta: float) -> void:
 		_try_jump()
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and _can_dodge():
 		if _skill_cancelable():
 			_start_dodge(_input_dir())
 			return
@@ -1684,6 +1686,11 @@ func _has_dodge_charge() -> bool:
 	return _dodge_charges > 0 and _dodge_cooldown <= 0.0
 
 
+## Every dodge entry point shares the charge, gate, and committed-frame rules.
+func _can_dodge() -> bool:
+	return _has_dodge_charge() and not _is_attack_committed()
+
+
 ## One shared timer refills charges one at a time. It keeps running while the
 ## player dodges, uses skills, or is airborne, and pauses once charges are full.
 func _tick_dodge_recharge(delta: float) -> void:
@@ -1708,25 +1715,40 @@ func _start_dodge(move_dir: Vector3) -> void:
 	_cancel_attack()
 	_cancel_air_slash()
 	_cancel_skill()
-	_dodge_dir = move_dir.normalized() if move_dir.length_squared() > 0.001 else -_flat_camera_forward()
+	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
+	if move_dir.length_squared() > 0.001:
+		_dodge_dir = move_dir
+	elif not is_on_floor() and horizontal.length() > AIR_DODGE_MOMENTUM_MIN_SPEED:
+		_dodge_dir = horizontal
+	else:
+		_dodge_dir = -_flat_camera_forward()
 	_dodge_dir.y = 0.0
 	_dodge_dir = _dodge_dir.normalized()
 	_dodge_timer = dodge_duration
 	_dodge_cooldown = dodge_cooldown_time
 	_dodge_charges = maxi(_dodge_charges - 1, 0)
 	_invuln_timer = dodge_iframes
-	velocity = _dodge_dir * (dodge_distance / dodge_duration)
+	var speed := dodge_distance / dodge_duration
+	velocity.x = _dodge_dir.x * speed
+	velocity.z = _dodge_dir.z * speed
 	visual.rotation.y = _yaw_for_dir(_dodge_dir)
 
 
+## The dodge keeps its horizontal speed for the whole duration, including a
+## touchdown mid-flight. Airborne, vertical velocity is preserved and gravity
+## keeps acting, so the move follows the jump arc instead of hovering.
 func _process_dodge(delta: float) -> void:
 	_dodge_timer -= delta
-	velocity.y = 0.0
+	if is_on_floor():
+		velocity.y = -0.5
+	else:
+		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
 	move_and_slide()
 
 	if _dodge_timer <= 0.0:
 		state = State.NORMAL
-		velocity = Vector3.ZERO
+		if is_on_floor():
+			velocity = Vector3.ZERO
 
 
 func _cancel_attack(preserve_combo: bool = false) -> void:

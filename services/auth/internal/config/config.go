@@ -43,6 +43,7 @@ const (
 	envTLSKeyFile      = "AUTH_TLS_KEY_FILE"
 	envShutdownTimeout = "AUTH_SHUTDOWN_TIMEOUT"
 	envJoinCode        = "AUTH_JOIN_CODE"
+	envReleaseDir      = "AUTH_RELEASE_DIR"
 
 	minJoinCodeLength = 8
 	maxJoinCodeLength = 256
@@ -57,6 +58,7 @@ type Config struct {
 	TLSKeyFile      string
 	ShutdownTimeout time.Duration
 	JoinCode        string
+	ReleaseDir      string
 }
 
 // Overrides lets command-line flags win over environment variables. Empty
@@ -68,6 +70,7 @@ type Overrides struct {
 	TLSCertFile  string
 	TLSKeyFile   string
 	JoinCode     string
+	ReleaseDir   string
 }
 
 // TLSEnabled reports whether the service should serve HTTPS.
@@ -98,6 +101,10 @@ func Load(overrides Overrides) (Config, error) {
 	certFile := firstNonEmpty(overrides.TLSCertFile, os.Getenv(envTLSCertFile))
 	keyFile := firstNonEmpty(overrides.TLSKeyFile, os.Getenv(envTLSKeyFile))
 	joinCode := firstNonEmpty(overrides.JoinCode, os.Getenv(envJoinCode))
+	releaseDir := firstNonEmpty(overrides.ReleaseDir, os.Getenv(envReleaseDir))
+	if releaseDir != "" {
+		releaseDir = filepath.Clean(releaseDir)
+	}
 
 	shutdownTimeout, err := shutdownTimeout()
 	if err != nil {
@@ -112,6 +119,7 @@ func Load(overrides Overrides) (Config, error) {
 		TLSKeyFile:      keyFile,
 		ShutdownTimeout: shutdownTimeout,
 		JoinCode:        joinCode,
+		ReleaseDir:      releaseDir,
 	}
 
 	if err := validate(cfg); err != nil {
@@ -201,6 +209,16 @@ func validate(cfg Config) error {
 	// misconfiguration cannot expose the service directly.
 	if !isLoopback(host) {
 		return fmt.Errorf("auth address %q must be loopback; Caddy is the public entry point", cfg.Address)
+	}
+
+	if cfg.ReleaseDir != "" {
+		info, err := os.Stat(cfg.ReleaseDir)
+		if err != nil {
+			return fmt.Errorf("%s %q: %w", envReleaseDir, cfg.ReleaseDir, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s %q is not a directory", envReleaseDir, cfg.ReleaseDir)
+		}
 	}
 
 	return nil

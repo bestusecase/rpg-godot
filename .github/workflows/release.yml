@@ -1,0 +1,494 @@
+name: Signed release
+
+# A version tag builds the Windows client, Linux client, Linux server, and Go
+# player launcher, signs a release manifest, publishes the artifacts to a
+# GitHub Release, and then downloads that release back and verifies it with the
+# public key embedded in the launcher.
+#
+# Pull requests run only the fast release-tool/portal tests and an end-to-end
+# rehearsal with a throwaway test key. The real signing key is NEVER available
+# to pull requests: it lives in the protected `release` environment secret
+# RELEASE_SIGNING_KEY and is only readable by the publish job.
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'player-launcher/internal/release/**'
+      - 'player-launcher/internal/app/release_commands*.go'
+      - 'player-launcher/cmd/release-tool/**'
+      - 'services/auth/internal/releases/**'
+      - 'services/auth/internal/config/**'
+      - 'services/auth/cmd/portal/**'
+      - 'scripts/release/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag to rebuild and publish (for example v0.1.0)'
+        required: true
+        type: string
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_RELEASE: "4.7.2-stable"
+  GODOT_LINUX_SHA256: "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4"
+  GODOT_WINDOWS_SHA256: "731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953"
+  GODOT_TEMPLATES_SHA256: "f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011"
+  GODOT_WIN_DIR: 'C:\godot-4.7.2'
+  GODOT_WIN_CONSOLE: 'C:\godot-4.7.2\Godot_v4.7.2-stable_win64_console.exe'
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+permissions:
+  contents: read
+
+jobs:
+  release-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+
+      - name: Format and vet release tooling
+        run: |
+          set -euo pipefail
+          cd player-launcher
+          test -z "$(gofmt -l ./internal/release ./internal/app/release_commands.go ./internal/app/release_commands_test.go ./cmd/release-tool)"
+          go vet ./internal/release ./internal/app ./cmd/release-tool
+
+      - name: Release package and portal tests
+        run: |
+          set -euo pipefail
+          cd player-launcher
+          go test ./internal/release ./internal/app ./cmd/release-tool
+          cd ../services/auth
+          go test ./internal/releases ./internal/config
+
+      - name: Sign and verify a test release end to end
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/rehearsal"
+          mkdir -p "$dir/artifacts" "$dir/out"
+          printf 'windows client rehearsal\n' > "$dir/artifacts/RpgGodot-windows-x86_64.exe"
+          printf 'linux client rehearsal\n' > "$dir/artifacts/RpgGodot-linux-x86_64"
+          openssl genpkey -algorithm ED25519 -out "$dir/test-key.pem"
+          chmod 600 "$dir/test-key.pem"
+
+          cd player-launcher
+          go run ./cmd/release-tool sign \
+            --tag v0.0.0-rehearsal \
+            --version 0.0.0-rehearsal \
+            --game-build 0.0.0-rehearsal \
+            --protocol 1 \
+            --content-version 1.8.0 \
+            --content-schema 1 \
+            --launcher-version 0.0.0-rehearsal \
+            --min-launcher 0.0.0-rehearsal \
+            --artifact "RpgGodot-windows-x86_64.exe,client,windows,amd64,$dir/artifacts/RpgGodot-windows-x86_64.exe" \
+            --artifact "RpgGodot-linux-x86_64,client,linux,amd64,$dir/artifacts/RpgGodot-linux-x86_64" \
+            --out "$dir/out" \
+            --key-file "$dir/test-key.pem" \
+            --key-id test-rehearsal
+
+          public_key="$(go run ./cmd/release-tool public-key --key-file "$dir/test-key.pem")"
+          go run ./cmd/release-tool verify \
+            --manifest "$dir/out/release-manifest.json" \
+            --signature "$dir/out/release-manifest.json.sig" \
+            --artifact-dir "$dir/artifacts" \
+            --public-key "$public_key"
+
+  build-linux:
+    if: github.event_name != 'pull_request'
+    needs: release-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+
+      - name: Cache pinned Godot toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/godot-${{ env.GODOT_VERSION }}
+            ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_LINUX_SHA256 }}-${{ env.GODOT_TEMPLATES_SHA256 }}
+
+      - name: Install pinned Godot editor and export templates
+        run: |
+          set -euo pipefail
+          install_dir="/tmp/godot-${GODOT_VERSION}"
+          mkdir -p "$install_dir"
+          if [[ ! -x "$install_dir/godot" ]]; then
+            curl -fsSL -o /tmp/godot.zip \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+            echo "${GODOT_LINUX_SHA256}  /tmp/godot.zip" | sha256sum -c -
+            unzip -q -o /tmp/godot.zip -d "$install_dir"
+            binary="$(find "$install_dir" -maxdepth 1 -name 'Godot_v*_linux.x86_64' | head -1)"
+            chmod +x "$binary"
+            ln -sf "$binary" "$install_dir/godot"
+          fi
+          templates_dir="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          if [[ ! -f "$templates_dir/version.txt" ]]; then
+            curl -fsSL -o /tmp/templates.tpz \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+            echo "${GODOT_TEMPLATES_SHA256}  /tmp/templates.tpz" | sha256sum -c -
+            rm -rf /tmp/godot-templates
+            unzip -q -o /tmp/templates.tpz -d /tmp/godot-templates
+            mkdir -p "$templates_dir"
+            cp -r /tmp/godot-templates/templates/. "$templates_dir/"
+          fi
+          echo "$install_dir" >> "$GITHUB_PATH"
+
+      - name: Import resources
+        run: godot --headless --path . --import
+
+      - name: Export Linux client and dedicated server
+        run: scripts/export-builds.sh
+        env:
+          EXPORT_TARGETS: linux
+          GODOT_BIN: /tmp/godot-${{ env.GODOT_VERSION }}/godot
+
+      - name: Collect and check Linux release assets
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          mkdir -p release build-info
+          cp build/linux-client/RpgGodot.x86_64 release/RpgGodot-linux-x86_64
+          cp build/linux-server/rpg-godot-server.x86_64 release/RpgGodotServer-linux-x86_64
+
+          set -o pipefail
+          ./release/RpgGodot-linux-x86_64 --headless -- --print-build-info \
+            | tee build-info/linux-client.log
+          python3 - "build-info/linux-client.log" "build-info/linux.json" "$version" <<'PY'
+          import json, sys
+          log, out, version = sys.argv[1], sys.argv[2], sys.argv[3]
+          lines = [line for line in open(log, encoding="utf-8") if "RPG_GODOT_BUILD " in line]
+          if not lines:
+              raise SystemExit("linux client did not print build info")
+          info = json.loads(lines[0].split("RPG_GODOT_BUILD ", 1)[1])
+          if info.get("build") != version:
+              raise SystemExit(f"build {info.get('build')!r} does not match tag version {version!r}")
+          if info.get("mode") != "client":
+              raise SystemExit(f"build mode is {info.get('mode')!r}, want client")
+          if not isinstance(info.get("protocol"), int) or info["protocol"] <= 0:
+              raise SystemExit("build info has no positive protocol version")
+          json.dump(info, open(out, "w", encoding="utf-8"), sort_keys=True)
+          PY
+
+          cd player-launcher
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
+            -o ../release/RpgGodotLauncher-linux-amd64 ./cmd/player-launcher
+          launcher_version="$(../release/RpgGodotLauncher-linux-amd64 --version | awk '{print $2}')"
+          if [[ "$launcher_version" != "$version" ]]; then
+            echo "launcher version $launcher_version does not match tag version $version" >&2
+            exit 1
+          fi
+          printf '%s\n' "$launcher_version" > ../build-info/launcher-linux-version.txt
+
+      - name: Upload Linux release inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            release/RpgGodot-linux-x86_64
+            release/RpgGodotServer-linux-x86_64
+            release/RpgGodotLauncher-linux-amd64
+            build-info/linux.json
+            build-info/launcher-linux-version.txt
+          if-no-files-found: error
+
+  build-windows:
+    if: github.event_name != 'pull_request'
+    needs: release-tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+
+      - name: Cache pinned Godot toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.GODOT_WIN_DIR }}
+            C:\Users\runneradmin\AppData\Roaming\Godot\export_templates\${{ env.GODOT_VERSION }}.stable
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_WINDOWS_SHA256 }}-${{ env.GODOT_TEMPLATES_SHA256 }}
+
+      - name: Install pinned Godot editor and export templates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installDir = $env:GODOT_WIN_DIR
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+          $editor = $env:GODOT_WIN_CONSOLE
+          if (-not (Test-Path $editor)) {
+            $release = $env:GODOT_RELEASE
+            Invoke-WebRequest -UseBasicParsing -OutFile "$env:TEMP\godot.zip" `
+              "https://github.com/godotengine/godot/releases/download/$release/Godot_v${release}_win64.exe.zip"
+            $hash = (Get-FileHash "$env:TEMP\godot.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne "$env:GODOT_WINDOWS_SHA256") { throw "Godot editor hash mismatch: $hash" }
+            Expand-Archive -Path "$env:TEMP\godot.zip" -DestinationPath $installDir -Force
+          }
+
+          $templatesDir = Join-Path $env:APPDATA "Godot\export_templates\$env:GODOT_VERSION.stable"
+          if (-not (Test-Path (Join-Path $templatesDir "version.txt"))) {
+            $release = $env:GODOT_RELEASE
+            Invoke-WebRequest -UseBasicParsing -OutFile "$env:TEMP\templates.zip" `
+              "https://github.com/godotengine/godot/releases/download/$release/Godot_v${release}_export_templates.tpz"
+            $hash = (Get-FileHash "$env:TEMP\templates.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne "$env:GODOT_TEMPLATES_SHA256") { throw "Godot templates hash mismatch: $hash" }
+            Expand-Archive -Path "$env:TEMP\templates.zip" -DestinationPath "$env:TEMP\godot-templates" -Force
+            New-Item -ItemType Directory -Force -Path $templatesDir | Out-Null
+            Copy-Item "$env:TEMP\godot-templates\templates\*" $templatesDir -Recurse -Force
+          }
+
+      - name: Import resources
+        shell: pwsh
+        run: |
+          & "${{ env.GODOT_WIN_CONSOLE }}" --headless --path . --import
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Export Windows client
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/windows-client, release, build-info | Out-Null
+          & "${{ env.GODOT_WIN_CONSOLE }}" --headless --path . `
+            --export-release "Windows Client" build/windows-client/RpgGodot.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "build/windows-client/RpgGodot.exe" "release/RpgGodot-windows-x86_64.exe"
+
+      - name: Check Windows build identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:RELEASE_TAG -replace '^v',''
+          $outFile = Join-Path $env:RUNNER_TEMP "windows-client-build-info.out.txt"
+          $errFile = Join-Path $env:RUNNER_TEMP "windows-client-build-info.err.txt"
+          $proc = Start-Process -FilePath "release\RpgGodot-windows-x86_64.exe" `
+            -ArgumentList "--headless", "--", "--print-build-info" -Wait -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+          $output = (Get-Content -Path $outFile -Raw)
+          Write-Host $output
+          if ($proc.ExitCode -ne 0) { throw "Windows client exited with $($proc.ExitCode)" }
+          $match = [regex]::Match($output, 'RPG_GODOT_BUILD\s+(\{.*\})')
+          if (-not $match.Success) { throw "Windows client did not print build info" }
+          $info = $match.Groups[1].Value | ConvertFrom-Json
+          if ($info.build -ne $version) { throw "build $($info.build) does not match tag version $version" }
+          if ($info.mode -ne "client") { throw "build mode is $($info.mode), want client" }
+          if ($info.protocol -le 0) { throw "build info has no positive protocol version" }
+          $info | ConvertTo-Json -Compress | Out-File -FilePath "build-info/windows.json" -Encoding utf8
+
+      - name: Build Windows launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:RELEASE_TAG -replace '^v',''
+          Push-Location player-launcher
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -trimpath -ldflags "-s -w" -o ../release/RpgGodotLauncher-windows-amd64.exe ./cmd/player-launcher
+          if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
+          Pop-Location
+          $launcherVersion = (& "release\RpgGodotLauncher-windows-amd64.exe" --version).Split(' ')[1]
+          if ($launcherVersion -ne $version) { throw "launcher version $launcherVersion does not match tag version $version" }
+          $launcherVersion | Out-File -FilePath "build-info/launcher-windows-version.txt" -Encoding ascii
+
+      - name: Upload Windows release inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            release/RpgGodot-windows-x86_64.exe
+            release/RpgGodotLauncher-windows-amd64.exe
+            build-info/windows.json
+            build-info/launcher-windows-version.txt
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name != 'pull_request'
+    needs:
+      - build-linux
+      - build-windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+
+      - name: Download build inputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: inputs
+
+      - name: Assemble release directory
+        run: |
+          set -euo pipefail
+          mkdir -p release build-info
+          cp inputs/release-linux/release/* release/
+          cp inputs/release-windows/release/* release/
+          cp inputs/release-linux/build-info/* build-info/
+          cp inputs/release-windows/build-info/* build-info/
+          ls -l release
+
+      - name: Require the protected signing secret
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_SIGNING_KEY:-}" ]]; then
+            echo "::error::RELEASE_SIGNING_KEY is not set. Add an ed25519 private key as a protected environment secret named RELEASE_SIGNING_KEY for the 'release' environment (see docs/RELEASES.md). Refusing to publish an unsigned release."
+            exit 1
+          fi
+
+      - name: Build the signed release manifest
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          game_build="$(python3 -c 'import json;print(json.load(open("build-info/linux.json"))["build"])')"
+          protocol="$(python3 -c 'import json;print(json.load(open("build-info/linux.json"))["protocol"])')"
+          launcher_version="$(tr -d '[:space:]' < build-info/launcher-linux-version.txt)"
+          content_version="$(python3 -c 'import json;print(json.load(open("content/manifest.json"))["content_version"])')"
+          content_schema="$(python3 -c 'import json;print(json.load(open("content/manifest.json"))["content_schema_version"])')"
+
+          if [[ "$game_build" != "$version" ]]; then
+            echo "::error::game build $game_build does not match tag version $version"
+            exit 1
+          fi
+          if [[ "$launcher_version" != "$version" ]]; then
+            echo "::error::launcher version $launcher_version does not match tag version $version"
+            exit 1
+          fi
+
+          cd player-launcher
+          key_id="$(go run ./cmd/release-tool trusted-key-id)"
+          go run ./cmd/release-tool check-key
+          go run ./cmd/release-tool sign \
+            --tag "$RELEASE_TAG" \
+            --version "$version" \
+            --game-build "$game_build" \
+            --protocol "$protocol" \
+            --content-version "$content_version" \
+            --content-schema "$content_schema" \
+            --launcher-version "$launcher_version" \
+            --min-launcher "$launcher_version" \
+            --artifact "RpgGodot-windows-x86_64.exe,client,windows,amd64,../release/RpgGodot-windows-x86_64.exe" \
+            --artifact "RpgGodot-linux-x86_64,client,linux,amd64,../release/RpgGodot-linux-x86_64" \
+            --artifact "RpgGodotServer-linux-x86_64,server,linux,amd64,../release/RpgGodotServer-linux-x86_64" \
+            --artifact "RpgGodotLauncher-windows-amd64.exe,launcher,windows,amd64,../release/RpgGodotLauncher-windows-amd64.exe" \
+            --artifact "RpgGodotLauncher-linux-amd64,launcher,linux,amd64,../release/RpgGodotLauncher-linux-amd64" \
+            --out ../release \
+            --key-id "$key_id"
+
+      - name: Verify the manifest with the embedded public key
+        run: scripts/release/verify-release.sh release
+
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          arguments=(
+            "$RELEASE_TAG"
+            release/RpgGodot-windows-x86_64.exe
+            release/RpgGodot-linux-x86_64
+            release/RpgGodotServer-linux-x86_64
+            release/RpgGodotLauncher-windows-amd64.exe
+            release/RpgGodotLauncher-linux-amd64
+            release/release-manifest.json
+            release/release-manifest.json.sig
+            --title "RPG Godot ${RELEASE_TAG#v}"
+            --generate-notes
+          )
+          if [[ "$RELEASE_TAG" =~ -(rc|beta|pre|alpha) ]]; then
+            arguments+=(--prerelease)
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              release/RpgGodot-windows-x86_64.exe \
+              release/RpgGodot-linux-x86_64 \
+              release/RpgGodotServer-linux-x86_64 \
+              release/RpgGodotLauncher-windows-amd64.exe \
+              release/RpgGodotLauncher-linux-amd64 \
+              release/release-manifest.json \
+              release/release-manifest.json.sig \
+              --clobber
+          else
+            gh release create "${arguments[@]}"
+          fi
+
+  verify-release:
+    if: github.event_name != 'pull_request'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+
+      - name: Download the tagged release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p downloaded
+          gh release download "$RELEASE_TAG" --dir downloaded --clobber
+
+      - name: Verify the downloaded signed manifest and artifacts
+        run: scripts/release/verify-release.sh downloaded
+
+      - name: Check the downloaded game build matches the manifest
+        run: |
+          set -euo pipefail
+          chmod +x downloaded/RpgGodot-linux-x86_64
+          set -o pipefail
+          downloaded/RpgGodot-linux-x86_64 --headless -- --print-build-info \
+            | tee downloaded-build-info.log
+          python3 - downloaded-build-info.log downloaded/release-manifest.json <<'PY'
+          import json, sys
+          log, manifest_path = sys.argv[1], sys.argv[2]
+          lines = [line for line in open(log, encoding="utf-8") if "RPG_GODOT_BUILD " in line]
+          if not lines:
+              raise SystemExit("downloaded Linux client did not print build info")
+          info = json.loads(lines[0].split("RPG_GODOT_BUILD ", 1)[1])
+          manifest = json.load(open(manifest_path, encoding="utf-8"))
+          game = manifest["game"]
+          if info.get("build") != game.get("build"):
+              raise SystemExit(f"downloaded build {info.get('build')!r} != manifest {game.get('build')!r}")
+          if info.get("protocol") != game.get("protocol"):
+              raise SystemExit(f"downloaded protocol {info.get('protocol')!r} != manifest {game.get('protocol')!r}")
+          if info.get("mode") != "client":
+              raise SystemExit(f"downloaded mode {info.get('mode')!r} != client")
+          print("release verification: downloaded artifacts match the signed manifest")
+          PY

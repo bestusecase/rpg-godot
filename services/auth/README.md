@@ -28,6 +28,7 @@ services/auth/
 ├── internal/ratelimit/         # fixed-window limits behind the clock seam
 ├── internal/email/             # Provider interface + recording fake
 ├── internal/gamesession/       # Authenticated entry, online lease, durable state
+├── internal/releases/          # read-only signed release manifest/artifact handler
 └── internal/clock/             # Clock interface + fake/real
 ```
 
@@ -44,6 +45,7 @@ Flags override environment variables, which override defaults.
 | TLS certificate | `AUTH_TLS_CERT_FILE` | `-tls-cert` | unset |
 | TLS key | `AUTH_TLS_KEY_FILE` | `-tls-key` | unset |
 | Private join code | `AUTH_JOIN_CODE` | `-join-code` | required online, optional offline |
+| Release asset directory | `AUTH_RELEASE_DIR` | `-release-dir` | unset (release serving disabled) |
 | Shutdown grace period | `AUTH_SHUTDOWN_TIMEOUT` | | `10s` |
 
 `-version` prints the build version and exits.
@@ -700,6 +702,44 @@ Each entry has exactly two fields: `name` and `died_at`. There is no account,
 character id, cause, killer, or location. The schema trigger keeps at most fifty
 rows; inserting the fifty-first deletes the oldest in the same transaction.
 
+## Release assets
+
+Set `AUTH_RELEASE_DIR` (or `-release-dir`) to an operator-owned directory of
+published release files. The service mounts it read-only at `/releases/` on the
+same loopback listener, so Caddy or another public proxy can expose
+`/releases/*` without a second process.
+
+```sh
+go run ./cmd/portal -mode online -release-dir /srv/rpg-godot/releases
+```
+
+```sh
+# Signed manifest and its detached signature.
+curl -fsS https://auth.example.com/releases/release-manifest.json
+curl -fsS https://auth.example.com/releases/release-manifest.json.sig
+
+# Client, server, and launcher artifacts named by the manifest.
+curl -fLO https://auth.example.com/releases/RpgGodot-linux-x86_64
+```
+
+The handler:
+
+- serves only `GET` and `HEAD`, and only regular files (no directory listing),
+- rejects empty paths, directory paths, and `..` traversal segments,
+- sets `Content-Type: application/json` for `.json` and `.sig`,
+  `application/vnd.microsoft.portable-executable` for `.exe`,
+  `text/plain; charset=utf-8` for `.sha256`/`.txt`, and
+  `application/octet-stream` otherwise,
+- sets `Cache-Control: no-cache, max-age=0, must-revalidate` for the mutable
+  manifest, signature, and checksum files, and
+  `Cache-Control: public, max-age=3600` for artifacts, and
+- adds `X-Content-Type-Options: nosniff`.
+
+Release signing and verification are documented in
+[`docs/RELEASES.md`](../../docs/RELEASES.md). The handler does not verify
+signatures; it only serves the already-signed files. Verification happens in
+the launcher and in the release workflow.
+
 ## Migrations and cross-process rules
 
 **The auth service is the only migration authority.** The Godot dedicated
@@ -823,3 +863,11 @@ proves the same deadline and every roster slot's alive/health state come back
 unchanged. It also proves the stored deadline stays absolute rather than being
 reset, a later save replaces the whole document atomically, malformed states are
 rejected, and the HTTP load/save endpoints round-trip the versioned document.
+
+Release-handler coverage writes a fake signed release directory (manifest,
+detached ed25519 signature, and artifact), serves it through
+`/releases/`, verifies the downloaded signature with the test key, and asserts
+the JSON/octet-stream content types, mutable-manifest versus cacheable-artifact
+headers, `nosniff`, `HEAD` behavior, method rejection, missing files,
+directories, and path traversal rejection. Configuration coverage proves
+`AUTH_RELEASE_DIR` is optional but must point at an existing directory.

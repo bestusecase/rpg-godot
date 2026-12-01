@@ -18,6 +18,7 @@ var authEnvKeys = []string{
 	"AUTH_TLS_KEY_FILE",
 	"AUTH_SHUTDOWN_TIMEOUT",
 	"AUTH_JOIN_CODE",
+	"AUTH_RELEASE_DIR",
 }
 
 func clearAuthEnv(t *testing.T) {
@@ -278,5 +279,40 @@ func TestDefaultDatabasePathHelper(t *testing.T) {
 	}
 	if got, want := config.DefaultDatabasePath(config.ModeOffline, "/srv/auth"), filepath.Join("/srv/auth", "offline", "auth.db"); got != want {
 		t.Fatalf("offline path = %q, want %q", got, want)
+	}
+}
+
+func TestReleaseDirectoryIsOptionalAndMustExist(t *testing.T) {
+	clearAuthEnv(t)
+
+	cfg, err := config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("Load() without release dir error = %v", err)
+	}
+	if cfg.ReleaseDir != "" {
+		t.Fatalf("release dir = %q, want empty", cfg.ReleaseDir)
+	}
+
+	dir := t.TempDir()
+	t.Setenv("AUTH_RELEASE_DIR", dir)
+	cfg, err = config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("Load() with release dir error = %v", err)
+	}
+	if cfg.ReleaseDir != dir {
+		t.Fatalf("release dir = %q, want %q", cfg.ReleaseDir, dir)
+	}
+
+	missing := filepath.Join(dir, "missing")
+	if _, err := config.Load(config.Overrides{ReleaseDir: missing}); err == nil {
+		t.Fatal("missing release directory was accepted")
+	}
+
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if _, err := config.Load(config.Overrides{ReleaseDir: file}); err == nil {
+		t.Fatal("release directory pointing at a file was accepted")
 	}
 }

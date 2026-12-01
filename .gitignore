@@ -7,6 +7,9 @@
 /build/
 export.cfg
 
+# Signed release staging output (CI and scripts/release)
+/release/
+
 # Imported translations (generated from CSV)
 *.translation
 

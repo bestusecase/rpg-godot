@@ -31,10 +31,18 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
   `GameServer` attaches that slot's `PlayerInputState`, so the same body ticks
   gravity, collisions, cooldowns, and regeneration while its control verbs come
   only from validated client commands.
-- `spawn_enemy(name, position, brute)` creates a grunt or brute from the shared
-  scene and resolves its stats, awareness timings, and archetype presentation
-  from the validated `grunt` or `brute` stable ID. Brute stats no longer live as
-  inline scene overrides or a hard-coded simulation profile.
+- `spawn_enemy(name, position, tunables_id)` creates any enemy archetype from
+  the shared scene and resolves its stats, awareness timings, behaviour, ranged
+  numbers, and presentation from the validated stable ID (`grunt`, `brute`,
+  `dagger`, `archer`, or `summoner`). It defaults to `grunt`, so simple call
+  sites keep their meaning. Placed and summoned enemies both use this single
+  path, so spawn signals, death tracking, replication, slot bookkeeping, and the
+  remaining-enemy count stay uniform.
+- `request_summon(summoner)` is the single summon entry point. It enforces the
+  per-summoner cap from tunables, names minions uniquely for the run, snaps them
+  beside the summoner onto the navmesh, and reuses `spawn_enemy`. Summoned bodies
+  carry a `summon_owner` reference, count toward the clear, and are removed by
+  reset along with every other actor.
 - The simulation loads the checked-in pack through the same validator as the
   deploy worker, server, and client. If validation fails, no actor spawns from
   guessed defaults and the validation errors are logged.

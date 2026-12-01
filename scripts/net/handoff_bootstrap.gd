@@ -11,18 +11,27 @@ extends Node
 const HandoffClientScript = preload("res://scripts/net/handoff_client.gd")
 const HANDOFF_ARG := "--handoff-file="
 const MODE_ARG := "--launcher-mode="
+const CHARACTER_ARG := "--character-id="
 const ONLINE_MODE := "online"
+
+## Emitted once the optional launcher handshake has finished. The online client
+## scene waits for this before connecting so it never sends a hello before the
+## autoload has the game token.
+signal handshake_finished(ok: bool)
 
 var launcher_mode := ""
 ## Short-lived auth-service token exposed to the game handshake after a
 ## successful local HELLO. Empty for offline launches.
 var game_token := ""
 var game_token_expires_at := 0
+## True once _ready has completed (or skipped) the handshake.
+var finished := false
 
 
 func _ready() -> void:
 	var descriptor_path := _argument_value(HANDOFF_ARG)
 	if descriptor_path.is_empty():
+		finished = true
 		return
 	launcher_mode = _argument_value(MODE_ARG)
 
@@ -31,10 +40,21 @@ func _ready() -> void:
 	get_tree().paused = true
 	var error := await perform(descriptor_path, launcher_mode)
 	if not error.is_empty():
+		finished = true
 		printerr("HANDOFF BOOTSTRAP: %s; refusing to start" % error)
+		handshake_finished.emit(false)
 		get_tree().quit(1)
 		return
 	get_tree().paused = false
+	finished = true
+	handshake_finished.emit(true)
+
+
+## Explicit character selection from the launcher. Zero asks the auth service to
+## use the account's saved selection.
+func requested_character_id() -> int:
+	var value := _argument_value(CHARACTER_ARG)
+	return int(value) if not value.is_empty() else 0
 
 
 ## Performs the local handshake and validates the optional game token. Returns

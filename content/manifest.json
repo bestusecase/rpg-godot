@@ -120,15 +120,33 @@
       "references": []
     },
     {
+      "id": "archer",
+      "type": "enemy_tunables",
+      "path": "res://resources/tunables/archer.tres",
+      "references": []
+    },
+    {
       "id": "brute",
       "type": "enemy_tunables",
       "path": "res://resources/tunables/brute.tres",
       "references": []
     },
     {
+      "id": "dagger",
+      "type": "enemy_tunables",
+      "path": "res://resources/tunables/dagger.tres",
+      "references": []
+    },
+    {
       "id": "grunt",
       "type": "enemy_tunables",
       "path": "res://resources/tunables/grunt.tres",
+      "references": []
+    },
+    {
+      "id": "summoner",
+      "type": "enemy_tunables",
+      "path": "res://resources/tunables/summoner.tres",
       "references": []
     },
     {

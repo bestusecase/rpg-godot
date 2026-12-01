@@ -103,9 +103,9 @@ func _start_world() -> void:
 	if error != OK:
 		return
 	await _wait(0.1)
-	_check(server.actors.count() == 13, "server registry assigns IDs to all thirteen enemies")
-	_check(server.actors.count_kind("enemy") == 13, "registry counts the occupying force")
-	_check(server.actors.last_issued_id() >= 13, "enemy IDs are issued monotonically")
+	_check(server.actors.count() == 15, "server registry assigns IDs to all fifteen enemies")
+	_check(server.actors.count_kind("enemy") == 15, "registry counts the occupying force")
+	_check(server.actors.last_issued_id() >= 15, "enemy IDs are issued monotonically")
 	_remember_max_actor_id()
 
 
@@ -170,15 +170,15 @@ func _connect_client(label: String) -> NetworkClient:
 func _test_presence_and_identity(first: NetworkClient, second: NetworkClient) -> void:
 	await _wait_until(
 		func() -> bool:
-			return _has_actor_count(first, 15) and _has_actor_count(second, 15),
+			return _has_actor_count(first, 17) and _has_actor_count(second, 17),
 		DEFAULT_TIMEOUT
 	)
-	_check(first.actor_registry.count() == 15, "first client sees 13 enemies and 2 players")
-	_check(second.actor_registry.count() == 15, "second client sees 13 enemies and 2 players")
+	_check(first.actor_registry.count() == 17, "first client sees 15 enemies and 2 players")
+	_check(second.actor_registry.count() == 17, "second client sees 15 enemies and 2 players")
 	_check(first.get_actor_ids() == second.get_actor_ids(), "both clients see the same actor IDs")
 	_check(
-		first.actor_registry.count_kind("enemy") == 13
-			and second.actor_registry.count_kind("enemy") == 13,
+		first.actor_registry.count_kind("enemy") == 15
+			and second.actor_registry.count_kind("enemy") == 15,
 		"both clients see every enemy actor"
 	)
 	var first_actor := int(first.welcome.get("actor_id", -1))
@@ -309,13 +309,13 @@ func _test_four_clients(active: Array) -> void:
 	await _wait_until(
 		func() -> bool:
 			for client in active:
-				if not _has_actor_count(client, 19):
+				if not _has_actor_count(client, 21):
 					return false
 			return true,
 		DEFAULT_TIMEOUT
 	)
 	var expected: Array[int] = active[0].get_actor_ids()
-	_check(expected.size() == 19, "four clients see 19 current actors")
+	_check(expected.size() == 21, "four clients see 21 current actors")
 	for index in range(1, active.size()):
 		_check(
 			active[index].get_actor_ids() == expected,
@@ -377,11 +377,11 @@ func _test_death_and_despawn(active: Array, player_client: NetworkClient) -> voi
 	_check(_all_have_event(active, "despawn", enemy_id), "despawn follows the enemy death")
 	_check(not _all_have_actor(active, enemy_id), "every client removes the despawned enemy")
 	await _wait_until(
-		func() -> bool: return _all_have_actor_count(active, 18),
+		func() -> bool: return _all_have_actor_count(active, 20),
 		DEFAULT_TIMEOUT
 	)
-	_check(_all_have_actor_count(active, 18), "clients converge after the enemy despawn")
-	_check(town.enemies_alive == 12, "dead enemy leaves the authoritative roster")
+	_check(_all_have_actor_count(active, 20), "clients converge after the enemy despawn")
+	_check(town.enemies_alive == 14, "dead enemy leaves the authoritative roster")
 
 	# Player death must arrive as a reliable death event too, long before the
 	# disconnect that eventually despawns the body.
@@ -410,7 +410,7 @@ func _test_death_and_despawn(active: Array, player_client: NetworkClient) -> voi
 		"player death stays distinct from the later despawn"
 	)
 	_check(
-		_all_have_actor_count(active, 18),
+		_all_have_actor_count(active, 20),
 		"the dead player remains in the actor set until despawn"
 	)
 
@@ -444,11 +444,11 @@ func _test_leave_and_reuse(
 		"freeing the storm despawns its actor"
 	)
 	await _wait_until(
-		func() -> bool: return _all_have_actor_count(remaining, 16),
+		func() -> bool: return _all_have_actor_count(remaining, 18),
 		DEFAULT_TIMEOUT
 	)
 	_check(
-		_all_have_actor_count(remaining, 16),
+		_all_have_actor_count(remaining, 18),
 		"clients converge after enemy, arrow, and storm despawns"
 	)
 	_check(
@@ -478,7 +478,7 @@ func _test_leave_and_reuse(
 		func() -> bool:
 			if not _all_have_event(remaining, "despawn", leaving_actor):
 				return false
-			return _all_have_actor_count(remaining, 15),
+			return _all_have_actor_count(remaining, 17),
 		DEFAULT_TIMEOUT
 	)
 	_check(
@@ -511,7 +511,7 @@ func _test_leave_and_reuse(
 		"a rejoin receives a fresh actor ID, never a reused one"
 	)
 	await _wait_until(
-		func() -> bool: return _has_actor_count(replacement, 16),
+		func() -> bool: return _has_actor_count(replacement, 18),
 		DEFAULT_TIMEOUT
 	)
 	_check(
@@ -519,8 +519,8 @@ func _test_leave_and_reuse(
 		"replacement client sees the three survivors and itself"
 	)
 	_check(
-		replacement.actor_registry.count_kind("enemy") == 12,
-		"replacement client sees the remaining twelve enemies"
+		replacement.actor_registry.count_kind("enemy") == 14,
+		"replacement client sees the remaining fourteen enemies"
 	)
 	_check(server.get_player_count() == 4, "server refills the freed character slot")
 
@@ -578,14 +578,14 @@ func _test_wire_and_diagnostics(active: Array) -> void:
 					_wire_clean(message),
 					"%s event has no node paths or instance IDs" % event_name
 				)
-	_check(server.actors.count() == 16, "server registry matches the converged world")
+	_check(server.actors.count() == 18, "server registry matches the converged world")
 	_check(
 		server.actors.count_kind("player") == 4,
 		"server registry owns four player actors"
 	)
 	_check(
-		server.actors.count_kind("enemy") == 12,
-		"server registry owns the remaining twelve enemies"
+		server.actors.count_kind("enemy") == 14,
+		"server registry owns the remaining fourteen enemies"
 	)
 	_check(
 		server.actors.count_kind("arrow") == 0 and server.actors.count_kind("storm") == 0,

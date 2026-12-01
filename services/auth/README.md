@@ -7,8 +7,9 @@ Windows CI need only the Go toolchain.
 
 It covers password reset and recovery (#93) on top of registration,
 verification, resend, login, logout, session validation, and short-lived game
-handoff tokens (#91 and #92), plus the living-character roster (#94). The
-`email` and `clock` seams drive the handlers and their tests.
+handoff tokens (#91 and #92), the living-character roster (#94), and
+authenticated character entry with durable gameplay state (#95). The `email`,
+`clock`, and `game session` seams drive the handlers and their tests.
 
 ## Layout
 
@@ -25,6 +26,7 @@ services/auth/
 ├── internal/password/          # PBKDF2-HMAC-SHA256 encoded hashes
 ├── internal/ratelimit/         # fixed-window limits behind the clock seam
 ├── internal/email/             # Provider interface + recording fake
+├── internal/gamesession/       # Authenticated entry, online lease, durable state
 └── internal/clock/             # Clock interface + fake/real
 ```
 
@@ -102,8 +104,8 @@ When healthy it returns HTTP 200:
   },
   "schema": {
     "status": "ok",
-    "current_version": 5,
-    "latest_version": 5
+    "current_version": 6,
+    "latest_version": 6
   }
 }
 ```
@@ -520,6 +522,101 @@ Listing is not limited. The schema trigger and unique indexes remain the
 backstop for the three-character cap and case-insensitive names under races;
 the service maps those database errors to the same stable statuses.
 
+## Game session API
+
+The dedicated Godot server is the gameplay authority, but this service is the
+only writer of the auth database. It reaches these endpoints over loopback with
+`--auth-url=`. The game server never opens SQLite.
+
+All four endpoints are `POST`, return `Cache-Control: no-store`, and use the same
+generic JSON envelope as the account API.
+
+### Enter
+
+`POST /api/v1/game/enter`
+
+```json
+{
+  "game_token": "single-use-game-handoff-token",
+  "character_id": 7,
+  "protocol": 1,
+  "server_id": "vps-1"
+}
+```
+
+`character_id` may be omitted or `0` to use the account's saved selection. The
+service rejects an incompatible `protocol` **before** consuming the one-shot
+game token. It then consumes the token, enforces one online character per
+account, and attaches the character in one transaction. Success is HTTP 200:
+
+```json
+{
+  "status": "entered",
+  "token": "opaque-run-token",
+  "expires_at": "2026-03-01T10:02:00Z",
+  "account_id": 1,
+  "session_id": 7,
+  "character": {
+    "id": 7,
+    "name": "Ayla",
+    "body_color": "#aabbcc",
+    "created_at": "2026-03-01T10:00:00Z",
+    "state": {
+      "health": 63.5,
+      "position": [44.0, 0.05, 11.0],
+      "equipped_weapon_id": "bow",
+      "skill_cooldowns": {"evasive_shot": 1796114833307},
+      "dodge_charges": 1,
+      "dodge_recharge_at_ms": 1796114828307,
+      "dodge_cooldown_at_ms": 1796114825507,
+      "deaths": 4,
+      "played_seconds": 321.5
+    }
+  }
+}
+```
+
+The opaque run token is scoped to this one online character. Only its SHA-256
+hash is stored in `active_game_characters`. It is presented as
+`Authorization: Bearer <run token>` for save, switch, and leave. The account
+session token never travels to the game server.
+
+A second entry for an account whose lease is still live returns HTTP 409
+`{"status":"character_online"}`. The policy is reject, not replace. An expired
+lease is replaced, so a crashed game server cannot lock a player out for more
+than the two-minute lease window. A clean disconnect releases the lease
+immediately.
+
+### Save
+
+`POST /api/v1/game/save` with a run token and `{"state":{...}}`. The service
+transactionally writes health, position, the equipped weapon stable ID,
+absolute skill cooldown deadlines, dodge charges and timing, and lifetime
+metadata, then renews the lease. Success is HTTP 200 `{"status":"saved",
+"character":{...}}` with the post-write row.
+
+Validation rejects out-of-range health or position, malformed stable IDs, more
+than 64 skill cooldowns, implausible dodge values, and negative lifetime fields
+with HTTP 400 `{"status":"invalid_game_state"}`. Unknown JSON keys (combo
+counters, animation phases, input buffers, velocity) are ignored and never
+stored. An unknown, expired, or released run token returns HTTP 401
+`{"status":"invalid_game_token"}`.
+
+### Switch
+
+`POST /api/v1/game/switch` with a run token, `{"character_id": 8, "state":{...}}`.
+In one transaction the service saves the outgoing character, verifies the
+selected character belongs to the same account, and repoints the lease. Either
+both changes commit or neither does; a failed switch never leaves the outgoing
+body unsaved or the account attached to a character it does not own. Success is
+HTTP 200 `{"status":"switched","character":{...}}`.
+
+### Leave
+
+`POST /api/v1/game/leave` with a run token and final `{"state":{...}}`. Saves the
+final state and deletes the online lease in one transaction. Success is HTTP 200
+`{"status":"left","character":{...}}`.
+
 ## Migrations and cross-process rules
 
 **The auth service is the only migration authority.** The Godot dedicated
@@ -563,8 +660,9 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 | `email_tokens` | Hashed, single-use verification/reset tokens with expiry |
 | `sessions` | Hashed opaque tokens, expiry enforced by the session handler (initial policy 24 hours), one unrevoked session per account |
 | `game_handoff_tokens` | Hashed, single-use, revocable 60-second game tokens bound to an account/session |
-| `living_characters` | Up to three per account, case-insensitive unique name, saved state |
+| `living_characters` | Up to three per account, case-insensitive unique name, durable gameplay state, lifetime metadata |
 | `character_selections` | One saved character per account, removed with the character |
+| `active_game_characters` | One online lease per account: hashed run token, server, protocol, expiry |
 | `character_audit_log` | Immutable deletion records; never written to the dead archive |
 | `dead_characters` | Public archive of name and death time, capped at 50 |
 | `world_state` | Transactional key/value state such as the town respawn deadline |
@@ -621,3 +719,10 @@ idempotent non-disclosing logout, session validation, per-IP and per-account
 login limits with `Retry-After`, hashed single-use 60-second game tokens, logout
 revoking unused game tokens, and the active-game-survives-session-expiry rule
 (with the contrast that only explicit logout revokes an unused token).
+
+Game-session coverage proves protocol rejection before token consumption, one
+online character per account, lease expiry and replacement, durable save/reload
+across a second service instance (a restart), atomic switch that saves the
+outgoing row, untouched rows after rejected state, ownership isolation, and the
+absence of transient columns. HTTP coverage adds the enter/save/switch/leave
+statuses, unknown-key dropping, invalid-state rejection, and invalid run tokens.

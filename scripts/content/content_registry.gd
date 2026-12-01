@@ -75,10 +75,16 @@ const ENEMY_POSITIVE_FIELDS: Array[String] = [
 	"gravity",
 	"aggro_radius",
 	"give_up_time",
-	"leash_radius",
 	"vertical_hit_band",
 	"body_height",
 	"body_radius",
+	"preferred_range",
+	"summon_interval",
+	"projectile_speed",
+	"orb_speed",
+	"orb_interval",
+	"orb_range",
+	"projectile_lifetime",
 ]
 const ENEMY_NON_NEGATIVE_FIELDS: Array[String] = [
 	"damage",
@@ -88,6 +94,7 @@ const ENEMY_NON_NEGATIVE_FIELDS: Array[String] = [
 	"return_tolerance",
 	"weapon_length",
 	"carried_release_stun",
+	"max_summons",
 ]
 
 const WEAPON_NON_NEGATIVE_FIELDS: Array[String] = [
@@ -522,6 +529,21 @@ func _validate_enemy_tunables(entry: Dictionary, errors: Array[String]) -> void:
 		_validate_positive(float(tunables.get(field)), field, label, errors)
 	for field in ENEMY_NON_NEGATIVE_FIELDS:
 		_validate_non_negative(float(tunables.get(field)), field, label, errors)
+
+	if not EnemyTunables.BEHAVIORS.has(tunables.behavior):
+		errors.append(
+			"%s: behavior must be one of %s (got '%s')"
+			% [label, ", ".join(PackedStringArray(EnemyTunables.BEHAVIORS)), tunables.behavior]
+		)
+	if not EnemyTunables.WEAPON_KINDS.has(tunables.weapon_kind):
+		errors.append(
+			"%s: weapon_kind must be one of %s (got '%s')"
+			% [
+				label,
+				", ".join(PackedStringArray(EnemyTunables.WEAPON_KINDS)),
+				tunables.weapon_kind,
+			]
+		)
 
 	_validate_color(tunables.body_color, "body_color", label, errors)
 

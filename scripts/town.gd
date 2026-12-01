@@ -2,7 +2,8 @@ extends "res://scripts/simulation/level_simulation.gd"
 
 ## A seeded coastal town blockout: plaza with an animated fountain, market
 ## street, two climbable towers, piers over the water, and a field strip.
-## The occupying force is fixed; clearing all thirteen enemies ends the run.
+## The occupying force is fixed at fifteen enemies across four district
+## identities; clearing them all ends the run.
 
 const BuildingKit = preload("res://scripts/building_kit.gd")
 const FriendlyBlobScript = preload("res://scripts/friendly_blob.gd")
@@ -47,26 +48,29 @@ const TRAINING_DUMMY_POSITIONS := [
 const PLAZA_GRUNT_SPAWNS := [
 	Vector3(3.0, 0.05, -2.0),
 	Vector3(13.0, 0.05, -2.0),
-	Vector3(8.0, 0.05, -13.0),
 ]
-const PLAZA_BRUTE_SPAWN := Vector3(8.0, 0.05, 1.0)
-## One grunt is posted forward on the east approach as a lone first fight; the
-## other two hold the market street together.
-const MARKET_GRUNT_SPAWNS := [
+const PLAZA_SUMMONER_SPAWN := Vector3(8.0, 0.05, 1.0)
+## The market mixes a fast pincer with a ranged threat and a forward grunt.
+## The forward dagger is the lone first fight on the east approach.
+const MARKET_GRUNT_SPAWN := Vector3(7.0, 0.05, 9.0)
+const MARKET_DAGGER_SPAWNS := [
 	Vector3(26.0, 0.05, 18.0),
-	Vector3(7.0, 0.05, 9.0),
 	Vector3(10.0, 0.05, 14.0),
 ]
+const MARKET_ARCHER_SPAWN := Vector3(30.0, 0.05, 12.0)
 const DOCKS_GRUNT_SPAWNS := [
 	Vector3(-20.0, 0.25, 30.0),
 	Vector3(-4.0, 0.25, 30.0),
 ]
 const DOCKS_BRUTE_SPAWN := Vector3(-12.0, 0.05, 23.0)
+## Ground level with a clear lane down the waterfront, so it can kite.
+const DOCKS_ARCHER_SPAWN := Vector3(-18.0, 0.05, 21.0)
 const FIELD_GRUNT_SPAWNS := [
 	Vector3(38.0, 0.05, -22.0),
-	Vector3(46.0, 0.05, -17.0),
 ]
 const FIELD_BRUTE_SPAWN := Vector3(40.0, 0.05, -26.0)
+const FIELD_ARCHER_SPAWN := Vector3(33.0, 0.05, -18.0)
+const FIELD_DAGGER_SPAWN := Vector3(43.0, 0.05, -17.0)
 
 const HOUSE_LAYOUT := [
 	[Vector3(-30.0, 0.0, -30.0), 0.0, Vector2(6.0, 5.0)],
@@ -469,13 +473,22 @@ func get_player_spawn_position(slot_id: int) -> Vector3:
 func _layout_spawns() -> void:
 	if spawn_local_player:
 		spawn_player_slot(0, PLAYER_SPAWN)
-	spawn_grunt_group("PlazaGrunt", PLAZA_GRUNT_SPAWNS)
-	spawn_grunt_group("MarketGrunt", MARKET_GRUNT_SPAWNS)
-	spawn_grunt_group("DocksGrunt", DOCKS_GRUNT_SPAWNS)
-	spawn_grunt_group("FieldGrunt", FIELD_GRUNT_SPAWNS)
-	spawn_enemy("PlazaBrute", PLAZA_BRUTE_SPAWN, true)
-	spawn_enemy("DocksBrute", DOCKS_BRUTE_SPAWN, true)
-	spawn_enemy("FieldBrute", FIELD_BRUTE_SPAWN, true)
+	# Plaza: the summoner boss plus a grunt honour guard.
+	spawn_enemy("PlazaSummoner", PLAZA_SUMMONER_SPAWN, "summoner")
+	spawn_enemy_group("PlazaGrunt", PLAZA_GRUNT_SPAWNS, "grunt")
+	# Market: two dagger skirmishers, an archer, and one grunt.
+	spawn_enemy_group("MarketDagger", MARKET_DAGGER_SPAWNS, "dagger")
+	spawn_enemy("MarketArcher", MARKET_ARCHER_SPAWN, "archer")
+	spawn_enemy("MarketGrunt1", MARKET_GRUNT_SPAWN, "grunt")
+	# Docks: open-ground archer pressure behind grunts and a brute.
+	spawn_enemy("DocksArcher", DOCKS_ARCHER_SPAWN, "archer")
+	spawn_enemy_group("DocksGrunt", DOCKS_GRUNT_SPAWNS, "grunt")
+	spawn_enemy("DocksBrute", DOCKS_BRUTE_SPAWN, "brute")
+	# Fields: the mixed fight that teaches target priority.
+	spawn_enemy("FieldArcher", FIELD_ARCHER_SPAWN, "archer")
+	spawn_enemy("FieldDagger", FIELD_DAGGER_SPAWN, "dagger")
+	spawn_enemy_group("FieldGrunt", FIELD_GRUNT_SPAWNS, "grunt")
+	spawn_enemy("FieldBrute", FIELD_BRUTE_SPAWN, "brute")
 
 
 func _process(delta: float) -> void:

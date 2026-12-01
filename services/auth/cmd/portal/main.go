@@ -24,6 +24,7 @@ import (
 	"github.com/bestusecase/rpg-godot/services/auth/internal/config"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/database"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/email"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/gamesession"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/health"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/portal"
@@ -122,7 +123,15 @@ func run(args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configure character service: %w", err)
 	}
-	accountAPI := api.New(accounts, characters, logger)
+	games, err := gamesession.New(gamesession.Options{
+		DB:     db,
+		Clock:  clock.Real{},
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("configure game session service: %w", err)
+	}
+	accountAPI := api.New(accounts, characters, games, logger)
 
 	mux := http.NewServeMux()
 	mux.Handle("/health", healthHandler)

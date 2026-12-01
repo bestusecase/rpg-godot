@@ -83,7 +83,7 @@ func _run() -> void:
 
 func _test_stable_ids(registry) -> void:
 	var all_ids: Array = registry.get_ids()
-	_check(all_ids.size() == 17, "registry contains all 17 manifest entries")
+	_check(all_ids.size() == 20, "registry contains all 20 manifest entries")
 	var seen: Dictionary = {}
 	for id in all_ids:
 		var stable_id := String(id)
@@ -126,8 +126,8 @@ func _test_discovered_resources(registry) -> void:
 		"the 1 checked-in PlayerTunables resource has a stable ID (got %d)" % player_ids.size()
 	)
 	_check(
-		enemy_ids.size() == 2,
-		"both checked-in EnemyTunables resources have stable IDs (got %d)" % enemy_ids.size()
+		enemy_ids.size() == 5,
+		"all 5 checked-in EnemyTunables resources have stable IDs (got %d)" % enemy_ids.size()
 	)
 	_check(
 		_same_ids(disk_weapons, weapon_ids),
@@ -427,7 +427,7 @@ func _test_tunables(registry) -> void:
 		)
 		_check(player.vertical_hit_band == 1.2, "player tunables preserve the vertical hit band")
 
-	for enemy_id in ["grunt", "brute"]:
+	for enemy_id in ["grunt", "brute", "dagger", "archer", "summoner"]:
 		var enemy: EnemyTunables = registry.get_enemy_tunables(enemy_id)
 		_check(enemy != null, "enemy tunables '%s' resolve by stable ID" % enemy_id)
 		if enemy == null:
@@ -455,6 +455,27 @@ func _test_tunables(registry) -> void:
 		"brute tunables preserve light-stun immunity"
 	)
 	_check(brute != null and brute.body_height == 2.6, "brute tunables preserve body height")
+
+	var dagger: EnemyTunables = registry.get_enemy_tunables("dagger")
+	_check(dagger != null and dagger.max_health == 40.0, "dagger tunables preserve max health")
+	_check(dagger != null and dagger.move_speed == 5.8, "dagger tunables preserve move speed")
+	_check(dagger != null and dagger.behavior == "melee", "dagger is a melee archetype")
+	_check(dagger != null and dagger.weapon_kind == "dagger", "dagger carries the dagger prop")
+
+	var archer: EnemyTunables = registry.get_enemy_tunables("archer")
+	_check(archer != null and archer.max_health == 55.0, "archer tunables preserve max health")
+	_check(archer != null and archer.attack_range == 14.0, "archer tunables preserve ranged reach")
+	_check(archer != null and archer.behavior == "archer", "archer is an archer archetype")
+	_check(archer != null and archer.weapon_kind == "bow", "archer carries the bow prop")
+	_check(archer != null and archer.preferred_range == 10.0, "archer preserves its hold distance")
+
+	var summoner: EnemyTunables = registry.get_enemy_tunables("summoner")
+	_check(summoner != null and summoner.max_health == 150.0, "summoner tunables preserve max health")
+	_check(summoner != null and summoner.behavior == "summoner", "summoner is a summoner archetype")
+	_check(summoner != null and summoner.summon_interval == 5.0, "summoner preserves its summon interval")
+	_check(summoner != null and summoner.max_summons == 4, "summoner preserves its minion cap")
+	_check(summoner != null and summoner.weapon_kind == "staff", "summoner carries the staff prop")
+	_check(summoner != null and summoner.wear_hat, "summoner wears the cone hat")
 
 
 func _test_server_client_agreement(server_registry) -> void:
@@ -525,7 +546,11 @@ func _test_server_client_agreement(server_registry) -> void:
 				or server_enemy.attack_range != client_enemy.attack_range
 				or server_enemy.windup_time != client_enemy.windup_time
 				or server_enemy.aggro_radius != client_enemy.aggro_radius
-				or server_enemy.leash_radius != client_enemy.leash_radius
+				or server_enemy.behavior != client_enemy.behavior
+				or server_enemy.preferred_range != client_enemy.preferred_range
+				or server_enemy.summon_interval != client_enemy.summon_interval
+				or server_enemy.max_summons != client_enemy.max_summons
+				or server_enemy.weapon_kind != client_enemy.weapon_kind
 				or server_enemy.body_height != client_enemy.body_height
 			):
 				same_data = false
@@ -713,6 +738,9 @@ func _test_invalid_manifests() -> void:
 			"aggro_radius must be > 0",
 			"body_height must be > 0",
 			"body_color must be in [0, 1]",
+			"behavior must be one of",
+			"summon_interval must be > 0",
+			"max_summons must be >= 0",
 		]
 	)
 
@@ -826,6 +854,9 @@ func _write_invalid_enemy_tunables_resource() -> String:
 	invalid.aggro_radius = -1.0
 	invalid.body_height = 0.0
 	invalid.body_color = Color(2.0, 0.0, 0.0, 1.0)
+	invalid.behavior = "flyer"
+	invalid.summon_interval = -1.0
+	invalid.max_summons = -1
 	var error := ResourceSaver.save(invalid, TEMP_INVALID_ENEMY_PATH)
 	if error != OK:
 		_check(false, "could not generate invalid enemy tunables: %s" % error_string(error))

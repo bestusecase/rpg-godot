@@ -37,6 +37,9 @@ const STORM_MARKER_RAY_STEPS := 12
 ## A wall jump starts from a wall slide, not from brushing a wall while still
 ## rising. This keeps the normal double jump usable next to tier walls.
 const WALL_JUMP_MIN_FALL_SPEED := 2.0
+## A no-input air dodge keeps its horizontal momentum above this speed; a
+## near-vertical jump falls back to the ground dodge's backstep instead.
+const AIR_DODGE_MOMENTUM_MIN_SPEED := 1.0
 
 ## Standard starting loadout, resolved through the validated ContentRegistry by
 ## LevelSimulation before each player's _ready. The order also defines the swap
@@ -763,10 +766,9 @@ func _handle_actions() -> void:
 	if _try_jump():
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
-		if not (_attack_active and _attack_phase == AttackPhase.ACTIVE):
-			_start_dodge(move_dir)
-			return
+	if _action_just_pressed("dodge") and _can_dodge():
+		_start_dodge(move_dir)
+		return
 
 	if _try_start_skill():
 		return
@@ -1020,7 +1022,7 @@ func _process_storm_aim(delta: float) -> void:
 		_try_jump()
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and _can_dodge():
 		_cancel_storm_aim()
 		_start_dodge(_input_dir())
 		return
@@ -1145,7 +1147,7 @@ func _process_skill(delta: float) -> void:
 		_try_jump()
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and _can_dodge():
 		if _skill_cancelable():
 			_start_dodge(_input_dir())
 			return
@@ -1759,6 +1761,11 @@ func _has_dodge_charge() -> bool:
 	return _dodge_charges > 0 and _dodge_cooldown <= 0.0
 
 
+## Every dodge entry point shares the charge, gate, and committed-frame rules.
+func _can_dodge() -> bool:
+	return _has_dodge_charge() and not _is_attack_committed()
+
+
 ## One shared timer refills charges one at a time. It keeps running while the
 ## player dodges, uses skills, or is airborne, and pauses once charges are full.
 func _tick_dodge_recharge(delta: float) -> void:
@@ -1783,7 +1790,13 @@ func _start_dodge(move_dir: Vector3) -> void:
 	_cancel_attack()
 	_cancel_air_slash()
 	_cancel_skill()
-	_dodge_dir = move_dir.normalized() if move_dir.length_squared() > 0.001 else -_flat_camera_forward()
+	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
+	if move_dir.length_squared() > 0.001:
+		_dodge_dir = move_dir
+	elif not is_on_floor() and horizontal.length() > AIR_DODGE_MOMENTUM_MIN_SPEED:
+		_dodge_dir = horizontal
+	else:
+		_dodge_dir = -_flat_camera_forward()
 	_dodge_dir.y = 0.0
 	_dodge_dir = _dodge_dir.normalized()
 	_dodge_timer = dodge_duration
@@ -1791,18 +1804,29 @@ func _start_dodge(move_dir: Vector3) -> void:
 	_dodge_cooldown = dodge_cooldown_time
 	_dodge_charges = maxi(_dodge_charges - 1, 0)
 	_invuln_timer = dodge_iframes
-	velocity = _dodge_dir * _dodge_peak_speed()
+	var speed := _dodge_peak_speed()
+	velocity.x = _dodge_dir.x * speed
+	velocity.z = _dodge_dir.z * speed
 	visual.rotation.y = _yaw_for_dir(_dodge_dir)
 
 
+## The dodge keeps its horizontal speed for the whole duration, including a
+## touchdown mid-flight. Airborne, vertical velocity is preserved and gravity
+## keeps acting, so the move follows the jump arc instead of hovering.
 func _process_dodge(delta: float) -> void:
 	_dodge_timer -= delta
-	velocity.y = 0.0
+	if is_on_floor():
+		velocity.y = -0.5
+	else:
+		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
 	move_and_slide()
 
 	if _dodge_timer <= 0.0:
 		state = State.NORMAL
-		if _sprinting(_input_dir()):
+		if not is_on_floor():
+			# Keep both components so air control, drag, and gravity take over.
+			pass
+		elif _sprinting(_input_dir()):
 			# Keep the dodge's momentum and let _move ease it down to sprint
 			# speed. Zeroing here is what produced the stop before sprinting.
 			velocity = _dodge_dir * _dodge_peak_speed()
@@ -2252,6 +2276,123 @@ func get_active_skill_set_id() -> StringName:
 		if weapon != null:
 			active_set = weapon.skills
 	return active_set.id if active_set != null else &""
+
+
+## Applies the account's body colour to the existing body material. A standalone
+## editor body keeps its default; the game server sets this from the validated
+## character identity before the client sees the world.
+func set_body_color(color: Color) -> void:
+	_base_body_color = color
+	if _body_mat != null:
+		_body_mat.albedo_color = color
+
+
+## Captures only durable gameplay state for persistence. Combo counters,
+## animation phases, input buffers, velocity, and other transient presentation
+## state deliberately never appear here. Cooldown and dodge timers are converted
+## to absolute Unix-millisecond deadlines so a restart does not restart them.
+func capture_persistent_state(now_ms: int) -> Dictionary:
+	var cooldowns := {}
+	for weapon_index in range(weapons.size()):
+		if weapon_index >= _weapon_cooldowns.size():
+			continue
+		var weapon: WeaponDef = weapons[weapon_index]
+		if weapon == null or weapon.skills == null:
+			continue
+		var timers: Array = _weapon_cooldowns[weapon_index]
+		for slot in range(mini(timers.size(), weapon.skills.skills.size())):
+			var remaining := float(timers[slot])
+			if remaining <= 0.001:
+				continue
+			var skill: SkillDef = weapon.skills.skills[slot]
+			if skill == null or String(skill.id).is_empty():
+				continue
+			cooldowns[String(skill.id)] = now_ms + int(remaining * 1000.0)
+	return {
+		"health": snappedf(health, 0.1),
+		"position": [
+			snappedf(global_position.x, 0.01),
+			snappedf(global_position.y, 0.01),
+			snappedf(global_position.z, 0.01),
+		],
+		"equipped_weapon_id": String(get_active_weapon_id()),
+		"skill_cooldowns": cooldowns,
+		"dodge_charges": _dodge_charges,
+		"dodge_recharge_at_ms": (
+			now_ms + int(maxf(0.0, dodge_charge_time - _dodge_recharge_timer) * 1000.0)
+			if _dodge_charges < dodge_max_charges
+			else 0
+		),
+		"dodge_cooldown_at_ms": (
+			now_ms + int(_dodge_cooldown * 1000.0) if _dodge_cooldown > 0.0 else 0
+		),
+	}
+
+
+## Restores durable state captured by `capture_persistent_state`. The equipped
+## weapon is resolved through the validated registry; an unknown ID leaves the
+## spawn loadout intact. Health is clamped to a live value because death and the
+## dead archive are a separate ticket.
+func apply_persistent_state(
+	state: Dictionary, registry: ContentRegistry, now_ms: int
+) -> void:
+	var weapon_id := str(state.get("equipped_weapon_id", ""))
+	if not weapon_id.is_empty() and registry != null:
+		apply_content_loadout(registry, DEFAULT_WEAPON_IDS, StringName(weapon_id))
+
+	var desired_health := float(state.get("health", max_health))
+	if not is_finite(desired_health) or desired_health <= 0.0:
+		desired_health = max_health
+	health = clampf(desired_health, 1.0, max_health)
+	_combat_timer = 0.0
+	health_changed.emit(health, max_health)
+
+	var position: Variant = state.get("position", [])
+	if typeof(position) == TYPE_ARRAY and position.size() == 3:
+		var restored := Vector3(
+			float(position[0]), float(position[1]), float(position[2])
+		)
+		if restored.is_finite():
+			global_position = restored
+			velocity = Vector3.ZERO
+
+	_dodge_charges = clampi(int(state.get("dodge_charges", dodge_max_charges)), 0, dodge_max_charges)
+	var recharge_at := int(state.get("dodge_recharge_at_ms", 0))
+	_dodge_recharge_timer = 0.0
+	if _dodge_charges < dodge_max_charges and recharge_at > 0:
+		# The stored value is the absolute completion time of the next charge.
+		# Clamping to one charge interval means a deadline that passed while the
+		# character was offline grants at most the next charge, not a burst.
+		var remaining := float(recharge_at - now_ms) / 1000.0
+		_dodge_recharge_timer = clampf(
+			dodge_charge_time - remaining, 0.0, maxf(dodge_charge_time, 0.0)
+		)
+	var cooldown_at := int(state.get("dodge_cooldown_at_ms", 0))
+	_dodge_cooldown = maxf(0.0, float(cooldown_at - now_ms) / 1000.0)
+
+	if is_node_ready() and not _weapon_cooldowns.is_empty():
+		var deadlines: Variant = state.get("skill_cooldowns", {})
+		if typeof(deadlines) == TYPE_DICTIONARY:
+			for weapon_index in range(weapons.size()):
+				if weapon_index >= _weapon_cooldowns.size():
+					continue
+				var weapon: WeaponDef = weapons[weapon_index]
+				if weapon == null or weapon.skills == null:
+					continue
+				var timers: Array = _weapon_cooldowns[weapon_index]
+				for slot in range(mini(timers.size(), weapon.skills.skills.size())):
+					var skill: SkillDef = weapon.skills.skills[slot]
+					if skill == null:
+						continue
+					var key := String(skill.id)
+					if deadlines.has(key):
+						timers[slot] = maxf(
+							0.0, float(int(deadlines[key]) - now_ms) / 1000.0
+						)
+		_skill_cooldowns = _weapon_cooldowns[active_weapon_index]
+		_emit_skill_state()
+
+	_emit_dodge_state()
 
 
 ## Captures only the equipped weapon stable ID. The weapon list and its order

@@ -50,6 +50,14 @@ func _run() -> void:
 	await _test_hotbar()
 	await _test_dodge_iframes()
 	await _test_dodge_charges()
+	await _test_air_dodge_charge_and_vertical()
+	await _test_air_dodge_directions()
+	await _test_air_dodge_air_slash_frames()
+	await _test_air_dodge_touchdown()
+	await _test_air_dodge_exit()
+	await _test_air_dodge_gate_and_charges()
+	await _test_air_dodge_jump_interaction()
+	await _test_air_dodge_skill_rules()
 	await _test_dodge_into_sprint()
 	await _test_health_regen()
 	await _test_enemy_attack()
@@ -92,7 +100,7 @@ func _run() -> void:
 	await _test_awareness_aggro()
 	await _test_damage_provokes()
 	await _test_awareness_los_give_up()
-	await _test_awareness_leash_return()
+	await _test_awareness_no_leash()
 	await _test_vertical_return_to_post()
 	await _test_attack_cover()
 	await _test_enemy_attack_cover()
@@ -619,6 +627,255 @@ func _test_dodge_charges() -> void:
 	_check(hud.dodge_pips.charges == 2, "HUD shows both charges when full")
 
 	player.dodge_charge_time = default_charge_time
+
+
+func _test_air_dodge_charge_and_vertical() -> void:
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 4.0, 0.0))
+	player.velocity = Vector3(0.0, 4.0, 0.0)
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "air dodge starts midair")
+	_check(player.get_dodge_charges() == 1, "air dodge spends one shared charge")
+	_check(hud.dodge_pips.charges == 1, "HUD pips drop after an air dodge")
+	player.take_damage(10.0, Vector3.ZERO)
+	_check(player.health == 100.0, "air dodge grants the same i-frames as the ground dodge")
+	_check(
+		player.velocity.y > 1.0 and player.velocity.y < 4.0,
+		"air dodge keeps the launch's upward velocity (vy=%.2f)" % player.velocity.y
+	)
+	var before: float = player.velocity.y
+	await _wait(0.1)
+	_check(
+		player.velocity.y < before - 1.0,
+		"gravity keeps acting during the air dodge (vy=%.2f)" % player.velocity.y
+	)
+	_check(not player.is_on_floor(), "player is still airborne during the air dodge")
+	_check(
+		Vector2(player.velocity.x, player.velocity.z).length() > 10.0,
+		"air dodge uses the shared dodge speed"
+	)
+	await _wait(0.4)
+
+
+func _test_air_dodge_directions() -> void:
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 4.0, 0.0))
+	Input.action_press("move_right")
+	await _press_action_frames("dodge")
+	Input.action_release("move_right")
+	_check(player.state == PlayerScript.State.DODGE, "air dodge starts from stick input")
+	_check(player.velocity.x > 10.0, "stick input sets the air-dodge direction (vx=%.1f)" % player.velocity.x)
+	_check(
+		absf(player.velocity.z) < 4.0,
+		"stick input keeps the air dodge horizontal (vz=%.1f)" % player.velocity.z
+	)
+	await _wait(0.4)
+
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 5.0, 0.0))
+	player.velocity = Vector3(-6.0, 0.0, 0.0)
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "no-input air dodge starts")
+	_check(player.velocity.x < -10.0, "no-input air dodge follows horizontal momentum (vx=%.1f)" % player.velocity.x)
+	_check(
+		absf(player.velocity.z) < 4.0,
+		"momentum air dodge stays on its horizontal heading (vz=%.1f)" % player.velocity.z
+	)
+	await _wait(0.4)
+
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 5.0, 0.0))
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "no-input backstep air dodge starts")
+	_check(
+		player.velocity.z > 10.0,
+		"no-input, no-momentum air dodge backsteps from the camera (vz=%.1f)" % player.velocity.z
+	)
+	_check(
+		absf(player.velocity.x) < 4.0,
+		"backstep air dodge stays flat (vx=%.1f)" % player.velocity.x
+	)
+	await _wait(0.4)
+
+	# The ground dodge keeps its original input-then-backstep rule; momentum
+	# only steers an airborne dodge.
+	await _reset_all()
+	player.velocity = Vector3(6.0, 0.0, 0.0)
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "ground dodge starts with no stick input")
+	_check(
+		player.velocity.z > 10.0 and absf(player.velocity.x) < 4.0,
+		"ground dodge backsteps instead of following momentum"
+	)
+	await _wait(0.4)
+
+
+func _test_air_dodge_air_slash_frames() -> void:
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 4.0, 0.0))
+	await _tap("attack")
+	await _wait(0.08)
+	_check(
+		player._air_slash_active and player._air_slash_phase == PlayerScript.AttackPhase.ACTIVE,
+		"air slash reaches its active frames before the dodge test"
+	)
+	await _press_action_frames("dodge")
+	_check(player.state != PlayerScript.State.DODGE, "dodge is refused during air-slash active frames")
+	_check(player.get_dodge_charges() == 2, "a refused air-slash dodge spends no charge")
+	await _wait(0.5)
+
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 4.0, 0.0))
+	await _tap("attack")
+	_check(player._air_slash_active, "air slash starts before the windup dodge")
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "dodge is allowed during air-slash windup")
+	_check(not player._air_slash_active, "air dodge cancels the air slash during windup")
+	_check(player.get_dodge_charges() == 1, "windup-cancel dodge spends one charge")
+	await _wait(0.4)
+
+
+func _test_air_dodge_touchdown() -> void:
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 0.25, 0.0))
+	_check(not player.is_on_floor(), "touchdown test starts just above the floor")
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "touchdown dodge starts in the air")
+	var landed := false
+	for _i in range(30):
+		await get_tree().physics_frame
+		if player.is_on_floor():
+			landed = true
+			break
+	_check(landed, "player touches down during the air dodge")
+	_check(player.state == PlayerScript.State.DODGE, "dodge continues after touching down early")
+	_check(
+		Vector2(player.velocity.x, player.velocity.z).length() > 10.0,
+		"touchdown keeps the dodge's horizontal slide"
+	)
+	var ended := false
+	for _i in range(30):
+		await get_tree().physics_frame
+		if player.state == PlayerScript.State.NORMAL:
+			ended = true
+			break
+	_check(ended, "touchdown dodge ends on its normal timer")
+	await _wait(0.2)
+
+
+func _test_air_dodge_exit() -> void:
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 8.0, 0.0))
+	player.velocity = Vector3(6.0, 0.0, 0.0)
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "air-dodge exit test starts a dodge")
+	var deadline := Time.get_ticks_msec() + 1000
+	while player.state == PlayerScript.State.DODGE and Time.get_ticks_msec() < deadline:
+		await get_tree().physics_frame
+	_check(player.state == PlayerScript.State.NORMAL, "air dodge returns to normal movement")
+	_check(not player.is_on_floor(), "air-dodge exit happens in the air")
+	var exit_speed := Vector2(player.velocity.x, player.velocity.z).length()
+	_check(exit_speed > 10.0, "air-dodge exit keeps its horizontal speed (%.1f m/s)" % exit_speed)
+	await _wait(0.2)
+	var later_speed := Vector2(player.velocity.x, player.velocity.z).length()
+	_check(later_speed < exit_speed, "air drag reduces the carried speed after the dodge")
+	await _wait(0.4)
+
+
+func _test_air_dodge_gate_and_charges() -> void:
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 8.0, 0.0))
+	player._dodge_cooldown = 0.0
+	await _press_action_frames("dodge")
+	_check(player.get_dodge_charges() == 1, "first air dodge spends one charge")
+	await _press_action_frames("dodge")
+	_check(player.get_dodge_charges() == 1, "the 0.5 s gate blocks an immediate air dodge")
+	_check(player._dodge_cooldown > 0.0, "the shared gate runs after an air dodge")
+	await _wait(0.5)
+	await _press_action_frames("dodge")
+	_check(player.get_dodge_charges() == 0, "both charges can be spent in one airtime")
+	_check(hud.dodge_pips.charges == 0, "HUD shows both air-dodge charges spent")
+	await _wait(0.3)
+
+	await _place_airborne(Vector3(0.0, 6.0, 0.0))
+	player._dodge_cooldown = 0.0
+	await _press_action_frames("dodge")
+	_check(player.state != PlayerScript.State.DODGE, "air dodge is blocked at zero charges")
+	_check(player.get_dodge_charges() == 0, "zero-charge air dodge spends nothing")
+	await _wait(0.3)
+
+
+func _test_air_dodge_jump_interaction() -> void:
+	await _reset_all()
+	await _tap("jump")
+	await _wait(0.2)
+	_check(player.get_air_jumps_left() == 1, "jump leaves the air jump available")
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "air dodge starts after a jump")
+	_check(player.get_air_jumps_left() == 1, "air dodge does not refresh or consume the air jump")
+	await _press_action_frames("jump")
+	_check(player.state == PlayerScript.State.DODGE, "jump is unavailable during an air dodge")
+	await _wait(0.3)
+	_check(player.get_air_jumps_left() == 1 or player.is_on_floor(), "air jump survives the air dodge")
+	await _wait(0.6)
+
+	await _reset_all()
+	await _tap("jump")
+	await _wait(0.2)
+	await _tap("jump")
+	_check(player.get_air_jumps_left() == 0, "double jump consumes the air jump")
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "air dodge starts after the air jump is spent")
+	_check(player.get_air_jumps_left() == 0, "air dodge does not refresh a spent air jump")
+	await _wait(0.8)
+
+
+func _test_air_dodge_skill_rules() -> void:
+	# The dash skill refuses the dodge.
+	await _reset_all()
+	player._skill_cooldowns[0] = 0.0
+	await _press("skill_1")
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.SKILL, "dash skill refuses an air dodge input")
+	_check(player.get_dodge_charges() == 2, "a refused dash-skill dodge spends no charge")
+	await _wait(0.4)
+
+	# The jump-slam dive refuses the dodge.
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 5.0, 0.0))
+	player._skill_cooldowns[3] = 0.0
+	await _tap("skill_4")
+	_check(player.state == PlayerScript.State.SKILL, "airborne jump slam starts its dive")
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.SKILL, "jump-slam dive refuses the air dodge")
+	_check(player.get_dodge_charges() == 2, "a refused jump-slam dodge spends no charge")
+	await _wait(1.0)
+
+	# A cancelable skill is cancelled by the air dodge.
+	await _reset_all()
+	await _place_airborne(Vector3(0.0, 5.0, 0.0))
+	player._skill_cooldowns[4] = 0.0
+	await _tap("skill_5")
+	_check(player.state == PlayerScript.State.SKILL, "charged sweep starts midair")
+	await _press_action_frames("dodge")
+	_check(player.state == PlayerScript.State.DODGE, "air dodge cancels a cancelable skill midair")
+	_check(player.get_active_skill_slot() == -1, "cancelled skill slot is cleared")
+	_check(player.get_dodge_charges() == 1, "skill-cancel dodge spends one charge")
+	await _wait(0.4)
+
+	# Storm aiming is cancelled by the air dodge.
+	await _reset_all()
+	await _select_bow()
+	await _place_airborne(Vector3(0.0, 5.0, 0.0))
+	player._skill_cooldowns[2] = 0.0
+	await _tap("skill_3")
+	_check(player.is_storm_aiming(), "storm aiming starts midair")
+	await _press_action_frames("dodge")
+	_check(not player.is_storm_aiming(), "air dodge cancels storm aiming")
+	_check(player.state == PlayerScript.State.DODGE, "air dodge starts from storm aiming")
+	await _wait(0.4)
+
+	await _reset_all()
 
 
 func _test_dodge_into_sprint() -> void:
@@ -2704,8 +2961,9 @@ func _test_damage_provokes() -> void:
 	witness.set_physics_process(false)
 	_park_all_except([grunt])
 
-	# 2. A provoked enemy ignores the 15 m post leash while it can see the
-	# player. It is hit without sight, then sight is restored outside the leash.
+	# 2. A provoked enemy keeps chasing while it can see the player, no matter
+	# how far the chase has been pulled from its post. It is hit without sight,
+	# then sight is restored outside the old 15 m post radius.
 	# A zero move speed keeps the enemy at its post so the sight line is stable.
 	_stage_enemy(grunt, Vector3(12.0, 0.05, 17.5), EnemyScript.State.IDLE, true, 0.0)
 	grunt._provoked = false
@@ -2713,16 +2971,16 @@ func _test_damage_provokes() -> void:
 	player.global_position = Vector3(12.0, 0.05, 22.5)
 	player.velocity = Vector3.ZERO
 	await _wait(0.15)
-	_check(not grunt._has_line_of_sight(), "leash setup starts without line of sight")
+	_check(not grunt._has_line_of_sight(), "long-chase setup starts without line of sight")
 	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
 	player.global_position = Vector3(-11.0, 0.05, 22.5)
 	await _wait(0.6)
 	_check(grunt._has_line_of_sight(), "line of sight is restored")
 	_check(
-		grunt.get_post_position().distance_to(player.global_position) > grunt.leash_radius,
-		"the player is beyond the 15 m leash"
+		grunt.get_post_position().distance_to(player.global_position) > 15.0,
+		"the player is beyond the old 15 m post radius"
 	)
-	_check(grunt.is_aggroed() and grunt._provoked, "a provoked enemy ignores the 15 m leash")
+	_check(grunt.is_aggroed(), "an engaged enemy keeps chasing beyond the old post radius")
 	grunt.set_physics_process(false)
 
 	# 3. Hits refresh the give-up clock while line of sight is broken. The
@@ -2823,28 +3081,44 @@ func _test_awareness_los_give_up() -> void:
 	grunt.set_physics_process(false)
 
 
-func _test_awareness_leash_return() -> void:
+func _test_awareness_no_leash() -> void:
 	var grunt: Node = _enemy("Grunt1")
 	_stage_enemy(grunt, Vector3(21.5, 0.05, 0.0), EnemyScript.State.IDLE, true)
 	player.global_position = Vector3(21.5, 0.05, 9.0)
 	player.velocity = Vector3.ZERO
 	await _wait(0.3)
-	_check(grunt.is_aggroed(), "enemy aggros before the leash test")
+	_check(grunt.is_aggroed(), "enemy aggros before the no-leash test")
 
+	# Keep line of sight while moving the player far past the old post radius.
 	player.global_position = Vector3(21.5, 0.05, 16.5)
-	await _wait(0.4)
-	_check(not grunt.is_aggroed(), "enemy leashes when the player leaves a 15 m radius")
-
-	await _wait(1.5)
-	_check(grunt.is_idle(), "enemy idles after returning to post")
+	await _wait(0.6)
+	_check(grunt._has_line_of_sight(), "line of sight holds beyond the old post radius")
+	_check(grunt.is_aggroed(), "enemy keeps chasing past the old 15 m post radius")
 	_check(
-		grunt.global_position.distance_to(grunt.get_post_position()) < 1.2,
-		"enemy returns to its post"
+		grunt.get_post_position().distance_to(player.global_position) > 15.0,
+		"the chase has left the old post radius"
 	)
 
-	player.global_position = Vector3(21.5, 0.05, 8.0)
-	await _wait(0.4)
-	_check(grunt.is_aggroed(), "enemy re-aggros after returning")
+	# With sight broken, it holds aggro until give_up_time then disengages.
+	_stage_enemy(grunt, Vector3(12.0, 0.05, 17.5), EnemyScript.State.CHASE, true, 0.0)
+	grunt.set_post(grunt.global_position)
+	grunt._lost_sight_time = 0.0
+	player.global_position = Vector3(12.0, 0.05, 22.5)
+	await _wait(0.15)
+	_check(not grunt._has_line_of_sight(), "cover breaks line of sight")
+	await _wait(2.5)
+	_check(
+		grunt.is_aggroed(),
+		"enemy is still chasing before three seconds without line of sight"
+	)
+	await _wait(0.7)
+	_check(
+		not grunt.is_aggroed(),
+		"enemy disengages only after three seconds without line of sight"
+	)
+	_check(grunt.is_idle(), "enemy returns to idle after losing sight")
+
+	grunt.move_speed = 3.6
 	grunt.set_physics_process(false)
 
 
@@ -3204,6 +3478,21 @@ func _press(action: StringName) -> void:
 	Input.action_press(action)
 	await _wait(0.1)
 	Input.action_release(action)
+	await _wait(0.05)
+
+
+func _press_action_frames(action: StringName) -> void:
+	Input.action_press(action)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	Input.action_release(action)
+	await _wait(0.02)
+
+
+func _place_airborne(pos: Vector3) -> void:
+	player.global_position = pos
+	player.velocity = Vector3.ZERO
+	player.state = PlayerScript.State.NORMAL
 	await _wait(0.05)
 
 

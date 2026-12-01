@@ -265,6 +265,15 @@ The admin socket default is disabled (`-1`). Enable it explicitly:
   --auth-url=http://127.0.0.1:8081
 ```
 
+## Systemd health timer
+
+The online deployment runs `ops status --config /etc/rpg-godot/ops.json --json`
+from `rpg-godot-healthcheck.timer` once a minute. The timer's oneshot unit
+propagates the CLI exit code, so a degraded surface or an unknown player count
+marks the health unit failed and is visible in `systemctl` and journald. The
+timer never substitutes a default status. See
+[`docs/DEPLOYMENT.md`](../../docs/DEPLOYMENT.md#health-checks).
+
 ## Tests
 
 ```sh

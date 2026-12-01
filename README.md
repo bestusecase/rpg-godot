@@ -10,6 +10,7 @@ An open-world, classless action RPG built in Godot.
 - [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.
 - [Content manifest](docs/CONTENT_MANIFEST.md) — stable IDs, validation, compatibility, and the `.tres` content pack.
 - [Data deploy worker](services/data-deploy/README.md) — pull-only polling, staging, validation, atomic activation, status, and rollback.
+- [Systemd and Caddy deployment](docs/DEPLOYMENT.md) — unit topology, automatic TLS/WSS, operator runbook, and local deployment tests.
 - [Ops status and control CLI](services/ops/README.md) — fail-closed player count, health/autosave/migration/content/deploy status, and local service control.
 - [Dedicated server and WSS](docs/NETWORKING.md) — server/client modes, handshake, channels, limits, and the process harness.
 - [Player launcher](docs/LAUNCHER.md) — Go navigation shell, registration/verification commands, local IPC handoff, threat model, and build commands.

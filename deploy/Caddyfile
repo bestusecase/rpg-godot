@@ -1,0 +1,74 @@
+# Public entry point for the RPG Godot stack.
+#
+# Caddy obtains and renews certificates automatically for both hostnames and is
+# the only public listener. Every backend is a loopback address; none of them
+# speaks TLS or is reachable from the internet. The data-deploy worker has no
+# listener at all, so there is no public deployment webhook to route.
+#
+# Set these in the Caddy environment (or leave the example defaults for a
+# syntax check):
+#   RPG_PORTAL_DOMAIN  public auth/portal hostname
+#   RPG_GAME_DOMAIN    public game WebSocket hostname
+#   RPG_TLS_EMAIL      ACME account email
+{
+	email {$RPG_TLS_EMAIL:ops@example.com}
+	# Caddy's admin API stays on loopback only and is never proxied. It is used
+	# by `systemctl reload caddy` to apply this file without dropping sockets.
+	admin 127.0.0.1:2019
+	grace_period 10s
+}
+
+{$RPG_PORTAL_DOMAIN:portal.example.com} {
+	tls {
+		protocols tls1.2 tls1.3
+	}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Defense in depth: even if someone later adds a deploy route, these paths
+	# are never a public activation surface. The worker has no HTTP server.
+	@deploy_webhook path /hooks* /webhook* /deploy* /api/v1/deploy*
+	respond @deploy_webhook 404
+
+	reverse_proxy 127.0.0.1:8081 {
+		header_up X-Real-IP {remote_host}
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 10s
+		}
+	}
+}
+
+{$RPG_GAME_DOMAIN:game.example.com} {
+	tls {
+		protocols tls1.2 tls1.3
+	}
+
+	# The game protocol is WebSocket-only. Upgrade and Connection are forwarded
+	# verbatim; long-lived sockets disable the streaming flush delay and the
+	# transport read/write deadlines so an idle game connection is not cut.
+	reverse_proxy 127.0.0.1:9100 {
+		header_up X-Real-IP {remote_host}
+		header_up Upgrade {http.request.header.Upgrade}
+		header_up Connection {http.request.header.Connection}
+		flush_interval -1
+		# Keep established tunnels alive across a config reload instead of
+		# disconnecting every player at once.
+		stream_close_delay 5m
+
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 0
+			read_timeout 0
+			write_timeout 0
+			keepalive 30s
+		}
+	}
+}

@@ -37,7 +37,10 @@ and palette, plus tree variation, so the same seed produces the same town.
 The player spawns at the east gate, 18 m from the nearest enemy and well clear
 of the water. A market dagger skirmisher is posted forward on the east approach
 as the first fight; the rest of the market mixes a second dagger, an archer, and
-a grunt.
+a grunt. The four co-op entry offsets around that point are also the fallback for
+a reconnect whose saved position is no longer safe: water, the harbour kill
+plane, out-of-bounds points, occupied ground, and mid-air positions all fall
+back to the authoritative slot spawn.
 
 North of the spawn is a three-sided training yard with a friendly blob and
 three static dummies. The dummies keep a health bar that drains under attack
@@ -98,6 +101,7 @@ dies. A reset removes every summoned body and restores the initial roster.
 ```sh
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/reconnect_grace_smoke.tscn
 ```
 
 The town smoke test covers a clean headless load, the safe spawn, the fountain

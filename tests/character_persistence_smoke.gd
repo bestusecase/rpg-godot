@@ -94,6 +94,9 @@ func _start_world() -> void:
 	server = GameServer.new()
 	server.simulation = town
 	server.character_store = store
+	# Persistence is the subject of this scenario. Keep the disconnect grace
+	# short so lease-release assertions do not wait the product ten seconds.
+	server.reconnect_grace_ms = 250
 	add_child(server)
 	var error := server.start({
 		"bind": "127.0.0.1",

@@ -23,6 +23,9 @@ var missing_removals := 0
 var stale_snapshots := 0
 var reuse_violations := 0
 var invalid_records := 0
+## Legitimate same-identity resumes: a reserved actor ID returns after the
+## disconnect grace window instead of being counted as a reuse violation.
+var rejoin_spawns := 0
 
 ## Monotonic never-reuse invariant. Any actor ID at or below this value must
 ## already be active; otherwise the server reused a retired ID.
@@ -92,6 +95,16 @@ func clear() -> void:
 	_actors.clear()
 	_latest_snapshot_seq = -1
 	highest_actor_id_seen = 0
+	records_applied = 0
+	world_states_applied = 0
+	duplicate_records = 0
+	duplicate_spawn_events = 0
+	unknown_actor_events = 0
+	missing_removals = 0
+	stale_snapshots = 0
+	reuse_violations = 0
+	invalid_records = 0
+	rejoin_spawns = 0
 
 
 func get_actor(actor_id: int) -> Actor:
@@ -201,11 +214,17 @@ func apply_event(message: Dictionary, now_ms: int = -1) -> void:
 
 	match event:
 		"spawn":
+			var rejoin := bool(message.get("rejoin", false))
 			if _actors.has(actor_id):
 				duplicate_spawn_events += 1
 			elif actor_id <= highest_actor_id_seen:
-				reuse_violations += 1
-				return
+				# A reserved identity may resume after its reliable despawn even
+				# though the monotonic high-water mark has passed it. Every other
+				# old-ID spawn stays a reuse violation.
+				if not rejoin:
+					reuse_violations += 1
+					return
+				rejoin_spawns += 1
 			_remember_actor_id(actor_id)
 			_upsert(record, int(message.get("seq", -1)), now)
 		"death":
@@ -269,6 +288,7 @@ func summary() -> Dictionary:
 		"missing_removals": missing_removals,
 		"stale_snapshots": stale_snapshots,
 		"reuse_violations": reuse_violations,
+		"rejoin_spawns": rejoin_spawns,
 		"highest_actor_id_seen": highest_actor_id_seen,
 		"invalid_records": invalid_records,
 	}

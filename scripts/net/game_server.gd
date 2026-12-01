@@ -78,6 +78,30 @@ class Connection:
 	var awaiting_respawn := false
 	var death_state: Dictionary = {}
 	var death_captured_ms := 0
+	# Only the hash of the ephemeral reconnect capability is kept. The plaintext
+	# token is sent once in `welcome` and never logged or stored.
+	var reconnect_token_hash := ""
+
+
+## A disconnected character whose slot, stable actor identity, and durable state
+## stay reserved for the reconnect grace window. Only the token hash is kept;
+## the plaintext capability lives solely with the client.
+class ReconnectReservation:
+	extends RefCounted
+
+	var token_hash := ""
+	var reserved_ms := 0
+	var expires_ms := 0
+	var connection_id := 0
+	var slot := -1
+	var actor_id := -1
+	var account_id := -1
+	var character_id := -1
+	var run_token := ""
+	var character: Dictionary = {}
+	var state: Dictionary = {}
+	var name := ""
+	var awaiting_respawn := false
 
 
 @export var bind_address := "127.0.0.1"
@@ -85,6 +109,11 @@ class Connection:
 @export var handshake_timeout := NetProtocol.DEFAULT_HANDSHAKE_TIMEOUT
 @export var tls_cert_path := ""
 @export var tls_key_path := ""
+
+## Disconnect grace. A dropped character keeps its admission slot and stable
+## actor ID for exactly this long. The product default is ten seconds; tests may
+## shorten it to keep persistence scenarios fast.
+@export var reconnect_grace_ms := NetProtocol.RECONNECT_GRACE_MS
 
 ## The server ticks the existing LevelSimulation. A town server supplies the
 ## concrete level; a bare GameServer without a simulation rejects character
@@ -146,7 +175,18 @@ var _metrics := {
 	"combat_duplicates": 0,
 	"player_deaths": 0,
 	"player_respawns": 0,
+	"reconnect_reservations": 0,
+	"reconnect_resumes": 0,
+	"reconnect_expiries": 0,
+	"reconnect_rejections": 0,
+	"reconnect_position_fallbacks": 0,
+	"reconnect_identity_fallbacks": 0,
 }
+
+## Disconnect grace reservations keyed by reconnect-token hash, plus a slot
+## index so the reserved admission slot is never handed to a different player.
+var _reservations: Dictionary = {}
+var _reservation_by_slot: Dictionary = {}
 
 ## Last swing ID assigned to each authoritative player body, keyed by instance
 ## id. Damage reported by an enemy uses it to join the hit to its swing.
@@ -182,6 +222,9 @@ func start(config: Dictionary = {}) -> Error:
 	)
 	tls_cert_path = str(config.get("tls_cert", tls_cert_path))
 	tls_key_path = str(config.get("tls_key", tls_key_path))
+	reconnect_grace_ms = maxi(
+		0, int(config.get("reconnect_grace_ms", reconnect_grace_ms))
+	)
 	if config.has("server_id"):
 		server_id = str(config["server_id"])
 	if character_store != null and not character_store.is_inside_tree():
@@ -226,6 +269,13 @@ func stop() -> void:
 			_destroy_connection(_connections[connection_id], "shutdown")
 	_connections.clear()
 	_sessions.clear()
+	# A server shutdown is not a droppable session: persist and release every
+	# pending reconnect reservation instead of leaving a lease behind.
+	for token_hash in _reservations.keys():
+		if _reservations.has(token_hash):
+			_expire_reservation(token_hash)
+	_reservations.clear()
+	_reservation_by_slot.clear()
 	_disconnect_simulation_signals()
 	if _tcp != null:
 		_tcp.stop()
@@ -242,6 +292,9 @@ func _physics_process(delta: float) -> void:
 	# Persist live characters on a bounded cadence. The save also renews the
 	# online lease, so an idle character stays online without any input.
 	_autosave_characters()
+	# A reservation that reaches its deadline is removed before snapshots are
+	# built, so the retired actor can never leak back into world state.
+	_expire_reconnect_reservations(Time.get_ticks_msec())
 	# Pick up actors spawned by the simulation before building this tick's
 	# snapshot, and announce every reliable spawn/death/despawn first.
 	_sync_actors()
@@ -380,6 +433,12 @@ func _handle_hello(connection: Connection, message: Dictionary) -> void:
 		}
 		_reject(connection, hello_error, "this client is not compatible with the server", extra)
 		return
+	# A reconnect token is validated before the capacity gate: its reservation is
+	# already counted against the four-character cap and owns the reserved slot.
+	var reconnect_token := str(message.get("reconnect_token", "")).strip_edges()
+	if not reconnect_token.is_empty():
+		_resume_character(connection, message, reconnect_token)
+		return
 	if _character_count_total() >= MAX_CHARACTERS:
 		_reject(
 			connection,
@@ -439,6 +498,252 @@ func _begin_character_entry(
 	_accept_session(connection, message, connection.character)
 
 
+## Reattaches a reserved character for a valid single-use reconnect token. The
+## token is bound to the dropped account, character, and session; only its hash
+## is stored. The stable actor ID and admission slot are restored, and the saved
+## position is validated before the body is spawned.
+func _resume_character(
+	connection: Connection, message: Dictionary, reconnect_token: String
+) -> void:
+	var now := Time.get_ticks_msec()
+	var token_hash := NetProtocol.hash_reconnect_token(reconnect_token)
+	var reservation: ReconnectReservation = _reservations.get(token_hash, null)
+	if reservation == null:
+		_metrics["reconnect_rejections"] = int(_metrics["reconnect_rejections"]) + 1
+		_reject(
+			connection,
+			"invalid_reconnect_token",
+			"reconnect token is invalid, expired, or already used"
+		)
+		return
+	if now >= reservation.expires_ms:
+		_expire_reservation(token_hash)
+		_metrics["reconnect_rejections"] = int(_metrics["reconnect_rejections"]) + 1
+		_reject(connection, "invalid_reconnect_token", "reconnect grace has expired")
+		return
+	var requested_character := int(message.get("character_id", 0))
+	if (
+		requested_character > 0
+		and reservation.character_id > 0
+		and requested_character != reservation.character_id
+	):
+		_metrics["reconnect_rejections"] = int(_metrics["reconnect_rejections"]) + 1
+		_reject(
+			connection,
+			"invalid_reconnect_token",
+			"reconnect token is bound to a different character"
+		)
+		return
+
+	var state := CharacterStore.whitelist_state(reservation.state)
+	var position := _validated_reconnect_position(state, reservation.slot)
+	state["position"] = [
+		snappedf(position.x, 0.01),
+		snappedf(position.y, 0.01),
+		snappedf(position.z, 0.01),
+	]
+	var identity := reservation.character.duplicate(true)
+	if not identity.is_empty():
+		identity["state"] = state.duplicate(true)
+
+	connection.state = STATE_ACTIVE
+	connection.slot = reservation.slot
+	connection.account_id = reservation.account_id
+	connection.character_id = reservation.character_id
+	connection.run_token = reservation.run_token
+	connection.name = reservation.name
+	connection.character = identity
+	connection.limiter = NetProtocol.RateLimiter.new(
+		NetProtocol.INPUT_HZ, NetProtocol.INPUT_BURST
+	)
+	# A reconnecting client starts a fresh input stream. Keeping the old
+	# sequence would make every new command look like a duplicate.
+	connection.last_input_seq = -1
+	connection.session_deaths = 0
+	connection.entered_ms = now
+	connection.last_save_ms = now
+	connection.awaiting_respawn = false
+	connection.death_state = {}
+	connection.death_captured_ms = 0
+	connection.input_state = null
+
+	var binding := _spawn_character_body(
+		connection,
+		identity,
+		position,
+		state,
+		reservation.actor_id
+	)
+	if binding == null:
+		if connection.body != null and is_instance_valid(connection.body):
+			simulation.despawn_player_slot(connection.slot)
+			if connection.body.get_parent() == simulation:
+				simulation.remove_child(connection.body)
+			connection.body.queue_free()
+			connection.body = null
+		connection.state = STATE_ENTERING
+		connection.slot = -1
+		connection.run_token = ""
+		connection.character = {}
+		_reject(
+			connection, "invalid_character_state", "the reserved character could not be restored"
+		)
+		return
+
+	_sessions[connection.id] = connection
+	# Single use: the old capability is consumed before the new one is issued.
+	_reservations.erase(token_hash)
+	_reservation_by_slot.erase(reservation.slot)
+	_sync_actors()
+	var new_token := _issue_reconnect_token(connection)
+	_send(
+		connection,
+		NetProtocol.welcome(
+			connection.slot,
+			connection.id,
+			connection.actor_id,
+			identity,
+			new_token,
+			reconnect_grace_ms
+		)
+	)
+	_send(connection, _build_world_state())
+	connection.ready_for_state = true
+	_metrics["world_states_sent"] = int(_metrics["world_states_sent"]) + 1
+	_broadcast_actor_event("spawn", actors.record(binding), [connection.id], true)
+
+	var info := {
+		"connection": connection.id,
+		"slot": connection.slot,
+		"actor_id": connection.actor_id,
+		"players": _sessions.size(),
+		"name": connection.name,
+		"account_id": connection.account_id,
+		"character_id": connection.character_id,
+	}
+	print("SERVER RECONNECT ", JSON.stringify(info))
+	_metrics["reconnect_resumes"] = int(_metrics["reconnect_resumes"]) + 1
+	client_joined.emit(info)
+	_broadcast_lifecycle(
+		"player_joined", connection.id, connection.slot, _sessions.size(), connection.actor_id
+	)
+
+
+## Returns the saved position when it is still safe and free; otherwise the
+## authoritative slot spawn. Never trusts the client for either value: the
+## stored state was captured by the server at disconnect.
+func _validated_reconnect_position(
+	state: Dictionary, slot: int, count_fallback := true
+) -> Vector3:
+	var fallback := simulation.get_player_spawn_position(slot)
+	var raw: Variant = state.get("position", [])
+	if typeof(raw) != TYPE_ARRAY or (raw as Array).size() != 3:
+		return fallback
+	var values: Array = raw
+	var desired := Vector3(float(values[0]), float(values[1]), float(values[2]))
+	if desired.is_finite() and simulation.is_safe_reconnect_position(desired, slot):
+		return desired
+	if not count_fallback:
+		return fallback
+	_metrics["reconnect_position_fallbacks"] = (
+		int(_metrics["reconnect_position_fallbacks"]) + 1
+	)
+	print("SERVER RECONNECT FALLBACK ", JSON.stringify({
+		"slot": slot,
+		"reason": "unsafe_saved_position",
+	}))
+	return fallback
+
+
+## Builds the grace reservation at disconnect. The online lease is deliberately
+## kept alive so another session cannot claim the account or slot; it is
+## released by `_expire_reservation` if no reconnect arrives.
+func _reserve_reconnect(connection: Connection, final_state: Dictionary) -> void:
+	if reconnect_grace_ms <= 0 or connection.reconnect_token_hash.is_empty():
+		return
+	var now := Time.get_ticks_msec()
+	var reservation := ReconnectReservation.new()
+	reservation.token_hash = connection.reconnect_token_hash
+	reservation.reserved_ms = now
+	reservation.expires_ms = now + reconnect_grace_ms
+	reservation.connection_id = connection.id
+	reservation.slot = connection.slot
+	reservation.actor_id = connection.actor_id
+	reservation.account_id = connection.account_id
+	reservation.character_id = connection.character_id
+	reservation.run_token = connection.run_token
+	reservation.state = final_state.duplicate(true)
+	reservation.character = connection.character.duplicate(true)
+	if not reservation.character.is_empty():
+		reservation.character["state"] = final_state.duplicate(true)
+	reservation.name = connection.name
+	reservation.awaiting_respawn = connection.awaiting_respawn
+	_reservations[reservation.token_hash] = reservation
+	if reservation.slot >= 0:
+		_reservation_by_slot[reservation.slot] = reservation.token_hash
+	_metrics["reconnect_reservations"] = int(_metrics["reconnect_reservations"]) + 1
+	print("SERVER RECONNECT RESERVED ", JSON.stringify({
+		"connection": connection.id,
+		"slot": reservation.slot,
+		"actor_id": reservation.actor_id,
+		"expires_in_ms": reconnect_grace_ms,
+		"character_id": reservation.character_id,
+	}))
+	# Persist the final state now, but keep the lease. A server crash during the
+	# grace window therefore loses at most the reconnect, never the state.
+	_persist_reconnect_state(reservation)
+
+
+func _persist_reconnect_state(reservation: ReconnectReservation) -> void:
+	if character_store == null or reservation.run_token.is_empty():
+		return
+	await character_store.save(reservation.run_token, reservation.state)
+
+
+func _expire_reconnect_reservations(now_ms: int) -> void:
+	for token_hash in _reservations.keys():
+		if not _reservations.has(token_hash):
+			continue
+		var reservation: ReconnectReservation = _reservations[token_hash]
+		if now_ms >= reservation.expires_ms:
+			_expire_reservation(String(token_hash))
+
+
+## Removes an expired reservation, retires its actor identity, and releases the
+## online lease with the final saved state.
+func _expire_reservation(token_hash: String) -> void:
+	var reservation: ReconnectReservation = _reservations.get(token_hash, null)
+	if reservation == null:
+		return
+	_reservations.erase(token_hash)
+	if reservation.slot >= 0:
+		_reservation_by_slot.erase(reservation.slot)
+	if reservation.actor_id > 0:
+		actors.forget_reconnect_reservation(reservation.actor_id)
+	_metrics["reconnect_expiries"] = int(_metrics["reconnect_expiries"]) + 1
+	print("SERVER RECONNECT EXPIRE ", JSON.stringify({
+		"connection": reservation.connection_id,
+		"slot": reservation.slot,
+		"actor_id": reservation.actor_id,
+		"character_id": reservation.character_id,
+	}))
+	if character_store != null and not reservation.run_token.is_empty():
+		# Persist a safe final position so a later fresh entry never restores a
+		# spot the reconnect validator would reject.
+		var final_state := reservation.state.duplicate(true)
+		if reservation.slot >= 0:
+			var safe_position := _validated_reconnect_position(
+				final_state, reservation.slot, false
+			)
+			final_state["position"] = [
+				snappedf(safe_position.x, 0.01),
+				snappedf(safe_position.y, 0.01),
+				snappedf(safe_position.z, 0.01),
+			]
+		await character_store.leave(reservation.run_token, final_state)
+	reservation.run_token = ""
+
+
 func _accept_session(
 	connection: Connection, message: Dictionary, character: Dictionary = {}
 ) -> void:
@@ -465,9 +770,13 @@ func _accept_session(
 	# Make sure every actor that existed before this join has an ID, then send
 	# the complete world before any frequent-state snapshot.
 	_sync_actors()
+	var reconnect_token := _issue_reconnect_token(connection)
 	_send(
 		connection,
-		NetProtocol.welcome(slot, connection.id, connection.actor_id, character)
+		NetProtocol.welcome(
+			slot, connection.id, connection.actor_id, character, reconnect_token,
+			reconnect_grace_ms
+		)
 	)
 	_send(connection, _build_world_state())
 	connection.ready_for_state = true
@@ -494,14 +803,21 @@ func _accept_session(
 
 
 ## Creates the authoritative body for one slot and restores the stored durable
-## state. Shared by first entry and character switching.
+## state. Shared by first entry, character switching, and reconnect. A
+## `resume_actor_id` restores a reserved identity instead of issuing a new one.
 func _spawn_character_body(
-	connection: Connection, character: Dictionary
+	connection: Connection,
+	character: Dictionary,
+	spawn_position := Vector3.INF,
+	restore_state: Dictionary = {},
+	resume_actor_id := -1
 ) -> ActorRegistry.Binding:
 	var slot := connection.slot
-	var body := simulation.spawn_player_slot(
-		slot, simulation.get_player_spawn_position(slot), false
+	var origin := (
+		spawn_position if spawn_position.is_finite()
+		else simulation.get_player_spawn_position(slot)
 	)
+	var body := simulation.spawn_player_slot(slot, origin, false)
 	if body == null:
 		return null
 	connection.body = body
@@ -511,6 +827,7 @@ func _spawn_character_body(
 	body.input_state = connection.input_state
 	body.display_name = connection.name
 	body.targetable = true
+	body.invulnerable = false
 	_connect_player_combat_signals(body)
 
 	if not character.is_empty():
@@ -522,23 +839,53 @@ func _spawn_character_body(
 			str(character.get("body_color", "")), Color(0.30, 0.45, 0.72)
 		)
 		body.set_body_color(colour)
-		var stored: Variant = character.get("state", {})
-		if typeof(stored) == TYPE_DICTIONARY and not (stored as Dictionary).is_empty():
-			body.apply_persistent_state(
-				CharacterStore.whitelist_state(stored),
-				simulation.content,
-				Time.get_ticks_msec()
-			)
+
+	# Reconnect restores the state captured at disconnect; first entry and a
+	# switch restore the store's durable state.
+	var stored: Variant = restore_state
+	if typeof(stored) != TYPE_DICTIONARY or (stored as Dictionary).is_empty():
+		stored = character.get("state", {})
+	if typeof(stored) == TYPE_DICTIONARY and not (stored as Dictionary).is_empty():
+		body.apply_persistent_state(
+			CharacterStore.whitelist_state(stored),
+			simulation.content,
+			Time.get_ticks_msec()
+		)
 		connection.entered_ms = Time.get_ticks_msec()
 		connection.last_save_ms = connection.entered_ms
 
-	var binding := actors.register(NetProtocol.ACTOR_KIND_PLAYER, body, slot)
+	var binding: ActorRegistry.Binding = null
+	if resume_actor_id > 0:
+		binding = actors.reattach(
+			resume_actor_id, NetProtocol.ACTOR_KIND_PLAYER, body, slot
+		)
+		if binding == null:
+			# Defensive: the server only passes an ID it reserved. A fallback
+			# still yields a playable body but is visible in diagnostics.
+			_metrics["reconnect_identity_fallbacks"] = (
+				int(_metrics["reconnect_identity_fallbacks"]) + 1
+			)
+			print("SERVER RECONNECT IDENTITY FALLBACK ", JSON.stringify({
+				"reserved_actor_id": resume_actor_id,
+				"slot": slot,
+			}))
+	if binding == null:
+		binding = actors.register(NetProtocol.ACTOR_KIND_PLAYER, body, slot)
 	if binding != null:
 		# The joining client learns this actor from world_state; existing
 		# clients get the reliable spawn event from the caller.
 		binding.announced = true
 		connection.actor_id = binding.actor_id
 	return binding
+
+
+func _issue_reconnect_token(connection: Connection) -> String:
+	if reconnect_grace_ms <= 0:
+		connection.reconnect_token_hash = ""
+		return ""
+	var token := NetProtocol.generate_reconnect_token()
+	connection.reconnect_token_hash = NetProtocol.hash_reconnect_token(token)
+	return token
 
 
 func _handle_active_message(connection: Connection, message: Dictionary) -> void:
@@ -794,7 +1141,7 @@ func _character_identity(connection: Connection) -> Dictionary:
 
 
 func _character_count_total() -> int:
-	var count := 0
+	var count := _reservations.size()
 	for connection_id in _connections:
 		var state: int = int(_connections[connection_id].state)
 		if state == STATE_ACTIVE or state == STATE_ENTERING:
@@ -1155,6 +1502,7 @@ func _remove_dead_player_body(connection: Connection) -> void:
 	var body: PlayerCharacter = connection.body
 	if body != null and is_instance_valid(body):
 		body.targetable = false
+		body.invulnerable = true
 		_swing_ids.erase(body.get_instance_id())
 		# LevelSimulation already removed the body from its active slot arrays on
 		# death; detach it so a respawn can reuse the canonical node name.
@@ -1272,7 +1620,7 @@ func _announce_actor_death(kind: String, node: Node, player_slot := -1) -> void:
 
 
 func _broadcast_actor_event(
-	event: String, record: Dictionary, skip_connections: Array = []
+	event: String, record: Dictionary, skip_connections: Array = [], rejoin := false
 ) -> void:
 	if record.is_empty():
 		return
@@ -1283,7 +1631,7 @@ func _broadcast_actor_event(
 			_metrics["actor_deaths"] = int(_metrics["actor_deaths"]) + 1
 		"despawn":
 			_metrics["actor_despawns"] = int(_metrics["actor_despawns"]) + 1
-	var message := NetProtocol.actor_event(event, record)
+	var message := NetProtocol.actor_event(event, record, rejoin)
 	for session_id in _sessions:
 		if session_id in skip_connections:
 			continue
@@ -1303,6 +1651,8 @@ func _broadcast_lifecycle(
 
 func _first_free_slot() -> int:
 	for slot in range(MAX_CHARACTERS):
+		if _reservation_by_slot.has(slot):
+			continue
 		var used := false
 		for session_id in _sessions:
 			if int(_sessions[session_id].slot) == slot:
@@ -1339,7 +1689,9 @@ func _reject(
 	_note_rejection(connection, code)
 	connection.close_reason = code
 	if connection.state == STATE_ACTIVE:
-		_detach_character(connection)
+		# A policy rejection is not a droppable session: free the slot now
+		# instead of offering a reconnect token the client never receives.
+		_detach_character(connection, false)
 	connection.state = STATE_CLOSING
 	connection.close_at_ms = Time.get_ticks_msec() + NetProtocol.CLOSE_FLUSH_MS
 	connection.close_sent = false
@@ -1358,26 +1710,39 @@ func _note_rejection(connection: Connection, code: String) -> void:
 	client_rejected.emit(connection.id, code)
 
 
-func _detach_character(connection: Connection) -> void:
+func _detach_character(connection: Connection, allow_grace := true) -> void:
 	if connection.slot < 0 and connection.actor_id < 0:
 		_release_character_lease(connection)
 		return
 	var slot := connection.slot
 	var actor_id := connection.actor_id
-	# Capture the final durable state before the body leaves the tree, then
-	# release the online lease. A dead body that left the active slot array is
-	# still reachable through the connection's body reference.
+	# Capture the final durable state before the body leaves the tree. A dead
+	# body that left the active slot array is still reachable through the
+	# connection's body or death state.
 	var final_state := _capture_character_state(connection)
-	_despawn_character_body(connection, true)
+	var reserved := (
+		allow_grace
+		and reconnect_grace_ms > 0
+		and not connection.reconnect_token_hash.is_empty()
+	)
+	if reserved:
+		_reserve_reconnect(connection, final_state)
+	# Drop the connection from the session set before the reliable despawn, so
+	# a dying TLS peer is never a broadcast target and cannot receive its own
+	# leave event.
 	connection.ready_for_state = false
 	_sessions.erase(connection.id)
-	_release_character_lease(connection, final_state)
+	# The body leaves combat/targeting immediately and the slot stays reserved.
+	_despawn_character_body(connection, true, reserved)
+	if not reserved:
+		_release_character_lease(connection, final_state)
 	var info := {
 		"connection": connection.id,
 		"slot": slot,
 		"actor_id": actor_id,
 		"players": _sessions.size(),
 		"character_id": connection.character_id,
+		"reserved": reserved,
 	}
 	print("SERVER LEAVE ", JSON.stringify(info))
 	client_left.emit(info)
@@ -1390,18 +1755,25 @@ func _detach_character(connection: Connection) -> void:
 	connection.awaiting_respawn = false
 	connection.death_state = {}
 	connection.death_captured_ms = 0
+	connection.reconnect_token_hash = ""
 
 
 ## Removes the connection's authoritative body and registry binding. The session
-## survives a character switch; a disconnect uses the same helper.
-func _despawn_character_body(connection: Connection, announce: bool) -> void:
+## survives a character switch; a disconnect uses the same helper. A resolved
+## disconnect reserves the stable actor identity for the grace window.
+func _despawn_character_body(
+	connection: Connection, announce: bool, reserve_for_reconnect := false
+) -> void:
 	var slot := connection.slot
 	var actor_id := connection.actor_id
 	var binding := actors.get_binding(actor_id)
 	var despawn_record := actors.record(binding) if binding != null else {}
 	var body: PlayerCharacter = connection.body
 	if body != null and is_instance_valid(body):
+		# Remove it from targeting and damage before it leaves the tree, so a
+		# same-frame enemy query or stale hit can never touch an offline body.
 		body.targetable = false
+		body.invulnerable = true
 		_swing_ids.erase(body.get_instance_id())
 	if simulation != null and slot >= 0:
 		simulation.despawn_player_slot(slot)
@@ -1413,7 +1785,10 @@ func _despawn_character_body(connection: Connection, announce: bool) -> void:
 	connection.slot = -1
 	connection.actor_id = -1
 	if binding != null:
-		actors.unregister(actor_id)
+		if reserve_for_reconnect:
+			actors.release_for_reconnect(actor_id)
+		else:
+			actors.unregister(actor_id)
 		if announce:
 			_broadcast_actor_event("despawn", despawn_record)
 
@@ -1440,7 +1815,7 @@ func _destroy_connection(connection: Connection, reason: String) -> void:
 	if not _connections.has(connection.id):
 		return
 	if connection.state == STATE_ACTIVE:
-		_detach_character(connection)
+		_detach_character(connection, reason != "shutdown")
 	_connections.erase(connection.id)
 	if connection.tls != null:
 		var status := connection.tls.get_status()
@@ -1503,6 +1878,8 @@ func describe() -> Dictionary:
 		"last_actor_id": actors.last_issued_id(),
 		"server_id": server_id,
 		"characters": _character_count_total(),
+		"reconnect_grace_ms": reconnect_grace_ms,
+		"reconnect_reservations": _reservations.size(),
 		"character_store": character_store.describe() if character_store != null else {},
 		"simulation_ticks": simulation.simulation_ticks if simulation != null else 0,
 		"metrics": _metrics.duplicate(),
@@ -1512,6 +1889,16 @@ func describe() -> Dictionary:
 
 func get_player_count() -> int:
 	return _sessions.size()
+
+
+## Number of disconnected characters inside their reconnect grace window.
+func get_reconnect_reservation_count() -> int:
+	return _reservations.size()
+
+
+## True while an admission slot is being held for a token-authenticated resume.
+func is_slot_reserved_for_reconnect(slot: int) -> bool:
+	return _reservation_by_slot.has(slot)
 
 
 func get_actual_port() -> int:

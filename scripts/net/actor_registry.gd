@@ -34,6 +34,10 @@ class Binding:
 var _next_actor_id := 1
 var _bindings: Dictionary = {}
 var _node_ids: Dictionary = {}
+## Actor IDs whose logical character is inside the disconnect grace window. The
+## id is not active but is reserved for that same character and must never be
+## handed to a different actor.
+var _reconnect_ids: Dictionary = {}
 
 
 ## Registers a node and returns its binding. Registering the same node twice
@@ -69,6 +73,57 @@ func unregister(actor_id: int) -> Binding:
 		if int(_node_ids.get(binding.node.get_instance_id(), -1)) == actor_id:
 			_node_ids.erase(binding.node.get_instance_id())
 	return binding
+
+
+## Removes a disconnected actor while reserving its identity for the reconnect
+## grace window. The id stays unavailable to every other actor and can only be
+## restored for the same logical character through `reattach`.
+func release_for_reconnect(actor_id: int) -> Binding:
+	var binding := unregister(actor_id)
+	if binding != null:
+		_reconnect_ids[actor_id] = true
+	return binding
+
+
+## True while `actor_id` is inside a disconnect grace window.
+func has_reconnect_reservation(actor_id: int) -> bool:
+	return _reconnect_ids.has(actor_id)
+
+
+## Restores a reserved actor identity for the reconnected character. Returns
+## null when the id was never reserved, so ordinary registration can never
+## resurrect a retired id.
+func reattach(
+	actor_id: int, kind: String, node: Node, player_slot := -1
+) -> Binding:
+	if not _reconnect_ids.has(actor_id):
+		return null
+	if node == null or not is_instance_valid(node):
+		return null
+	if kind not in NetProtocol.ACTOR_KINDS:
+		return null
+	if _bindings.has(actor_id):
+		return null
+	var binding := Binding.new()
+	binding.actor_id = actor_id
+	binding.kind = kind
+	binding.node = node
+	binding.player_slot = player_slot
+	binding.content_id = _resolve_content_id(kind, node)
+	_bindings[actor_id] = binding
+	_node_ids[node.get_instance_id()] = actor_id
+	_reconnect_ids.erase(actor_id)
+	_next_actor_id = maxi(_next_actor_id, actor_id + 1)
+	return binding
+
+
+## Drops an expired reconnect reservation. The id remains retired forever.
+func forget_reconnect_reservation(actor_id: int) -> void:
+	_reconnect_ids.erase(actor_id)
+
+
+func reconnect_reservation_count() -> int:
+	return _reconnect_ids.size()
 
 
 func get_binding(actor_id: int) -> Binding:

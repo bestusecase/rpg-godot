@@ -173,6 +173,86 @@ func TestEncryptionRoundTripAndRestoreDrill(t *testing.T) {
 	}
 }
 
+func TestLiveRestoreReplacesTargetAndKeepsSafetyCopy(t *testing.T) {
+	key := generateTestKey(t)
+	dir := t.TempDir()
+	database := filepath.Join(dir, "auth.db")
+	seed := seedDatabase(t, database)
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := newTestManager(t, database, dir, key, &recordingAlerter{})
+	created := manager.Create(t.Context())
+	if created.Status != StatusOK {
+		t.Fatalf("create = %+v", created)
+	}
+
+	// Mutate the live database after the backup so the restore is observable.
+	db, err := sql.Open(backupSQLiteDriver, "file:"+database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO marker (value) VALUES ('after-backup')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	report := manager.RestoreTo(t.Context(), "", database)
+	if report.Status != StatusOK || report.ExitCode != 0 {
+		t.Fatalf("restore = %+v", report)
+	}
+	if report.Restored == nil || !report.Restored.Live || report.Restored.ScratchRestore {
+		t.Fatalf("restore evidence = %+v", report.Restored)
+	}
+	if report.TargetDatabase != database {
+		t.Fatalf("target = %q, want %q", report.TargetDatabase, database)
+	}
+	if report.SafetyBackup == "" {
+		t.Fatal("restore did not keep a safety copy")
+	}
+	if _, err := os.Stat(report.SafetyBackup); err != nil {
+		t.Fatalf("safety copy missing: %v", err)
+	}
+
+	restored, err := sql.Open(backupSQLiteDriver, "file:"+database+"?_pragma=query_only(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	var afterBackup int
+	if err := restored.QueryRow(`SELECT COUNT(*) FROM marker WHERE value = 'after-backup'`).Scan(&afterBackup); err != nil {
+		t.Fatal(err)
+	}
+	if afterBackup != 0 {
+		t.Fatal("restored database still contains post-backup rows")
+	}
+	var accounts int
+	if err := restored.QueryRow(`SELECT COUNT(*) FROM accounts`).Scan(&accounts); err != nil {
+		t.Fatal(err)
+	}
+	if accounts != 2 {
+		t.Fatalf("restored accounts = %d, want 2", accounts)
+	}
+
+	safety, err := sql.Open(backupSQLiteDriver, "file:"+report.SafetyBackup+"?_pragma=query_only(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer safety.Close()
+	if err := safety.QueryRow(`SELECT COUNT(*) FROM marker WHERE value = 'after-backup'`).Scan(&afterBackup); err != nil {
+		t.Fatal(err)
+	}
+	if afterBackup != 1 {
+		t.Fatal("safety copy does not contain the pre-restore database")
+	}
+}
+
 func TestWrongKeyFailsClearlyAndAlerts(t *testing.T) {
 	key := generateTestKey(t)
 	otherKey := generateTestKey(t)

@@ -116,8 +116,8 @@ When healthy it returns HTTP 200:
   },
   "schema": {
     "status": "ok",
-    "current_version": 6,
-    "latest_version": 6
+    "current_version": 9,
+    "latest_version": 9
   }
 }
 ```
@@ -132,7 +132,7 @@ explicit `readiness` object with per-dependency `checks`:
   "readiness": {"status": "ok", "checks": {"service": "ok", "database": "ok", "schema": "ok"}},
   "service": {"name": "auth-portal", "version": "dev", "status": "ok"},
   "database": {"status": "ok"},
-  "schema": {"status": "ok", "current_version": 8, "latest_version": 8}
+  "schema": {"status": "ok", "current_version": 9, "latest_version": 9}
 }
 ```
 
@@ -581,10 +581,49 @@ Listing is not limited. The schema trigger and unique indexes remain the
 backstop for the three-character cap and case-insensitive names under races;
 the service maps those database errors to the same stable statuses.
 
+## Administration and account deletion
+
+There is **no self-service account-deletion endpoint**. A POST to any account
+deletion-looking route returns 404. Deletion and recovery are operator-only
+commands in the ops service (`ops admin`), run from an SSH shell and guarded by
+an explicit email grant and an audit row. The auth service has no admin HTTP
+route and no game RPC for them.
+
+Migration `009_admin.sql` adds:
+
+- `admin_users`: the explicit email allowlist. Registration never writes it and
+  no trigger grants privilege, so the first registrant is never an
+  administrator. The first grant is an explicit owner bootstrap by the local
+  operator; later grants require an active owner. Revocation keeps history and
+  at most one active row exists per address.
+- `admin_audit_log`: who, what, target, result, and timestamp for every admin
+  action. It has no foreign key to `accounts`, so deleting an account cannot
+  erase its own audit trail.
+
+**Account-deletion cascade policy.** One admin transaction deletes the account
+row and, through foreign-key cascades, its living characters, character
+selections, online leases, sessions, game handoff tokens, email/reset tokens,
+and per-account character-audit rows. The command verifies those tables are
+empty for the account before committing. Public `dead_characters` rows are
+**retained**: they contain only a display name and death time, with no email,
+account id, or other personally identifying field, and remain part of public
+history under the 50-record cap. Account deletion never creates archive rows;
+only permanent death does that.
+
+**Recovery.** An operator can revoke sessions and unused game tokens, mark the
+email verified, and/or force a password reset. A forced reset code is written
+only to a new `0600` file chosen by the operator; the raw code is never printed
+in command output, logs, or the audit row. Rate-limit/lockout windows are held
+in memory by the auth process, so there is no persistent lockout row to clear;
+restarting auth clears those windows.
+
 ## Game session API
 
 The dedicated Godot server is the gameplay authority, but this service is the
-only writer of the auth database. It reaches these endpoints over loopback with
+only writer of the auth database. The operator-only `ops admin` CLI is the one
+deliberate exception: it writes only the admin/account changes documented
+above, inside `BEGIN IMMEDIATE` transactions, and never from a network
+listener. It reaches these endpoints over loopback with
 `--auth-url=`. The game server never opens SQLite.
 
 All game endpoints are `POST`, return `Cache-Control: no-store`, and use the
@@ -838,6 +877,8 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 | `dead_characters` | Public archive of name and death time, internal character id for idempotency, capped at 50 |
 | `world_state` | Transactional key/value state such as the town respawn deadline |
 | `content_versions` | Immutable content packs with at most one active version |
+| `admin_users` | Explicit administrator allowlist and role grants, with revocation history |
+| `admin_audit_log` | Immutable operator action trail; no foreign key to accounts so deletion cannot erase it |
 | `schema_migrations` | Applied version, name, checksum, and timestamp |
 
 Uniqueness, foreign keys, character limits, session limits, and the 50-record
@@ -919,3 +960,7 @@ the JSON/octet-stream content types, mutable-manifest versus cacheable-artifact
 headers, `nosniff`, `HEAD` behavior, method rejection, missing files,
 directories, and path traversal rejection. Configuration coverage proves
 `AUTH_RELEASE_DIR` is optional but must point at an existing directory.
+
+The admin schema test proves migration `009_admin.sql` creates the allowlist and
+audit tables, and the HTTP coverage asserts that account-deletion-looking routes
+return 404, so self-service deletion cannot be added accidentally.

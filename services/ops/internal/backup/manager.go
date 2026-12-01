@@ -86,12 +86,19 @@ type Report struct {
 	RetentionKept    int            `json:"retention_kept"`
 	RetentionDeleted []string       `json:"retention_deleted"`
 	Restored         *RestoreResult `json:"restored,omitempty"`
-	Errors           []string       `json:"errors"`
+	// TargetDatabase and SafetyBackup are set only by an operator-confirmed
+	// live restore. The safety copy is the pre-restore database kept beside
+	// the target so a failed verification can be rolled back by hand.
+	TargetDatabase string   `json:"target_database,omitempty"`
+	SafetyBackup   string   `json:"safety_backup,omitempty"`
+	Errors         []string `json:"errors"`
 }
 
-// RestoreResult is the drill evidence produced from the scratch database.
+// RestoreResult is the drill or live-restore evidence produced from the
+// decrypted database.
 type RestoreResult struct {
 	ScratchRestore        bool     `json:"scratch_restore"`
+	Live                  bool     `json:"live,omitempty"`
 	DatabaseSchemaVersion int      `json:"database_schema_version"`
 	DatabaseSize          int64    `json:"database_size"`
 	DatabaseSHA256        string   `json:"database_sha256"`
@@ -410,6 +417,114 @@ func (m *Manager) RestoreDrill(ctx context.Context, from string) Report {
 		return m.fail(ctx, &report, "restore_drill_failed", errors.New(strings.Join(problems, "; ")))
 	}
 	return m.finish(&report)
+}
+
+// RestoreTo decrypts and verifies a backup, keeps a safety copy of the current
+// target database, and atomically replaces the target file. It is an
+// operator-confirmed live restore: the caller must stop the auth service first
+// so no writer has the database or its WAL sidecars open. The returned report
+// names the safety copy so a failed post-restore health check can be rolled
+// back.
+func (m *Manager) RestoreTo(ctx context.Context, from, target string) Report {
+	started := m.now().UTC()
+	report := Report{
+		SchemaVersion:    CurrentSchemaVersion,
+		Operation:        "restore_live",
+		Status:           StatusFailed,
+		StartedAt:        started,
+		Destination:      m.destination.Name(),
+		KeyID:            m.key.KeyID(),
+		RetentionDays:    m.retentionDays,
+		RetentionDeleted: []string{},
+		Errors:           []string{},
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return m.fail(ctx, &report, "restore_failed", errors.New("restore target database is not configured"))
+	}
+	absolute, err := filepath.Abs(target)
+	if err != nil {
+		return m.fail(ctx, &report, "restore_failed", fmt.Errorf("resolve restore target: %w", err))
+	}
+	if info, err := os.Stat(absolute); err != nil {
+		return m.fail(ctx, &report, "restore_failed", fmt.Errorf("open restore target: %w", err))
+	} else if !info.Mode().IsRegular() {
+		return m.fail(ctx, &report, "restore_failed", fmt.Errorf("restore target %s is not a regular file", absolute))
+	}
+	report.TargetDatabase = absolute
+
+	lock, err := acquireLock(m.opts.WorkDir, m.opts.LockStaleAfter)
+	if err != nil {
+		return m.fail(ctx, &report, "restore_failed", err)
+	}
+	defer lock.release()
+
+	encryptedPath, name, cleanup, err := m.resolveBackup(ctx, from)
+	if err != nil {
+		return m.fail(ctx, &report, "restore_failed", err)
+	}
+	defer cleanup()
+	report.Backup = name
+
+	scratchDir, err := os.MkdirTemp(m.opts.WorkDir, "restore-*")
+	if err != nil {
+		return m.fail(ctx, &report, "restore_failed", fmt.Errorf("create restore directory: %w", err))
+	}
+	defer os.RemoveAll(scratchDir)
+
+	manifest, restoredPath, err := decryptPayload(m.key, encryptedPath, scratchDir)
+	if err != nil {
+		return m.fail(ctx, &report, "restore_failed", err)
+	}
+	counts, schemaVersion, contentVersion, err := surveyDatabase(ctx, restoredPath)
+	if err != nil {
+		return m.fail(ctx, &report, "restore_failed", fmt.Errorf("verify restored database: %w", err))
+	}
+	hash, size, err := fileSHA256(restoredPath)
+	if err != nil {
+		return m.fail(ctx, &report, "restore_failed", fmt.Errorf("hash restored database: %w", err))
+	}
+	if problems := compareManifest(manifest, counts, schemaVersion, contentVersion, hash, size); len(problems) > 0 {
+		return m.fail(ctx, &report, "restore_failed", errors.New(strings.Join(problems, "; ")))
+	}
+
+	safety := uniquePath(absolute + ".pre-restore-" + started.Format("20060102T150405Z"))
+	if err := copyFileAtomic(absolute, safety, 0o600); err != nil {
+		return m.fail(ctx, &report, "restore_failed", fmt.Errorf("preserve pre-restore database: %w", err))
+	}
+	// Remove sidecars only after the safety copy. A stale WAL replayed over the
+	// restored database would silently reintroduce pre-restore rows.
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Remove(absolute + suffix); err != nil && !os.IsNotExist(err) {
+			return m.fail(ctx, &report, "restore_failed", fmt.Errorf("remove SQLite sidecar %s: %w", suffix, err))
+		}
+	}
+	if err := copyFileAtomic(restoredPath, absolute, 0o600); err != nil {
+		return m.fail(ctx, &report, "restore_failed", fmt.Errorf("install restored database: %w", err))
+	}
+
+	report.SafetyBackup = safety
+	report.Restored = &RestoreResult{
+		ScratchRestore:        false,
+		Live:                  true,
+		DatabaseSchemaVersion: schemaVersion,
+		DatabaseSize:          size,
+		DatabaseSHA256:        hash,
+		Counts:                counts,
+		ContentVersion:        contentVersion,
+		Checks:                []string{"integrity", "accounts", "characters", "dead_archive", "world_state", "content_versions", "content_version", "schema_version", "sha256", "size", "safety_copy"},
+	}
+	return m.finish(&report)
+}
+
+func uniquePath(base string) string {
+	candidate := base
+	for index := 1; ; index++ {
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s-%d", base, index)
+	}
 }
 
 func (m *Manager) resolveBackup(ctx context.Context, from string) (string, string, func(), error) {

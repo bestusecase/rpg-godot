@@ -496,6 +496,101 @@ journalctl -u rpg-godot-backup.service --since "2 days ago"
 systemctl list-timers rpg-godot-backup.timer
 ```
 
+### Admin operations
+
+`ops admin` is the SSH-only administration surface. It has no public HTTP
+route, no game RPC, and no new listener. The auth service remains the only
+service writer and migration authority; the admin CLI is the explicit local
+operator exception and uses SQLite `BEGIN IMMEDIATE` transactions.
+
+Grant administration by email only; the first registrant is never privileged:
+
+```sh
+sudo -u rpg-godot /usr/local/bin/ops admin grant owner@example.com \
+  --actor owner@example.com --role owner --config /etc/rpg-godot/ops.json
+sudo -u rpg-godot /usr/local/bin/ops admin grant support@example.com \
+  --actor owner@example.com --role operator --config /etc/rpg-godot/ops.json
+sudo -u rpg-godot /usr/local/bin/ops admin grants \
+  --actor owner@example.com --config /etc/rpg-godot/ops.json
+```
+
+The first grant on an empty `admin_users` table is an explicit owner bootstrap.
+Every action writes an `admin_audit_log` row with actor, action, target, result,
+and time. Set `RPG_OPS_ADMIN_ACTOR` in the operator environment when running
+commands from a hardened shell instead of passing `--actor`.
+
+#### Account recovery and deletion
+
+```sh
+# Revoke sessions and unused game tokens, then write a one-hour reset code.
+sudo -u rpg-godot /usr/local/bin/ops admin account recover player@example.com \
+  --actor owner@example.com --revoke-sessions --force-reset \
+  --reset-link-file /var/lib/rpg-godot/reset-player.code --config /etc/rpg-godot/ops.json
+
+# Destructive deletion requires --yes and an owner actor.
+sudo -u rpg-godot /usr/local/bin/ops admin account delete player@example.com \
+  --actor owner@example.com --yes --config /etc/rpg-godot/ops.json
+```
+
+Deletion removes living characters, selections, online leases, sessions, game
+handoff tokens, email/reset tokens, and private character-audit rows. It
+**retains** public `dead_characters` rows because they contain only a display
+name and death time, never an email or account id. It also retains the admin
+audit row. The raw reset code exists only in the operator's `0600` file and is
+never printed, logged, or written to the audit row. There is deliberately no
+self-service account-deletion endpoint.
+
+#### Town reset and archive inspection
+
+```sh
+# Refuses if a player is connected or the player count is unknown.
+sudo -u rpg-godot /usr/local/bin/ops admin town reset \
+  --actor owner@example.com --config /etc/rpg-godot/ops.json
+
+sudo -u rpg-godot /usr/local/bin/ops admin archive list \
+  --actor owner@example.com --config /etc/rpg-godot/ops.json
+sudo -u rpg-godot /usr/local/bin/ops admin archive show Ayla \
+  --actor owner@example.com --config /etc/rpg-godot/ops.json
+sudo -u rpg-godot /usr/local/bin/ops admin audit list \
+  --actor owner@example.com --config /etc/rpg-godot/ops.json
+```
+
+`town reset` deletes `world_state.town_timeline`; the game server rebuilds the
+default town on the next load. Restart `rpg-godot-server` after the reset if it
+is already running so it reloads the cleared timeline. `--force` is the only
+override.
+
+#### Live database restore
+
+A restore drill proves a backup is usable. A live restore replaces the auth
+database, so stop both writers first:
+
+```sh
+sudo systemctl stop rpg-godot-server rpg-godot-auth
+sudo -u rpg-godot /usr/local/bin/ops admin restore \
+  --actor owner@example.com --yes --config /etc/rpg-godot/ops.json
+sudo systemctl start rpg-godot-auth rpg-godot-server
+```
+
+The command verifies the decrypted database against its encrypted manifest,
+copies the current database to `<db>.pre-restore-<UTC timestamp>` (mode `0600`),
+removes stale `-wal`/`-shm` sidecars, and installs the restored file
+atomically. It refuses while a configured auth or game service is alive unless
+`--force` is passed. A backup taken before migration `009_admin.sql` does not
+contain the admin allowlist; re-bootstrap an owner grant after restoring it.
+
+Deploy status, backup/restore-drill, and local service control are also
+available under the namespace and are audited identically:
+
+```sh
+sudo /usr/local/bin/ops admin deploy status \
+  --actor owner@example.com --config /etc/rpg-godot/ops.json
+sudo /usr/local/bin/ops admin backup create \
+  --actor owner@example.com --config /etc/rpg-godot/ops.json
+sudo /usr/local/bin/ops admin service restart auth \
+  --actor owner@example.com --config /etc/rpg-godot/ops.json
+```
+
 ### Certificate problem
 
 ```sh

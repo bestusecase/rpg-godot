@@ -343,7 +343,7 @@ is read from `RPG_BACKUP_KEY` or `RPG_BACKUP_KEY_FILE`.
     "url": "http://127.0.0.1:8081",
     "version": "dev",
     "database": "ok",
-    "schema": {"status": "ok", "current_version": 8, "latest_version": 8}
+    "schema": {"status": "ok", "current_version": 9, "latest_version": 9}
   },
   "game_server": {
     "status": "ok",
@@ -382,7 +382,7 @@ is read from `RPG_BACKUP_KEY` or `RPG_BACKUP_KEY_FILE`.
   "database": {
     "status": "ok",
     "path": "/srv/rpg-godot/online/auth.db",
-    "schema": {"status": "ok", "current_version": 8, "latest_version": 8},
+    "schema": {"status": "ok", "current_version": 9, "latest_version": 9},
     "content": {"status": "none", "active_version": null},
     "autosave": {
       "last_character_save_at": "2026-12-01T11:59:58Z",
@@ -391,7 +391,7 @@ is read from `RPG_BACKUP_KEY` or `RPG_BACKUP_KEY_FILE`.
       "living_characters": 17
     }
   },
-  "migrations": {"status": "ok", "current_version": 8, "latest_version": 8},
+  "migrations": {"status": "ok", "current_version": 9, "latest_version": 9},
   "autosave": {
     "status": "ok",
     "source": "game_server",
@@ -462,6 +462,113 @@ Contract rules:
 Text mode prints the same facts with stable labels and ends with `exit: <code>`.
 Scripts should parse `--json`; the text form is for human operators.
 
+## Admin CLI
+
+`ops admin` is the operator-only administration surface. It is invoked from an
+SSH shell on the host, never through the game WebSocket protocol and never
+through a public auth HTTP route. The auth service remains the only **service**
+writer and the only migration authority; the admin CLI is a second,
+operator-invoked writer that uses `BEGIN IMMEDIATE` so SQLite serialises it
+against the running service. Stop auth before a live database restore.
+
+### Administrators are an explicit allowlist
+
+Administration is granted only by email, only through this CLI. Registration has
+no trigger, flag, or fallback that grants privilege, so the first registrant is
+never an administrator.
+
+```sh
+# Bootstrap on an empty table: the local operator creates the first owner.
+ops admin grant owner@example.com --actor owner@example.com --role owner \
+  --db /srv/rpg-godot/online/auth.db
+
+# Later grants require an active owner.
+ops admin grant support@example.com --actor owner@example.com --role operator \
+  --db /srv/rpg-godot/online/auth.db
+ops admin grants --actor owner@example.com --db /srv/rpg-godot/online/auth.db
+ops admin revoke support@example.com --actor owner@example.com \
+  --db /srv/rpg-godot/online/auth.db
+```
+
+`--actor` (or `RPG_OPS_ADMIN_ACTOR`) is the email recorded in every audit row.
+Roles are `owner` and `operator`: owners manage grants, delete accounts, and
+run live restores; operators can inspect, recover, reset town state, inspect the
+archive, and run deploy/backup/service commands. The final owner cannot be
+revoked, which prevents an accidental permanent lockout.
+
+### Commands
+
+| Command | Purpose |
+| --- | --- |
+| `admin grant <email> [--role owner\|operator]` | Add an explicit allowlist grant. The first grant is an owner bootstrap. |
+| `admin revoke <email>` | Revoke a grant, retaining its history. |
+| `admin grants [--include-revoked]` | Show the active allowlist (or history). |
+| `admin account show <email>` | Inspect verification, characters, sessions, and leases. |
+| `admin account recover <email>` | Revoke sessions and unused game tokens; optionally verify email or force a reset. |
+| `admin account delete <email> --yes` | Delete an account under the documented cascade policy. |
+| `admin town reset` | Clear `world_state.town_timeline` while the server is empty. |
+| `admin archive list` / `admin archive show <id\|name>` | Inspect the public dead archive. |
+| `admin audit list` | Show the newest admin audit rows. |
+| `admin deploy status` | Delegate to `ops deploy status` and audit it. |
+| `admin backup [create\|restore-drill]` | Delegate to `ops backup ...` and audit it. |
+| `admin restore [backup] --yes` | Live restore after stopping services; keeps a safety copy. |
+| `admin service start\|stop\|restart <name>` | Delegate to local PID-file service control and audit it. |
+
+Recovery writes a forced password-reset code only to a new `0600` file named by
+`--reset-link-file`; the raw code never appears in stdout, logs, or audit rows.
+The service keeps lockout/rate-limit windows in memory, so recovery reports that
+there is no persistent lockout row and an auth restart clears those windows.
+
+### Account-deletion cascade policy
+
+`ops admin account delete <email> --yes` performs one transaction:
+
+1. **Deleted:** living characters, character selections, online leases,
+   sessions, game handoff tokens, email/reset tokens, and per-account
+   character-audit rows. These all disappear through the auth schema's
+   `ON DELETE CASCADE` foreign keys, and the command verifies the counts are
+   zero before committing.
+2. **Retained:** public `dead_characters` rows. They contain only a display name
+   and death time — no email, account id, or other personally identifying
+   field — so they remain as public history under the existing 50-record cap.
+3. **Retained:** the `admin_audit_log` row. It deliberately has no foreign key
+   to `accounts`, so deleting an account cannot erase the record of who deleted
+   it, which account was targeted, and whether the action succeeded.
+
+Manual character deletion still never archives a character; permanent death is
+the only archive path. Account deletion does not create archive rows either.
+
+Every successful and denied admin action writes
+`admin_audit_log(occurred_at, actor, actor_role, action, target_kind, target,
+result, detail)`. The action is never exposed through a game RPC. Secret values
+are written only to the operator's reset file; output goes through the same
+redaction rules as the rest of the services.
+
+### Town reset safety
+
+`ops admin town reset` probes the loopback game admin socket first. It refuses
+when a player is connected **or** when the connected count is unknown, then
+deletes the durable `town_timeline` row. The Godot server restores a fresh
+default town on its next load; if it is already running, restart it after the
+reset so it reloads the cleared timeline. `--force` is the explicit override; it
+still cannot be reached over a game RPC.
+
+### Live restore
+
+```sh
+sudo systemctl stop rpg-godot-server rpg-godot-auth
+ops admin restore --actor owner@example.com --yes \
+  --config /etc/rpg-godot/ops.json
+sudo systemctl start rpg-godot-auth rpg-godot-server
+```
+
+The restore verifies the decrypted database against its embedded manifest,
+copies the current database to `<db>.pre-restore-<UTC timestamp>` (0600), removes
+stale `-wal`/`-shm` sidecars, and atomically installs the restored file. The CLI
+refuses while a configured auth or game service is alive unless `--force` is
+given. A backup taken before the admin migration does not contain the allowlist;
+re-bootstrap after restoring such a backup.
+
 ## Network and privilege boundary
 
 There is no new public listener.
@@ -475,9 +582,10 @@ There is no new public listener.
   The game WebSocket protocol remains unchanged.
 - **Auth health.** The CLI reads the existing public health contract
   (`GET /health`). It adds no auth endpoint.
-- **Auth database.** The CLI opens SQLite with `PRAGMA query_only(1)` and a
-  single connection. The auth service remains the only migration authority and
-  the only writer.
+- **Auth database.** `ops status` opens SQLite with `PRAGMA query_only(1)` and a
+  single connection. `ops admin` is the only write exception: it is run locally
+  over SSH, uses `BEGIN IMMEDIATE`, and never opens a socket. The auth service
+  remains the only migration authority and the only **service** writer.
 - **Data-deploy.** The CLI reads `state.json`, which the worker replaces
   atomically. Rollback invokes the data-deploy binary, so the worker's file lock
   and swap rules remain the only write path.
@@ -545,6 +653,17 @@ The backup tests use a temporary seeded SQLite database and a generated
 - reports and errors never contain the key,
 - the S3 destination round-trips Put/Get/List/Delete against a fake endpoint,
   and the SigV4 signer matches AWS's published example.
+
+The admin tests apply the real embedded auth migrations to a temporary SQLite
+file and drive the actual CLI parser. They verify the CLI-visible state after
+each command: the first registrant is not privileged, the first explicit grant
+is an owner bootstrap, operators cannot grant or delete, recovery revokes
+sessions and writes a 0600 reset code without leaking it, deletion removes
+living characters/sessions/leases while retaining public dead history, town
+reset fails closed on an unknown player count and clears only when empty (or
+forced), archive list/show and audit rows are populated, and delegated
+deploy/backup/service commands append their own audit rows. A live-restore test
+also proves the target is replaced and the pre-restore database is preserved.
 
 The integration test starts the **real** auth/portal
 binary, the **real** Godot dedicated server (with the real admin socket), and a

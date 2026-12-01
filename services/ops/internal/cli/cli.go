@@ -82,6 +82,18 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		backupFrom    = flags.String("backup-from", "", "named or local backup for restore-drill")
 		backupAlert   = flags.String("backup-alert-webhook", "", "backup failure alert webhook URL")
 		notify        = flags.Bool("notify", false, "raise/recover email alerts while collecting status")
+
+		adminActor          = flags.String("actor", "", "acting administrator email for audit (env "+EnvAdminActor+")")
+		adminReason         = flags.String("reason", "", "operator reason recorded in the admin audit row")
+		adminRole           = flags.String("role", "", "administrator role for grant (owner or operator)")
+		adminNote           = flags.String("note", "", "free-form administrator grant note")
+		adminResetLinkFile  = flags.String("reset-link-file", "", "write a forced password-reset code to this 0600 file")
+		adminRevokeSessions = flags.Bool("revoke-sessions", false, "revoke all account sessions during recovery")
+		adminKeepSessions   = flags.Bool("keep-sessions", false, "keep account sessions during recovery")
+		adminForceReset     = flags.Bool("force-reset", false, "issue a single-use password-reset code")
+		adminVerifyEmail    = flags.Bool("verify-email", false, "mark the account email verified during recovery")
+		adminIncludeRevoked = flags.Bool("include-revoked", false, "include revoked administrator grants")
+		adminLimit          = flags.Int("limit", 50, "maximum rows for admin list commands")
 	)
 	flags.Usage = func() { writeUsage(stderr) }
 
@@ -91,6 +103,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// deploy target.
 	flagArgs, positional := splitArgs(args, map[string]bool{
 		"json": true, "force": true, "version": true, "yes": true, "h": true, "help": true,
+		"notify": true, "include-revoked": true, "revoke-sessions": true,
+		"keep-sessions": true, "force-reset": true, "verify-email": true,
 	})
 	if err := flags.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -196,6 +210,24 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}, alerts, logger, stdout, stderr)
 	case "alert":
 		return runAlert(ctx, positional, alerts, *jsonOutput, stdout, stderr)
+	case "admin":
+		return runAdmin(ctx, positional, cfg, adminFlags{
+			actor:          *adminActor,
+			reason:         *adminReason,
+			role:           *adminRole,
+			note:           *adminNote,
+			resetLinkFile:  *adminResetLinkFile,
+			revokeSessions: *adminRevokeSessions,
+			keepSessions:   *adminKeepSessions,
+			forceReset:     *adminForceReset,
+			verifyEmail:    *adminVerifyEmail,
+			includeRevoked: *adminIncludeRevoked,
+			limit:          *adminLimit,
+			backupFrom:     *backupFrom,
+			json:           *jsonOutput,
+			confirm:        *yes,
+			force:          *force,
+		}, alerts, logger, stdout, stderr)
 	case "rollback":
 		if len(positional) > 1 {
 			fmt.Fprintf(stderr, "ops rollback: unexpected argument %q\n", positional[1])
@@ -402,10 +434,16 @@ func writeBackupReport(writer io.Writer, report backup.Report, jsonOutput bool) 
 			fmt.Fprintf(writer, "  rotated out: %s\n", name)
 		}
 	}
+	if report.TargetDatabase != "" {
+		fmt.Fprintf(writer, "  target:      %s\n", report.TargetDatabase)
+	}
+	if report.SafetyBackup != "" {
+		fmt.Fprintf(writer, "  safety copy: %s\n", report.SafetyBackup)
+	}
 	if report.Restored != nil {
 		restored := report.Restored
-		fmt.Fprintf(writer, "  scratch:     %t (schema %d, %d bytes)\n",
-			restored.ScratchRestore, restored.DatabaseSchemaVersion, restored.DatabaseSize)
+		fmt.Fprintf(writer, "  scratch:     %t live: %t (schema %d, %d bytes)\n",
+			restored.ScratchRestore, restored.Live, restored.DatabaseSchemaVersion, restored.DatabaseSize)
 		fmt.Fprintf(writer, "  accounts:    %d\n", restored.Counts.Accounts)
 		fmt.Fprintf(writer, "  characters:  %d\n", restored.Counts.Characters)
 		fmt.Fprintf(writer, "  dead archive: %d\n", restored.Counts.DeadCharacters)
@@ -869,8 +907,30 @@ Commands:
   deploy status          Show the latest deploy journal operation
   alert crash <service>  Raise one deduplicated crash email (systemd OnFailure)
   alert recover <service> [event]  Clear an active alert and email recovery
+  admin ...              Operator-only allowlist, account, town, archive, and audit commands
   help                   Print this help
   version                Print the build version
+
+Admin commands (SSH/local CLI only, never a game RPC):
+  admin grant <email> [--role owner|operator] [--note text] [--actor email]
+  admin revoke <email> --actor email
+  admin grants [--include-revoked]
+  admin account show <email>
+  admin account recover <email> --actor email --revoke-sessions [--force-reset --reset-link-file <path>] [--verify-email]
+  admin account delete <email> --actor email --yes
+  admin town reset --actor email [--force]
+  admin archive list [--limit N]
+  admin archive show <id|name>
+  admin audit list [--limit N]
+  admin deploy status
+  admin backup [create|restore-drill]
+  admin restore [backup] --yes [--force]
+  admin service start|stop|restart <service>
+
+The first "admin grant" on an empty table is an explicit local bootstrap and is
+always an owner grant. Registration never confers privilege; the first
+registrant is never an administrator. Every admin action writes an audit row
+with actor, action, target, result, and timestamp.
 
 Deploy flags:
   --release-dir <path>         verified release directory
@@ -900,6 +960,20 @@ Backup flags:
   --backup-retention-days <n>  retention window (default 30)
   --backup-from <name|path>    backup for restore-drill (default newest)
   --backup-alert-webhook <url> failure alert webhook
+
+Admin flags:
+  --actor <email>              acting administrator email (env RPG_OPS_ADMIN_ACTOR)
+  --reason <text>              operator reason attached to a grant audit row
+  --role <owner|operator>      grant role (bootstrap is always owner)
+  --note <text>                free-form grant note
+  --reset-link-file <path>     write a forced reset code to a new 0600 file
+  --revoke-sessions            revoke sessions during account recovery
+  --keep-sessions              keep sessions during account recovery
+  --force-reset                issue a single-use password-reset code
+  --verify-email               mark the account email verified
+  --include-revoked            include revoked grants in "admin grants"
+  --limit <n>                  list limit (archive/audit, max 50/500)
+  --yes                        confirm account deletion or live restore
 
 Status flags:
   --config <path>              ops JSON config (services and defaults)

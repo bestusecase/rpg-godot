@@ -206,6 +206,7 @@ readable.
 | Jump slam | 2.4 × 5.0 × 3.0 m box, 0.4 m ahead, band-clipped, impact only |
 | Charged sweep | Chest sphere, 4.0 m, band-clipped, 180° front arc |
 | Enemy swing | Half-cylinder on the root, `attack_range + 0.45` m, ±1.2 m, 180° |
+| Enemy arrow / orb | Zero-width swept path from the caster, targets the player and world only |
 | Arrow storm | Cylinder, 5 m radius, ±1.5 m height band |
 | Arrow path | Zero-width swept path from the chest, ends at the first wall |
 
@@ -351,19 +352,45 @@ time. Weakness affects the brute normally; the player never gains it.
 
 ## Enemies
 
-| Stat | Grunt ×6 | Brute ×1 |
-|---|---|---|
-| Health | 80 | 320 |
-| Move speed | 3.6 | 2.4 |
-| Damage | 16 | 40 |
-| Attack range | 1.8 | 2.4 |
-| Windup / active / recovery | 0.45 / 0.12 / 0.60 s | 0.90 / 0.20 / 1.00 s |
-| Stun | weapon skills only | weapon skills only; dash capped at 0.5 s |
-| Carried by dash | yes | no |
+| Stat | Grunt | Brute | Dagger | Archer | Summoner |
+|---|---|---|---|---|---|
+| Health | 80 | 320 | 40 | 55 | 150 |
+| Move speed | 3.6 | 2.4 | 5.8 | 4.2 | 6.5 |
+| Damage | 16 | 40 | 8 | 14 | 8 (orb) |
+| Attack range | 1.8 | 2.4 | 1.4 | 14 m | 18 m orb lob |
+| Windup / active / recovery | 0.45 / 0.12 / 0.60 s | 0.90 / 0.20 / 1.00 s | 0.28 / 0.10 / 0.30 s | 0.65 / 0.10 / 0.45 s | 0.40 / 0.10 / 0.30 s |
+| Attack interval | 1.0 s | 1.6 s | 0.55 s | 1.8 s | 1.5 s orb |
+| Stun | weapon skills only | weapon skills only; dash capped at 0.5 s | weapon skills only | weapon skills only | weapon skills only |
+| Carried by dash | yes | no | yes | yes | yes |
+
+The town's fixed roster is six grunts, two brutes, three dagger skirmishers,
+three archers, and one summoner. Every archetype is defined by a validated
+`EnemyTunables` resource; the body, behaviour, and procedural props all read
+that data.
 
 All enemies telegraph attacks with a yellow flash and raised weapon, act on
 independent timers, and share the same state machine.
 
+- **Melee (grunt, brute, dagger).** Chases into reach and swings. The dagger
+  skirmisher is fast and fragile: 40 HP, 5.8 m/s, and frequent 8-damage swings.
+- **Archer.** Holds the 8–12 m band: retreats when the player is inside 8 m,
+  closes when the player is beyond 14 m, and strafes between. It stops to draw,
+  glows during the 0.65 s windup, then looses a 45 m/s arrow aimed at the
+  player's chest with no predictive lead. The windup, not the projectile, is the
+  dodge cue. It needs line of sight to aggro and to fire, and its arrows can only
+  hurt the player.
+- **Summoner.** Never melees. It flees while engaged, summons a dagger
+  skirmisher every 5 s up to four living minions, and lobs a visible 20 m/s orb
+  every 1.5 s whenever it is waiting out the summon cooldown or at the cap. It
+  is slower than a sprinting player, so the chase is winnable. Summoned minions
+  spawn with full health, attack immediately, count toward the remaining-enemy
+  total, and survive the summoner's death.
+- **Orbs** reuse the arrow projectile's fixed-step swept-path `HitZone` query,
+  so they cannot tunnel through the player. They register under the existing
+  arrow actor kind with a summoner-orb content ID; there is no new actor kind.
+- Enemy melee uses a `HitZone` half-cylinder derived from `attack_range`, and
+  ranged attacks use the projectile's swept-path query. Every drawn telegraph
+  matches its damage shape.
 - Enemies use a runtime-baked navmesh and a `NavigationAgent3D`, so they follow
   stairs and ramps between tiers. The navmesh agent radius accommodates the
   brute.
@@ -375,22 +402,18 @@ independent timers, and share the same state machine.
   targets the player and enters the chase immediately unless it is already
   winding up, active, recovering, or stunned. Only the enemy that took the hit
   is provoked.
-- An aggroed enemy gives up after **3 seconds without line of sight**, or when
-  the player is more than **15 m from the enemy's post** (unless provoked). It
-  then walks back to its post, idles, and re-aggros when the conditions are met
-  again.
-- A provoked enemy ignores the 15 m post leash and chases from any distance.
-  Every hit resets the **3-second give-up clock**. Once it loses the player it
-  returns to its original post, clears the provocation, and resumes normal
-  aggro behavior. A hit while returning immediately re-enters the chase.
-- There is no patrol behavior and no shared or group aggro.
+- **There is no hard post leash.** An engaged enemy keeps chasing while it has
+  line of sight, however far it is from where it spawned. It gives up only after
+  **3 seconds without line of sight**, then walks back to its post, idles, and
+  re-aggros when the conditions are met again. Every hit resets the 3-second
+  give-up clock.
+- There is no patrol behavior and no shared group aggro.
 - Attacks use the same ±1.2 m vertical band and line-of-sight check as the
   player, so enemies cannot strike through floors, crates, or walls.
 
-**Known prototype limitation:** every enemy is melee-only and the bow has no
-maximum range. Enemies now chase after being shot, even from outside their
-normal aggro radius, but they remain melee-only, so a bow player can still kite
-them at range. Enemy ranged counterplay and closing tools are future work.
+An aggroed enemy can now follow the player across district boundaries. That is
+intended: distance alone no longer disengages a fight, so breaking line of sight
+and using cover are the disengage tools.
 
 ## Scenario
 
@@ -428,13 +451,13 @@ scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
 scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
 scripts/player_loadout.gd # stable-ID saved equipment capture and restore
-scripts/enemy.gd          # navmesh chase, awareness, telegraph/strike, stun/carry
+scripts/enemy.gd          # navmesh chase, awareness, behaviour, telegraph/strike, stun/carry
 scripts/hit_zone.gd       # attack-shape module: derive, draw, and query volumes
 scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
 scripts/weapon_def.gd     # weapon combo profile, air mode, skills, visual style
 scripts/weapon_skill_set.gd
-scripts/arrow.gd          # straight anti-tunneling projectile shared by all bow shots
+scripts/arrow.gd          # anti-tunneling projectile shared by bow shots and summoner orbs
 scripts/arrow_storm.gd    # world-owned five-second storm damage zone
 scripts/input_setup.gd    # input actions registered before the scene loads
 resources/skills/         # SkillDefs plus the greatsword and bow WeaponSkillSets
@@ -489,18 +512,20 @@ Arrow Storm targeting/cancels/ticks/height band/cylinder shape/persistence,
 Concussive Shot knockback and brute immunity, Charged Shot pierce and aim
 tracking, bow hit kinds and weakness, skill priority and dodge/swap cancels, the
 five-slot hotbar, all twelve stair routes, navmesh baking and cross-tier
-pathing, enemy chase across tiers, 10 m LOS aggro, damage provocation, 3 s
-give-up, 15 m leash, return-to-post, re-aggro, spawn distribution, and the
-seven-enemy clear flow.
+pathing, enemy chase across tiers, 10 m LOS aggro, damage provocation, the
+3 s give-up rule with no hard post leash, the archer kite/telegraph/cover flow,
+the summoner cap and orb pressure, return-to-post, re-aggro, spawn distribution,
+and the seven-enemy clear flow.
 
-The town smoke test covers the safe spawn, fountain animation, all thirteen
-enemies and their stats, camera collision, navmesh paths from every leash post
-to the plaza and from street level to both tower parapets, the water-free
-navmesh, AREA CLEARED, the water death flow, and R resetting the town in place.
+The town smoke test covers the safe spawn, fountain animation, the fifteen-enemy
+roster and its district composition, procedural enemy props, archer kiting and
+cover, dagger pressure, the summoner cap and surviving summons, summoned minions
+counting toward the clear, camera collision, navmesh paths from every post,
+AREA CLEARED, the water death flow, and R resetting the town in place.
 
 ## Deferred
 
 Real models and animations, audio, lock-on, gamepad support, air combo chains,
-stamina, skill acquisition/progression, stealth mechanics, enemy ranged
-counterplay, additional weapons, additional enemy types, enemy
+stamina, skill acquisition/progression, stealth mechanics, additional weapons,
+further enemy types beyond the five shipped archetypes, enemy
 patrol/shared-aggro behavior, and saving.

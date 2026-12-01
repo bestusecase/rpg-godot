@@ -16,8 +16,8 @@ An open-world, classless action RPG built in Godot.
 ## Play the coastal town
 
 The project launches directly into a seeded coastal town with a plaza, market
-street, climbable towers, docks, and fields. A fixed occupying force holds it;
-clear all thirteen enemies to win:
+street, climbable towers, docks, and fields. A fixed occupying force of fifteen
+enemies holds it; clear them all to win:
 
 ```sh
 ./run.sh

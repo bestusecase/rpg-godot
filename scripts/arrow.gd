@@ -1,10 +1,14 @@
 class_name ArrowProjectile
 extends Node3D
 
-## A straight-flying arrow shared by every bow attack. It moves in fixed
-## physics-step ray segments so it cannot tunnel through enemies or geometry.
-## The world owns the node, so an arrow keeps flying if the player dies or
-## swaps weapons.
+## A straight-flying projectile shared by every bow attack and the summoner's
+## orb. It moves in fixed physics-step ray segments so it cannot tunnel through
+## enemies or geometry. The world owns the node, so an arrow keeps flying if the
+## player dies or swaps weapons.
+##
+## `target_group` selects who can be hurt: player shots target `enemies`, while
+## enemy arrows and orbs target `player`. World geometry always stops the path,
+## so ranged enemies still need line of sight and cover works against them.
 
 const SPEED := 45.0
 const LIFETIME := 3.0
@@ -18,8 +22,15 @@ var knockback_speed := 0.0
 var hit_kind := "arrow"
 var pierce := false
 var attacker: Node
-## Stable content ID of the weapon or skill that fired this arrow.
+## Stable content ID of the weapon, skill, or archetype that fired this shot.
 var content_id: StringName = &""
+## Group whose members this projectile may damage. Player shots use "enemies";
+## enemy shots and orbs use "player".
+var target_group: StringName = &"enemies"
+## Draws a slow, visible sphere instead of an arrow. Damage and collision stay
+## identical to an arrow's swept-path query.
+var orb := false
+var lifetime := LIFETIME
 
 var _life := LIFETIME
 var _hit_zone: HitZone
@@ -65,9 +76,34 @@ static func build_visual() -> Node3D:
 	return root
 
 
+## A violet emissive sphere for the summoner's orb. The orb is a projectile
+## under the existing arrow actor kind, not a new network actor type.
+static func build_orb_visual() -> Node3D:
+	var root := Node3D.new()
+	var orb_mesh := SphereMesh.new()
+	orb_mesh.radius = 0.22
+	orb_mesh.height = 0.44
+	orb_mesh.radial_segments = 16
+	orb_mesh.rings = 8
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(0.62, 0.38, 0.95)
+	material.emission_enabled = true
+	material.emission = Color(0.55, 0.22, 1.0)
+	material.emission_energy_multiplier = 2.2
+	material.roughness = 0.25
+	var mesh := MeshInstance3D.new()
+	mesh.name = "Orb"
+	mesh.mesh = orb_mesh
+	mesh.material_override = material
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mesh)
+	return root
+
+
 func _ready() -> void:
 	add_to_group("arrows")
-	add_child(build_visual())
+	_life = lifetime
+	add_child(build_orb_visual() if orb else build_visual())
 	_hit_zone = HitZone.new()
 	_hit_zone.name = "HitZone"
 	_hit_zone.query_only = true
@@ -94,8 +130,9 @@ func _physics_process(delta: float) -> void:
 	var travel := direction.normalized()
 	var from := global_position
 	var to := from + travel * speed * delta
+	var valid_attacker: Node = attacker if is_instance_valid(attacker) else null
 	var report := _hit_zone.query_path(
-		from, to, get_tree().get_nodes_in_group("enemies"), attacker
+		from, to, get_tree().get_nodes_in_group(String(target_group)), valid_attacker
 	)
 
 	# The path report is in travel order: a wall before a target ends the list,

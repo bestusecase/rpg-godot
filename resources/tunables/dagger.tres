@@ -1,0 +1,38 @@
+[gd_resource type="Resource" script_class="EnemyTunables" format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy_tunables.gd" id="1_enemy"]
+
+[resource]
+script = ExtResource("1_enemy")
+id = &"dagger"
+max_health = 40.0
+move_speed = 5.8
+damage = 8.0
+attack_range = 1.4
+windup_time = 0.28
+active_time = 0.1
+recovery_time = 0.3
+attack_interval = 0.55
+gravity = 22.0
+aggro_radius = 10.0
+give_up_time = 3.0
+vertical_hit_band = 1.2
+return_tolerance = 0.6
+behavior = "melee"
+preferred_range = 10.0
+summon_interval = 5.0
+max_summons = 4
+weapon_kind = "dagger"
+wear_hat = false
+is_brute = false
+light_stun_immune = false
+body_height = 1.35
+body_radius = 0.3
+body_color = Color(0.86, 0.56, 0.18, 1)
+weapon_length = 0.42
+carried_release_stun = 0.8
+projectile_speed = 45.0
+orb_speed = 20.0
+orb_interval = 1.5
+orb_range = 18.0
+projectile_lifetime = 3.0

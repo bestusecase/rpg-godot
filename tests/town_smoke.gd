@@ -3,6 +3,8 @@ extends Node
 ## Headless smoke test for the coastal town level.
 ## Run: godot --headless --path . res://tests/town_smoke.tscn
 
+const EnemyScript = preload("res://scripts/enemy.gd")
+
 var town: Node
 var player: Node
 var hud: Node
@@ -25,10 +27,14 @@ func _ready() -> void:
 
 func _run() -> void:
 	await _test_zero_player_simulation()
+	await _test_summoner_flow()
 	await _spawn_town()
 	await _test_town_loads()
 	await _test_fountain_animates()
 	await _test_occupying_force()
+	await _test_archetype_presentation()
+	await _test_archer_behavior()
+	await _test_dagger_pressure()
 	await _test_training_yard()
 	await _test_camera_collision()
 	await _test_navmesh_paths()
@@ -58,7 +64,7 @@ func _test_town_loads() -> void:
 	_check(town != null, "town scene loads")
 	_check(player != null, "town has a player")
 	_check(hud != null, "town has the existing HUD")
-	_check(get_tree().get_nodes_in_group("enemies").size() == 13, "thirteen enemies are registered")
+	_check(get_tree().get_nodes_in_group("enemies").size() == 15, "fifteen enemies are registered")
 	_check(town.content != null, "town resolves the validated content registry")
 	if town.content != null:
 		var tunables: PlayerTunables = town.content.get_player_tunables("player_default")
@@ -106,40 +112,311 @@ func _test_fountain_animates() -> void:
 
 
 func _test_occupying_force() -> void:
-	var brutes := 0
-	var grunts := 0
+	var counts := {"grunt": 0, "brute": 0, "dagger": 0, "archer": 0, "summoner": 0}
 	var posts: Array[Vector3] = []
 	for enemy in get_tree().get_nodes_in_group("enemies"):
-		var tunables_id := "brute" if enemy.is_brute else "grunt"
+		var tunables_id := String(enemy.tunables_id)
+		_check(counts.has(tunables_id), "%s records a known archetype ID" % enemy.name)
+		if not counts.has(tunables_id):
+			continue
+		counts[tunables_id] += 1
 		var enemy_tunables: EnemyTunables = (
 			town.content.get_enemy_tunables(tunables_id) if town.content != null else null
-		)
-		_check(
-			String(enemy.tunables_id) == tunables_id,
-			"%s records the applied '%s' stable ID" % [enemy.name, tunables_id]
 		)
 		_check(
 			enemy_tunables != null
 				and enemy.max_health == enemy_tunables.max_health
 				and enemy.damage == enemy_tunables.damage
-				and enemy.move_speed == enemy_tunables.move_speed,
-			"%s stats come from its live tunables resource" % enemy.name
+				and enemy.move_speed == enemy_tunables.move_speed
+				and enemy.behavior == enemy_tunables.behavior,
+			"%s stats and behaviour come from its live tunables resource" % enemy.name
 		)
-		if enemy.is_brute:
-			brutes += 1
-			_check(enemy.max_health == 320.0, "%s keeps brute health" % enemy.name)
-			_check(enemy.damage == 40.0, "%s keeps brute damage" % enemy.name)
-		else:
-			grunts += 1
-			_check(enemy.max_health == 80.0, "%s keeps grunt health" % enemy.name)
-			_check(enemy.damage == 16.0, "%s keeps grunt damage" % enemy.name)
 		var post: Vector3 = enemy.get_post_position()
-		_check(post.y >= 0.0, "%s is leashed to a land post" % enemy.name)
+		_check(post.y >= 0.0, "%s is posted on land (y=%.2f)" % [enemy.name, post.y])
 		posts.append(post)
 
-	_check(grunts == 10, "ten grunts occupy the town (got %d)" % grunts)
-	_check(brutes == 3, "three brutes occupy the town (got %d)" % brutes)
-	_check(posts.size() == 13, "every enemy has a leash post")
+	_check(counts["grunt"] == 6, "six grunts occupy the town (got %d)" % counts["grunt"])
+	_check(counts["brute"] == 2, "two brutes occupy the town (got %d)" % counts["brute"])
+	_check(counts["dagger"] == 3, "three dagger skirmishers occupy the town (got %d)" % counts["dagger"])
+	_check(counts["archer"] == 3, "three archers occupy the town (got %d)" % counts["archer"])
+	_check(counts["summoner"] == 1, "one summoner holds the plaza (got %d)" % counts["summoner"])
+	_check(posts.size() == 15, "every enemy has a post")
+
+
+func _test_archetype_presentation() -> void:
+	for enemy in get_tree().get_nodes_in_group("enemies"):
+		var visual: Node = enemy.get_node("Visual")
+		var pivot: Node = visual.get_node("WeaponPivot")
+		match String(enemy.tunables_id):
+			"grunt":
+				_check(enemy.weapon_kind == "sword", "grunt carries a sword prop")
+			"brute":
+				_check(enemy.weapon_kind == "club", "brute carries a club prop")
+				_check(pivot.get_node_or_null("ClubHead") != null, "brute club has a heavy head")
+			"dagger":
+				_check(enemy.weapon_kind == "dagger", "dagger skirmisher carries a dagger prop")
+				_check(pivot.get_node_or_null("DaggerGuard") != null, "dagger has a visible guard")
+			"archer":
+				_check(enemy.weapon_kind == "bow", "archer carries a bow prop")
+				_check(
+					pivot.get_node_or_null("BowUpper") != null
+						and pivot.get_node_or_null("BowLower") != null,
+					"archer bow has an upper and lower limb"
+				)
+			"summoner":
+				_check(enemy.weapon_kind == "staff", "summoner carries a staff prop")
+				_check(pivot.get_node_or_null("StaffOrb") != null, "summoner staff has an orb")
+				_check(visual.get_node_or_null("Hat") != null, "summoner wears a cone hat")
+		_check(enemy.body_height > 0.0, "%s has a readable body height" % enemy.name)
+
+
+func _test_archer_behavior() -> void:
+	var archer: Node = town.spawn_enemy("TestArcher", Vector3(8.0, 0.05, 10.0), "archer")
+	_check(archer != null, "an archer spawns through the stable-ID spawn path")
+	if archer == null:
+		return
+	for enemy in get_tree().get_nodes_in_group("enemies"):
+		if enemy != archer:
+			enemy.set_physics_process(false)
+	player.set_physics_process(false)
+	player.global_position = Vector3(8.0, 0.05, 16.0)
+	player.velocity = Vector3.ZERO
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	archer.attack_cd = 999.0
+	await _wait(0.3)
+	_check(archer.is_aggroed(), "archer aggros with line of sight")
+
+	var before: float = archer.global_position.distance_to(player.global_position)
+	await _wait(0.6)
+	var after: float = archer.global_position.distance_to(player.global_position)
+	_check(after > before + 0.3, "archer backs away when the player is inside 8 m")
+
+	archer.global_position = Vector3(8.0, 0.05, 10.0)
+	archer.set_post(archer.global_position)
+	player.global_position = Vector3(8.0, 0.05, 20.0)
+	archer.attack_cd = 0.0
+	await _wait(0.25)
+	_check(
+		archer.state == EnemyScript.State.WINDUP,
+		"archer stops and winds up before loosing (state=%d)" % archer.state
+	)
+	_check(archer._body_mat.emission_enabled, "archer telegraph glow is visible during the draw")
+	var arrows_before := _count_enemy_arrows(archer)
+	await _wait(0.8)
+	var arrows_after := _count_enemy_arrows(archer)
+	_check(arrows_after > arrows_before, "archer fires an arrow after the telegraph")
+	var arrow = _first_enemy_arrow(archer)
+	_check(arrow != null and String(arrow.content_id) == "archer_arrow", "archer arrow carries its content ID")
+	_check(arrow != null and arrow.speed == 45.0, "archer arrow uses the shared arrow speed")
+
+	# Cover blocks both aggro fire and the shot itself.
+	archer.attack_cd = 0.0
+	archer.state = EnemyScript.State.CHASE
+	var cover: Node3D = town._add_box(
+		Vector3(6.0, 4.0, 1.0),
+		Vector3(8.0, 2.0, 14.0),
+		town._solid_material(Color(0.3, 0.3, 0.3)),
+		true,
+		false,
+		"TestCover"
+	)
+	await _wait(0.2)
+	var covered_before := _count_enemy_arrows(archer)
+	await _wait(1.2)
+	_check(_count_enemy_arrows(archer) == covered_before, "cover blocks the archer's shot")
+	_check(archer.state != EnemyScript.State.WINDUP, "archer does not wind up without line of sight")
+	cover.queue_free()
+	await _wait(0.1)
+
+	player.health = 100.0
+	archer.apply_hit(999.0, 0.0, Vector3.ZERO, "test")
+	await _wait(0.4)
+	player.set_physics_process(true)
+	player.global_position = town.PLAYER_SPAWN
+	await _wait(0.2)
+
+
+func _test_dagger_pressure() -> void:
+	var dagger: Node = town.spawn_enemy("TestDagger", Vector3(8.0, 0.05, 12.0), "dagger")
+	_check(dagger != null, "a dagger skirmisher spawns through the stable-ID spawn path")
+	if dagger == null:
+		return
+	player.set_physics_process(false)
+	player.global_position = Vector3(8.0, 0.05, 17.0)
+	player.velocity = Vector3.ZERO
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	dagger.attack_cd = 999.0
+	var start_gap: float = dagger.global_position.distance_to(player.global_position)
+	await _wait(0.5)
+	_check(
+		dagger.global_position.distance_to(player.global_position) < start_gap - 1.0,
+		"dagger closes faster than a walk"
+	)
+	dagger.global_position = Vector3(8.0, 0.05, 15.9)
+	dagger.velocity = Vector3.ZERO
+	dagger.attack_cd = 0.0
+	await _wait(0.2)
+	_check(dagger.state == EnemyScript.State.WINDUP, "dagger telegraphs its quick swing")
+	var before: float = player.health
+	await _wait(0.5)
+	_check(player.health < before, "dagger swing pressures the player (%.1f -> %.1f)" % [before, player.health])
+	_check(is_equal_approx(before - player.health, 8.0), "dagger swing deals 8 (got %.1f)" % (before - player.health))
+
+	_check(dagger.max_health == 40.0, "dagger has 40 HP")
+	dagger.health = 40.0
+	dagger.apply_hit(12.0, 0.0, Vector3.ZERO, "light")
+	_check(dagger.is_alive() and is_equal_approx(dagger.health, 28.0), "one greatsword light leaves the dagger alive")
+	dagger.apply_hit(14.0, 0.0, Vector3.ZERO, "light")
+	_check(dagger.is_alive() and is_equal_approx(dagger.health, 14.0), "two greatsword lights leave the dagger alive")
+	dagger.apply_hit(14.0, 0.0, Vector3.ZERO, "light")
+	_check(not dagger.is_alive(), "a third light kills the dagger")
+
+	player.health = 100.0
+	player.set_physics_process(true)
+	player.global_position = town.PLAYER_SPAWN
+	await _wait(0.3)
+
+
+func _count_enemy_arrows(attacker: Node) -> int:
+	var count := 0
+	for arrow in get_tree().get_nodes_in_group("arrows"):
+		if is_instance_valid(arrow) and arrow.attacker == attacker:
+			count += 1
+	return count
+
+
+func _first_enemy_arrow(attacker: Node) -> Node:
+	for arrow in get_tree().get_nodes_in_group("arrows"):
+		if is_instance_valid(arrow) and arrow.attacker == attacker:
+			return arrow
+	return null
+
+
+## Headless summoner flow on a separate town instance so the cap, clear state,
+## and reset can be asserted without disturbing the presentation tests.
+func _test_summoner_flow() -> void:
+	var sim: Node3D = load("res://scripts/town.gd").new()
+	sim.spawn_local_player = false
+	add_child(sim)
+	await _wait(0.8)
+
+	var summoner: Node = null
+	for enemy in sim.enemies:
+		summoner = enemy if String(enemy.tunables_id) == "summoner" else summoner
+	_check(summoner != null, "the town roster contains a summoner")
+	if summoner == null:
+		remove_child(sim)
+		sim.queue_free()
+		return
+
+	for enemy in sim.enemies.duplicate():
+		enemy.set_physics_process(false)
+		if enemy != summoner:
+			enemy.apply_hit(999.0, 0.0, Vector3.ZERO, "test")
+	await _wait(0.4)
+	_check(sim.enemies_alive == 1, "the isolated summoner is the last initial enemy")
+	_check(sim.run_outcome != "clear", "a living summoner keeps the run uncleared")
+
+	var player: PlayerCharacter = sim.spawn_player_slot(0, Vector3(8.0, 0.05, 18.0), false)
+	_check(player != null, "the summoner test has a player target")
+	if player == null:
+		remove_child(sim)
+		sim.queue_free()
+		return
+	player.set_physics_process(false)
+
+	summoner.global_position = Vector3(8.0, 0.05, 8.0)
+	summoner.velocity = Vector3.ZERO
+	summoner.set_post(summoner.global_position)
+	summoner.summon_interval = 0.12
+	summoner.orb_interval = 0.2
+	summoner.max_summons = 4
+	summoner.aggro_now()
+	summoner.set_physics_process(true)
+
+	var start_gap: float = summoner.global_position.distance_to(player.global_position)
+	await _wait(0.4)
+	_check(
+		summoner.global_position.distance_to(player.global_position) > start_gap,
+		"summoner flees instead of trading blows"
+	)
+	await _wait(1.0)
+
+	var minions: Array[Node] = []
+	for enemy in sim.enemies:
+		if enemy.summon_owner == summoner:
+			minions.append(enemy)
+	_check(minions.size() == 4, "summoner reaches the four-minion cap (got %d)" % minions.size())
+	_check(sim.enemies_alive == 5, "summoned minions count toward the remaining-enemy total")
+	for minion in minions:
+		_check(minion.is_aggroed(), "%s attacks immediately" % minion.name)
+		_check(is_equal_approx(minion.health, minion.max_health), "%s spawns at full health" % minion.name)
+		_check(String(minion.tunables_id) == "dagger", "%s reuses the dagger archetype" % minion.name)
+	var names := {}
+	for minion in minions:
+		names[String(minion.name)] = true
+	_check(names.size() == 4, "summoned minion names are unique within the run")
+
+	await _wait(0.5)
+	var capped := 0
+	for enemy in sim.enemies:
+		if enemy.summon_owner == summoner:
+			capped += 1
+	_check(capped == 4, "the summoner never exceeds four living minions")
+	# Bring the chase back into orb range so the test observes the at-cap
+	# behaviour rather than a summoner that has fled out of range.
+	summoner.global_position = Vector3(8.0, 0.05, 10.0)
+	summoner.velocity = Vector3.ZERO
+	player.global_position = Vector3(8.0, 0.05, 20.0)
+	summoner.state = EnemyScript.State.CHASE
+	summoner._lost_sight_time = 0.0
+	summoner.attack_cd = 0.0
+	summoner._orb_timer = 0.0
+	var orbs_before: int = summoner.projectiles_fired
+	await _wait(0.9)
+	_check(
+		summoner.projectiles_fired > orbs_before,
+		"the summoner lobs slow orbs while at the cap"
+	)
+	_check(
+		String(summoner.last_projectile_content_id) == "summoner_orb",
+		"the summoner orb carries its content ID"
+	)
+	_check(summoner.last_projectile_speed == 20.0, "summoner orbs travel at 20 m/s")
+
+	summoner.apply_hit(999.0, 0.0, Vector3.ZERO, "test")
+	await _wait(0.3)
+	var survivors: Array[Node] = []
+	for enemy in sim.enemies:
+		if enemy.summon_owner == summoner:
+			survivors.append(enemy)
+	_check(survivors.size() == 4, "summoned minions survive the summoner's death")
+	_check(sim.enemies_alive == 4, "surviving minions keep the remaining count alive")
+
+	for i in range(3):
+		if i < survivors.size():
+			survivors[i].apply_hit(999.0, 0.0, Vector3.ZERO, "test")
+	await _wait(0.3)
+	_check(sim.enemies_alive == 1, "three minion deaths leave one enemy")
+	_check(sim.run_outcome != "clear", "the run stays uncleared while a summoned minion lives")
+	survivors[3].apply_hit(999.0, 0.0, Vector3.ZERO, "test")
+	await _wait(0.3)
+	_check(sim.run_outcome == "clear", "the AREA CLEARED condition includes summoned minions")
+
+	sim.reset()
+	await _wait(0.5)
+	_check(sim.enemies.size() == 15, "reset restores the fifteen-enemy initial roster")
+	var summoned_after_reset := 0
+	for enemy in sim.enemies:
+		if enemy.summon_owner != null:
+			summoned_after_reset += 1
+	_check(summoned_after_reset == 0, "reset removes every summoned minion")
+
+	remove_child(sim)
+	sim.queue_free()
+	await _wait(0.2)
 
 
 func _test_training_yard() -> void:
@@ -149,7 +426,7 @@ func _test_training_yard() -> void:
 	var dummies := get_tree().get_nodes_in_group("training_dummies")
 	_check(dummies.size() == 3, "training yard has three dummies (got %d)" % dummies.size())
 	_check(
-		get_tree().get_nodes_in_group("enemies").size() == 13,
+		get_tree().get_nodes_in_group("enemies").size() == 15,
 		"dummies stay out of the occupying force"
 	)
 	if dummies.is_empty():
@@ -278,7 +555,7 @@ func _test_reload() -> void:
 	_check(not is_instance_valid(old_player), "reset frees the previous player")
 	_check(not hud.overlay.visible, "reset hides the end overlay")
 	_check(
-		get_tree().get_nodes_in_group("enemies").size() == 13,
+		get_tree().get_nodes_in_group("enemies").size() == 15,
 		"reset restores the occupying force"
 	)
 
@@ -289,7 +566,7 @@ func _test_zero_player_simulation() -> void:
 	add_child(sim)
 	await _wait(0.8)
 	_check(sim.players.is_empty(), "headless town is created with zero players")
-	_check(sim.enemies.size() == 13, "headless town owns all thirteen enemy slots")
+	_check(sim.enemies.size() == 15, "headless town owns all fifteen enemy slots")
 
 	var ticks: int = sim.simulation_ticks
 	var first_enemy: Node3D = sim.enemies[0]
@@ -299,7 +576,7 @@ func _test_zero_player_simulation() -> void:
 	sim.reset()
 	await _wait(0.4)
 	_check(sim.players.is_empty(), "headless reset stays player-free")
-	_check(sim.enemies.size() == 13, "headless reset restores the enemy slots")
+	_check(sim.enemies.size() == 15, "headless reset restores the enemy slots")
 	_check(sim.enemies[0] != first_enemy, "headless reset replaces the actors")
 	_check(not sim.ended, "headless reset clears the run state")
 	_check(sim.simulation_ticks > 0, "headless reset keeps the world ticking")

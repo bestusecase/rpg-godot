@@ -99,7 +99,7 @@ func _run() -> void:
 	await _test_awareness_aggro()
 	await _test_damage_provokes()
 	await _test_awareness_los_give_up()
-	await _test_awareness_leash_return()
+	await _test_awareness_no_leash()
 	await _test_vertical_return_to_post()
 	await _test_attack_cover()
 	await _test_enemy_attack_cover()
@@ -2890,8 +2890,9 @@ func _test_damage_provokes() -> void:
 	witness.set_physics_process(false)
 	_park_all_except([grunt])
 
-	# 2. A provoked enemy ignores the 15 m post leash while it can see the
-	# player. It is hit without sight, then sight is restored outside the leash.
+	# 2. A provoked enemy keeps chasing while it can see the player, no matter
+	# how far the chase has been pulled from its post. It is hit without sight,
+	# then sight is restored outside the old 15 m post radius.
 	# A zero move speed keeps the enemy at its post so the sight line is stable.
 	_stage_enemy(grunt, Vector3(12.0, 0.05, 17.5), EnemyScript.State.IDLE, true, 0.0)
 	grunt._provoked = false
@@ -2899,16 +2900,16 @@ func _test_damage_provokes() -> void:
 	player.global_position = Vector3(12.0, 0.05, 22.5)
 	player.velocity = Vector3.ZERO
 	await _wait(0.15)
-	_check(not grunt._has_line_of_sight(), "leash setup starts without line of sight")
+	_check(not grunt._has_line_of_sight(), "long-chase setup starts without line of sight")
 	grunt.apply_hit(1.0, 0.0, Vector3.ZERO, "light")
 	player.global_position = Vector3(-11.0, 0.05, 22.5)
 	await _wait(0.6)
 	_check(grunt._has_line_of_sight(), "line of sight is restored")
 	_check(
-		grunt.get_post_position().distance_to(player.global_position) > grunt.leash_radius,
-		"the player is beyond the 15 m leash"
+		grunt.get_post_position().distance_to(player.global_position) > 15.0,
+		"the player is beyond the old 15 m post radius"
 	)
-	_check(grunt.is_aggroed() and grunt._provoked, "a provoked enemy ignores the 15 m leash")
+	_check(grunt.is_aggroed(), "an engaged enemy keeps chasing beyond the old post radius")
 	grunt.set_physics_process(false)
 
 	# 3. Hits refresh the give-up clock while line of sight is broken. The
@@ -3009,28 +3010,44 @@ func _test_awareness_los_give_up() -> void:
 	grunt.set_physics_process(false)
 
 
-func _test_awareness_leash_return() -> void:
+func _test_awareness_no_leash() -> void:
 	var grunt: Node = _enemy("Grunt1")
 	_stage_enemy(grunt, Vector3(21.5, 0.05, 0.0), EnemyScript.State.IDLE, true)
 	player.global_position = Vector3(21.5, 0.05, 9.0)
 	player.velocity = Vector3.ZERO
 	await _wait(0.3)
-	_check(grunt.is_aggroed(), "enemy aggros before the leash test")
+	_check(grunt.is_aggroed(), "enemy aggros before the no-leash test")
 
+	# Keep line of sight while moving the player far past the old post radius.
 	player.global_position = Vector3(21.5, 0.05, 16.5)
-	await _wait(0.4)
-	_check(not grunt.is_aggroed(), "enemy leashes when the player leaves a 15 m radius")
-
-	await _wait(1.5)
-	_check(grunt.is_idle(), "enemy idles after returning to post")
+	await _wait(0.6)
+	_check(grunt._has_line_of_sight(), "line of sight holds beyond the old post radius")
+	_check(grunt.is_aggroed(), "enemy keeps chasing past the old 15 m post radius")
 	_check(
-		grunt.global_position.distance_to(grunt.get_post_position()) < 1.2,
-		"enemy returns to its post"
+		grunt.get_post_position().distance_to(player.global_position) > 15.0,
+		"the chase has left the old post radius"
 	)
 
-	player.global_position = Vector3(21.5, 0.05, 8.0)
-	await _wait(0.4)
-	_check(grunt.is_aggroed(), "enemy re-aggros after returning")
+	# With sight broken, it holds aggro until give_up_time then disengages.
+	_stage_enemy(grunt, Vector3(12.0, 0.05, 17.5), EnemyScript.State.CHASE, true, 0.0)
+	grunt.set_post(grunt.global_position)
+	grunt._lost_sight_time = 0.0
+	player.global_position = Vector3(12.0, 0.05, 22.5)
+	await _wait(0.15)
+	_check(not grunt._has_line_of_sight(), "cover breaks line of sight")
+	await _wait(2.5)
+	_check(
+		grunt.is_aggroed(),
+		"enemy is still chasing before three seconds without line of sight"
+	)
+	await _wait(0.7)
+	_check(
+		not grunt.is_aggroed(),
+		"enemy disengages only after three seconds without line of sight"
+	)
+	_check(grunt.is_idle(), "enemy returns to idle after losing sight")
+
+	grunt.move_speed = 3.6
 	grunt.set_physics_process(false)
 
 

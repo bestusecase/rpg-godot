@@ -5,11 +5,12 @@ gameplay resource. The registry loads that manifest into an isolated, validated
 lookup table so a headless server, a connected client, or the deployment worker
 can use the same stable IDs to reach the same `.tres` data.
 
-The pack covers the existing weapons and skills plus the player and enemy
+The pack covers the existing weapons and skills, the player and enemy
 tunables that drive health, movement, combat stats, awareness, behaviour
-selection, ranged attacks, and archetype presentation. Geometry, scenes,
-navigation, and code remain deploy-only and are intentionally not described by
-the manifest.
+selection, ranged attacks, and archetype presentation, plus the town spawn
+layout and town timeline rules. Geometry, scenes, navigation, and the named
+spawn anchors themselves remain deploy-only and are intentionally not described
+by the manifest.
 
 ## Files
 
@@ -23,7 +24,12 @@ the manifest.
 | `scripts/player_loadout.gd` | Stable-ID-only save/load seam for equipped weapon references. |
 | `scripts/player_tunables.gd` | Player health, movement, jump, camera, dodge, and combo fields. |
 | `scripts/enemy_tunables.gd` | Enemy stats, awareness timings, and archetype fields. |
+| `scripts/town_spawn_layout.gd` | Stable-ID player/enemy roster that references named posts. |
+| `scripts/town_spawn_slot.gd` | One enemy posting: stable slot index, enemy ID, and post ID. |
+| `scripts/town_rules.gd` | Town clear countdown, respawn cooldown, and respawn safe distance. |
+| `scripts/town_posts.gd` | Deploy-only named spawn anchors; content may only reference them. |
 | `resources/tunables/` | Checked-in player and enemy tuning resources. |
+| `resources/town/` | Checked-in town spawn layout and town rules. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
 | `tests/loadout_smoke.gd` | Runtime weapon loadout and saved-equipment reference suite. |
@@ -39,7 +45,7 @@ whole packs without exposing the live registry to candidates.
 ```json
 {
   "content_schema_version": 1,
-  "content_version": "1.6.0",
+  "content_version": "1.7.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
@@ -98,13 +104,14 @@ whole packs without exposing the live registry to candidates.
 | Field | Rule |
 | --- | --- |
 | `id` | Stable ID. Unique across the whole manifest. |
-| `type` | Exactly `weapon`, `skill`, `weapon_skill_set`, `player_tunables`, or `enemy_tunables`. Unknown types are rejected. |
+| `type` | Exactly `weapon`, `skill`, `weapon_skill_set`, `player_tunables`, `enemy_tunables`, `town_spawn_layout`, or `town_rules`. Unknown types are rejected. |
 | `path` | Existing `res://` path to the `.tres` resource. |
-| `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills and tunables use an empty array. Every reference must resolve. |
+| `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills, tunables, town spawn layouts, and town rules use an empty array. Every reference must resolve. |
 | `skill_set` | Required for `weapon`; stable ID of the `weapon_skill_set` the weapon actually assigns. |
 
 The checked-in manifest groups weapons, weapon skill sets, skills, enemy
-tunables, and player tunables, and sorts IDs inside each group. It uses
+tunables, player tunables, and the town content, and sorts IDs inside each
+group. It uses
 `source_commit: "local"` because a committed file cannot name its own commit;
 the deploy worker replaces that field with the candidate commit before
 activation. Keep the order stable to make reviews and diffs predictable.
@@ -113,6 +120,55 @@ The simulation resolves the player body from the `player_default` stable ID and
 each enemy from its archetype stable ID (`grunt`, `brute`, `dagger`, `archer`,
 or `summoner`). Both the server and a client loading the same pack therefore
 apply the same values; no actor scene carries its own stat overrides.
+
+## Town spawn and rule content
+
+The coastal town resolves two stable IDs at startup:
+
+| ID | Type | Purpose |
+| --- | --- | --- |
+| `coastal_town_spawns` | `town_spawn_layout` | Co-op entry posts plus the fifteen authored enemy postings. |
+| `coastal_town_rules` | `town_rules` | Clear countdown, post-respawn cooldown, and the respawn safe distance. |
+
+A `town_spawn_layout` resource carries:
+
+| Field | Rule |
+| --- | --- |
+| `id` | Stable ID that must equal the manifest ID. |
+| `player_post_ids` | Non-empty ordered list of named deploy-time anchors. Slot N uses entry N modulo the list length. No duplicate anchors. |
+| `slots` | Non-empty ordered list of `TownSpawnSlot` postings. |
+
+A `town_spawn_slot` carries:
+
+| Field | Rule |
+| --- | --- |
+| `slot` | Stable wire and persistence identity, `>= 0`, unique within the layout. |
+| `enemy_id` | Registered `enemy_tunables` stable ID. |
+| `post_id` | Named anchor in `TownPosts`. |
+
+A `town_rules` resource carries:
+
+| Field | Rule |
+| --- | --- |
+| `clear_countdown_ms` | `>= 0`. Milliseconds the town stays cleared before the roster respawns. The checked-in value is `60000`. |
+| `respawn_cooldown_ms` | `>= 0`. Milliseconds after a completed respawn before a fresh clear countdown may start. |
+| `respawn_min_player_distance_m` | `> 0`. Minimum horizontal distance a respawning enemy keeps from a living player. |
+
+The named anchors themselves are deploy-only scene data in
+`scripts/town_posts.gd`. A content pack can re-post the occupying force and
+choose which co-op entry anchors are used, but it can never supply or move a
+coordinate, reshape collision, or change the navmesh. Validation resolves every
+`player_post_ids` and `slot.post_id` against that anchor table, so a dangling
+post ID rejects the whole pack before activation.
+
+The slot index is also the identity used by the versioned #90 town snapshot and
+the durable #98 `town_timeline` document. Renumbering or removing a slot is a
+structural change: existing saved timelines key enemy state by that index.
+Changing an enemy ID, a post, or a timing is a compatible content update.
+
+The summoned minion archetype is content too: a `summoner` names it through
+`summon_enemy_id` (checked-in value `dagger`), and validation rejects a dangling
+reference just like a roster slot.
 
 ## Runtime weapon loadout
 
@@ -190,7 +246,13 @@ through two independently loaded registries.
   and ordered pitch limits inside `-90..90`.
 - Enemy tunables require positive health, movement, attack, awareness, ranged,
   and body values, non-negative damage/timings/summon-cap, a unit-range body
-  colour, and a valid `behavior` / `weapon_kind` value.
+  colour, a valid `behavior` / `weapon_kind` value, and a summoner's
+  `summon_enemy_id` must resolve to an existing enemy archetype.
+- Town spawn layouts require at least one player entry post and one enemy slot,
+  unique non-negative slot indexes, unique post anchors, and every enemy ID and
+  post ID must resolve. Unknown posts and dangling enemy IDs are rejected.
+- Town rules require a non-negative clear countdown and respawn cooldown plus a
+  positive respawn safe distance. Negative timings are rejected.
 - References always use IDs, never object paths, resource instance IDs, or
   display names.
 - Saved equipment references use the shared stable-ID grammar. IDs are checked
@@ -214,7 +276,8 @@ The manifest reader rejects:
 - malformed, empty, or duplicate stable IDs;
 - duplicate resource paths;
 - malformed or duplicate reference lists;
-- references on a skill, player-tunables, or enemy-tunables entry;
+- references on a skill, player-tunables, enemy-tunables, town-spawn-layout, or
+  town-rules entry;
 - references that do not resolve, or that point at the wrong type;
 - weapon entries without a resolvable `weapon_skill_set`.
 
@@ -244,7 +307,13 @@ After the manifest structure passes, the registry:
     air control, a valid dodge charge count, and ordered pitch limits.
 12. Checks enemy tunables for positive stats, attack, awareness, ranged, and
     body values, non-negative damage, timing, and summon-cap fields, valid
-    `behavior` and `weapon_kind` names, and a unit-range body colour.
+    `behavior` and `weapon_kind` names, a unit-range body colour, and a
+    resolvable summoner `summon_enemy_id`.
+13. Checks a town spawn layout for non-empty player entries and slots, unique
+    slot indexes and post anchors, known post IDs in `TownPosts`, and enemy IDs
+    that resolve to registered `enemy_tunables`.
+14. Checks town rules for non-negative timings and a positive respawn safe
+    distance.
 
 `LevelSimulation` additionally requires the default starting loadout to resolve
 before it spawns actors. This is a simulation spawn requirement, not a registry
@@ -378,7 +447,8 @@ the same content version only if their resource data and schema are identical.
 
 1. Add or edit the `.tres` resource and give it a permanent `id`.
 2. Add the matching manifest entry. For a weapon, also add its skill set entry
-   and list the five skills in slot order under both `references` arrays.
+   and list the five skills in slot order under both `references` arrays. For
+   the town layout, keep every slot index and post anchor stable.
 3. Keep all IDs and existing paths unchanged unless the change is intentionally
    structural.
 4. Run the content registry, content pack store, and loadout smoke tests plus
@@ -415,6 +485,10 @@ them before exiting. Generated files are never committed.
 ## Current inventory
 
 The checked-in pack contains 2 weapons, 2 weapon skill sets, 10 standalone
-`SkillDef` resources, 1 `PlayerTunables` resource, and 5 `EnemyTunables`
-resources (`grunt`, `brute`, `dagger`, `archer`, `summoner`). The two other
-`.tres` files in `resources/skills/` are the weapon skill sets, not skills.
+`SkillDef` resources, 1 `PlayerTunables` resource, 5 `EnemyTunables` resources
+(`grunt`, `brute`, `dagger`, `archer`, `summoner`), 1 `TownSpawnLayout`
+(`coastal_town_spawns`), and 1 `TownRules` (`coastal_town_rules`) for 22
+manifest entries. The town layout posts all fifteen authored enemies and four
+co-op entry anchors; the rules hold a 60 s clear countdown, a 10 s respawn
+cooldown, and a 6 m respawn safe distance. The two other `.tres` files in
+`resources/skills/` are the weapon skill sets, not skills.

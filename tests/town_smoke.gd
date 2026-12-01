@@ -66,6 +66,43 @@ func _test_town_loads() -> void:
 	_check(hud != null, "town has the existing HUD")
 	_check(get_tree().get_nodes_in_group("enemies").size() == 15, "fifteen enemies are registered")
 	_check(town.content != null, "town resolves the validated content registry")
+	_check(town.spawn_layout != null, "town resolves the live spawn layout")
+	_check(town.town_rules != null, "town resolves the live town rules")
+	if town.spawn_layout != null and town.town_rules != null:
+		_check(
+			town.spawn_layout.player_post_ids.size() == 4,
+			"the spawn layout authors four co-op entry posts"
+		)
+		var roster: Array[Dictionary] = town.get_enemy_roster()
+		_check(
+			roster.size() == town.spawn_layout.slots.size(),
+			"the spawned roster matches the live layout slots"
+		)
+		var slots_by_index := {}
+		for spec in town.spawn_layout.slots:
+			slots_by_index[spec.slot] = spec
+		for spec in roster:
+			var authored: TownSpawnSlot = slots_by_index.get(int(spec.get("slot", -1)), null)
+			_check(
+				authored != null
+					and String(authored.enemy_id) == str(spec.get("content_id", ""))
+					and TownPosts.position(String(authored.post_id)) == (spec.get("post") as Vector3),
+				"roster slot %d comes from its authored enemy and post" % int(spec.get("slot", -1))
+			)
+		_check(
+			town.town_rules.clear_countdown_ms == 60_000,
+			"the clear countdown comes from live town rules"
+		)
+		_check(
+			town.town_rules.respawn_cooldown_ms >= 0
+				and town.town_rules.respawn_min_player_distance_m > 0.0,
+			"the respawn cooldown and safe distance are valid content values"
+		)
+		_check(
+			town.get_respawn_min_player_distance()
+				== town.town_rules.respawn_min_player_distance_m,
+			"timed respawn uses the live safe distance"
+		)
 	if town.content != null:
 		var tunables: PlayerTunables = town.content.get_player_tunables("player_default")
 		_check(tunables != null, "town resolves player tunables by stable ID")
@@ -236,7 +273,7 @@ func _test_archer_behavior() -> void:
 	archer.apply_hit(999.0, 0.0, Vector3.ZERO, "test")
 	await _wait(0.4)
 	player.set_physics_process(true)
-	player.global_position = town.PLAYER_SPAWN
+	player.global_position = town.get_player_spawn_position(0)
 	await _wait(0.2)
 
 
@@ -278,7 +315,7 @@ func _test_dagger_pressure() -> void:
 
 	player.health = 100.0
 	player.set_physics_process(true)
-	player.global_position = town.PLAYER_SPAWN
+	player.global_position = town.get_player_spawn_position(0)
 	await _wait(0.3)
 
 
@@ -585,8 +622,8 @@ func _test_zero_player_simulation() -> void:
 
 	for enemy in sim.enemies:
 		enemy.set_physics_process(false)
-	var first: PlayerCharacter = sim.spawn_player_slot(0, sim.PLAYER_SPAWN, false)
-	var second: PlayerCharacter = sim.spawn_player_slot(1, sim.PLAYER_SPAWN + Vector3(2.0, 0.0, 0.0), false)
+	var first: PlayerCharacter = sim.spawn_player_slot(0, sim.get_player_spawn_position(0), false)
+	var second: PlayerCharacter = sim.spawn_player_slot(1, sim.get_player_spawn_position(1), false)
 	_check(sim.players.size() == 2, "headless town owns multiple player slots")
 	var start_xz := Vector2(first.global_position.x, first.global_position.z)
 	Input.action_press("move_right")

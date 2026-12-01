@@ -242,6 +242,9 @@ var _player_death_seq := 0
 var _town_phase := NetProtocol.TOWN_PHASE_ACTIVE
 var _town_respawn_at_ms := 0
 var _town_clear_count := 0
+## Absolute time before which a fresh clear may start its countdown. Content
+## owns this respawn cooldown; zero allows an immediate second countdown.
+var _town_next_clear_at_ms := 0
 
 ## Durable town timeline seam. When assigned, the server restores the roster,
 ## health/alive state, and absolute deadline at startup and writes the complete
@@ -281,8 +284,13 @@ func start(config: Dictionary = {}) -> Error:
 	reconnect_grace_ms = maxi(
 		0, int(config.get("reconnect_grace_ms", reconnect_grace_ms))
 	)
+	# The live town rules own the default clear countdown. A test or operator
+	# config value still overrides it for scenario control.
+	var default_respawn_ms := town_clear_respawn_ms
+	if simulation.town_rules != null:
+		default_respawn_ms = simulation.town_rules.clear_countdown_ms
 	town_clear_respawn_ms = maxi(
-		0, int(config.get("town_clear_respawn_ms", town_clear_respawn_ms))
+		0, int(config.get("town_clear_respawn_ms", default_respawn_ms))
 	)
 	if config.has("server_id"):
 		server_id = str(config["server_id"])
@@ -1324,6 +1332,10 @@ func _start_town_clear_countdown() -> void:
 		return
 	if _town_phase == NetProtocol.TOWN_PHASE_COUNTDOWN:
 		return
+	# Content may hold a cooldown after a respawn. A clear inside it is not
+	# lost: _tick_town_clear starts the countdown once the cooldown expires.
+	if clock.now_ms() < _town_next_clear_at_ms:
+		return
 	_town_phase = NetProtocol.TOWN_PHASE_COUNTDOWN
 	_town_respawn_at_ms = clock.now_ms() + town_clear_respawn_ms
 	_metrics["town_clear_countdowns"] = int(_metrics["town_clear_countdowns"]) + 1
@@ -1340,13 +1352,24 @@ func _start_town_clear_countdown() -> void:
 ## a client that was disconnected for part of the countdown observes the same
 ## remaining time when it rejoins.
 func _tick_town_clear() -> void:
-	if not _town_loaded or _town_phase != NetProtocol.TOWN_PHASE_COUNTDOWN:
+	if not _town_loaded:
+		return
+	if _town_phase == NetProtocol.TOWN_PHASE_ACTIVE:
+		# A clear that arrived inside the content respawn cooldown starts its
+		# countdown as soon as the cooldown expires.
+		if simulation.is_cleared() and clock.now_ms() >= _town_next_clear_at_ms:
+			_start_town_clear_countdown()
+		return
+	if _town_phase != NetProtocol.TOWN_PHASE_COUNTDOWN:
 		return
 	if clock.now_ms() < _town_respawn_at_ms:
 		return
-	var count := simulation.respawn_cleared_enemies()
+	var count := simulation.respawn_cleared_enemies(
+		simulation.get_respawn_min_player_distance()
+	)
 	_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
 	_town_respawn_at_ms = 0
+	_town_next_clear_at_ms = clock.now_ms() + _town_respawn_cooldown_ms()
 	_town_clear_count = count
 	_metrics["town_clear_respawns"] = int(_metrics["town_clear_respawns"]) + 1
 	_metrics["town_enemies_respawned"] = (
@@ -1360,6 +1383,14 @@ func _tick_town_clear() -> void:
 	_request_town_save()
 
 
+## Live content owns the post-respawn cooldown. A server without town content
+## (a bare simulation or arena harness) keeps an immediate countdown.
+func _town_respawn_cooldown_ms() -> int:
+	if simulation != null and simulation.town_rules != null:
+		return maxi(0, simulation.town_rules.respawn_cooldown_ms)
+	return 0
+
+
 func _on_simulation_run_ended(outcome: String, _title: String, _color: Color) -> void:
 	if outcome == "clear":
 		_start_town_clear_countdown()
@@ -1368,6 +1399,7 @@ func _on_simulation_run_ended(outcome: String, _title: String, _color: Color) ->
 
 
 func _on_simulation_run_reset() -> void:
+	_town_next_clear_at_ms = 0
 	_cancel_town_clear_countdown()
 
 
@@ -1467,11 +1499,14 @@ func _apply_persisted_town_state(state: Dictionary) -> void:
 	)
 	var entries: Variant = state.get("enemies", [])
 	var enemies: Array = entries if typeof(entries) == TYPE_ARRAY else []
-	var alive_count := simulation.restore_town_state(enemies, elapsed)
+	var alive_count := simulation.restore_town_state(
+		enemies, elapsed, simulation.get_respawn_min_player_distance()
+	)
 
 	if elapsed:
 		_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
 		_town_respawn_at_ms = 0
+		_town_next_clear_at_ms = clock.now_ms() + _town_respawn_cooldown_ms()
 		_town_clear_count = alive_count
 		_metrics["town_elapsed_respawns"] = int(_metrics["town_elapsed_respawns"]) + 1
 		_metrics["town_clear_respawns"] = int(_metrics["town_clear_respawns"]) + 1
@@ -2548,6 +2583,7 @@ func describe() -> Dictionary:
 		"simulation_ticks": simulation.simulation_ticks if simulation != null else 0,
 		"town": get_town_state() if simulation != null else {},
 		"town_clear_respawn_ms": town_clear_respawn_ms,
+		"town_respawn_cooldown_ms": _town_respawn_cooldown_ms(),
 		"town_clear_count": _town_clear_count,
 		"metrics": _metrics.duplicate(),
 		"combat": combat.describe(),

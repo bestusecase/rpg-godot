@@ -3,10 +3,12 @@
 The town and arena share one authoritative simulation. Local play and the
 dedicated server run the same world rules and actor slots. Local play adds the
 presentation adapter. The player body still carries its local camera and input
-rig for now; `local_control = false` disables every local input read for
-server-owned slots, and issue #82 replaces that rig with per-client input
-commands. The headless server bootstrap, WSS handshake, and channel contract
-live in [`NETWORKING.md`](NETWORKING.md).
+rig for local play; `local_control = false` disables every local input read for
+server-owned slots, and a replicated `PlayerInputState` supplies the same
+movement, look, jump, dodge, sprint, attack, and skill verbs from the sequenced
+client command stream. The headless server bootstrap, WSS handshake, input
+authority, prediction, and channel contract live in
+[`NETWORKING.md`](NETWORKING.md).
 
 ## Seam
 
@@ -26,7 +28,9 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
 - `spawn_player_slot(slot_id, position, local_control)` creates a player body.
   A headless server sets `local_control` to false: camera capture, mouse
   actions, movement, jump, dodge, attack, and skill inputs are all disabled.
-  The body still ticks gravity, collisions, cooldowns, and regeneration.
+  `GameServer` attaches that slot's `PlayerInputState`, so the same body ticks
+  gravity, collisions, cooldowns, and regeneration while its control verbs come
+  only from validated client commands.
 - `spawn_enemy(name, position, tunables_id)` creates any enemy archetype from
   the shared scene and resolves its stats, awareness timings, behaviour, ranged
   numbers, and presentation from the validated stable ID (`grunt`, `brute`,

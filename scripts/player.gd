@@ -34,6 +34,9 @@ const CHEST_HEIGHT := 1.0
 const ARROW_START_HEIGHT := 1.1
 const ARROW_AIM_DISTANCE := 300.0
 const STORM_MARKER_RAY_STEPS := 12
+## A no-input air dodge keeps its horizontal momentum above this speed; a
+## near-vertical jump falls back to the ground dodge's backstep instead.
+const AIR_DODGE_MOMENTUM_MIN_SPEED := 1.0
 
 ## Standard starting loadout, resolved through the validated ContentRegistry by
 ## LevelSimulation before each player's _ready. The order also defines the swap
@@ -110,6 +113,9 @@ var finisher_stun := 0.0
 @export var dodge_max_charges: int = 2
 ## Seconds to refill one dodge charge.
 @export var dodge_charge_time: float = 4.0
+## Seconds spent easing the dodge's exit speed down into sprint speed when
+## Shift is held. Zero keeps the instantaneous handoff.
+@export var dodge_sprint_blend_time: float = 0.15
 
 @export_group("Combo")
 ## How far from the centre reticle an enemy can be and still count as aimed at.
@@ -122,6 +128,15 @@ var finisher_stun := 0.0
 ## When false the body is a simulation-owned actor (a future server slot) and
 ## must not capture the mouse or consume local input.
 var local_control := true
+
+## Replicated control intent for a server-owned slot. When attached, movement,
+## look, jump, dodge, sprint, attack, and skill actions come from the sequenced
+## command stream instead of this machine's input devices.
+var input_state: PlayerInputState = null
+
+## Operator-supplied display name replicated for teammate HUD presence. It is
+## never a node name and never used as identity.
+var display_name := ""
 
 ## Stable slot id assigned by the simulation; -1 for a standalone body.
 var player_slot := -1
@@ -169,6 +184,8 @@ var _combat_timer := 0.0
 var _pitch := 0.0
 var _dodge_dir := Vector3.ZERO
 var _dodge_timer := 0.0
+## Seconds left in the post-dodge speed blend into sprint.
+var _dodge_sprint_blend := 0.0
 var _dodge_cooldown := 0.0
 var _dodge_charges := 0
 var _dodge_recharge_timer := 0.0
@@ -264,6 +281,7 @@ func apply_tunables(tunables: PlayerTunables) -> void:
 	dodge_cooldown_time = tunables.dodge_cooldown_time
 	dodge_max_charges = tunables.dodge_max_charges
 	dodge_charge_time = tunables.dodge_charge_time
+	dodge_sprint_blend_time = tunables.dodge_sprint_blend_time
 	aim_assist_radius = tunables.aim_assist_radius
 	combo_window = tunables.combo_window
 	input_buffer_time = tunables.input_buffer_time
@@ -556,10 +574,27 @@ func _process(delta: float) -> void:
 
 func _physics_process(delta: float) -> void:
 	_sync_hit_zone()
+
+	# The server applies the newest replicated command at 30 Hz while bodies
+	# tick at 60 Hz. Latch button edges once per tick even while dead so a
+	# press cannot carry over to a later life.
+	if input_state != null and not local_control:
+		input_state.begin_tick()
+		if state == State.DEAD:
+			return
+		camera_yaw.rotation.y = input_state.look_yaw
+		_pitch = clampf(
+			input_state.look_pitch,
+			deg_to_rad(min_pitch_deg),
+			deg_to_rad(max_pitch_deg)
+		)
+		camera_pitch.rotation.x = _pitch
+
 	if state == State.DEAD:
 		return
 
 	_dodge_cooldown = maxf(_dodge_cooldown - delta, 0.0)
+	_dodge_sprint_blend = maxf(_dodge_sprint_blend - delta, 0.0)
 	_tick_dodge_recharge(delta)
 	_invuln_timer = maxf(_invuln_timer - delta, 0.0)
 	_attack_buffer = maxf(_attack_buffer - delta, 0.0)
@@ -716,10 +751,9 @@ func _handle_actions() -> void:
 	if _try_jump():
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
-		if not (_attack_active and _attack_phase == AttackPhase.ACTIVE):
-			_start_dodge(move_dir)
-			return
+	if _action_just_pressed("dodge") and _can_dodge():
+		_start_dodge(move_dir)
+		return
 
 	if _try_start_skill():
 		return
@@ -945,7 +979,7 @@ func _process_storm_aim(delta: float) -> void:
 		_try_jump()
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and _can_dodge():
 		_cancel_storm_aim()
 		_start_dodge(_input_dir())
 		return
@@ -1070,7 +1104,7 @@ func _process_skill(delta: float) -> void:
 		_try_jump()
 		return
 
-	if _action_just_pressed("dodge") and is_on_floor() and _has_dodge_charge():
+	if _action_just_pressed("dodge") and _can_dodge():
 		if _skill_cancelable():
 			_start_dodge(_input_dir())
 			return
@@ -1684,6 +1718,11 @@ func _has_dodge_charge() -> bool:
 	return _dodge_charges > 0 and _dodge_cooldown <= 0.0
 
 
+## Every dodge entry point shares the charge, gate, and committed-frame rules.
+func _can_dodge() -> bool:
+	return _has_dodge_charge() and not _is_attack_committed()
+
+
 ## One shared timer refills charges one at a time. It keeps running while the
 ## player dodges, uses skills, or is airborne, and pauses once charges are full.
 func _tick_dodge_recharge(delta: float) -> void:
@@ -1708,25 +1747,61 @@ func _start_dodge(move_dir: Vector3) -> void:
 	_cancel_attack()
 	_cancel_air_slash()
 	_cancel_skill()
-	_dodge_dir = move_dir.normalized() if move_dir.length_squared() > 0.001 else -_flat_camera_forward()
+	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
+	if move_dir.length_squared() > 0.001:
+		_dodge_dir = move_dir
+	elif not is_on_floor() and horizontal.length() > AIR_DODGE_MOMENTUM_MIN_SPEED:
+		_dodge_dir = horizontal
+	else:
+		_dodge_dir = -_flat_camera_forward()
 	_dodge_dir.y = 0.0
 	_dodge_dir = _dodge_dir.normalized()
 	_dodge_timer = dodge_duration
+	_dodge_sprint_blend = 0.0
 	_dodge_cooldown = dodge_cooldown_time
 	_dodge_charges = maxi(_dodge_charges - 1, 0)
 	_invuln_timer = dodge_iframes
-	velocity = _dodge_dir * (dodge_distance / dodge_duration)
+	var speed := _dodge_peak_speed()
+	velocity.x = _dodge_dir.x * speed
+	velocity.z = _dodge_dir.z * speed
 	visual.rotation.y = _yaw_for_dir(_dodge_dir)
 
 
+## The dodge keeps its horizontal speed for the whole duration, including a
+## touchdown mid-flight. Airborne, vertical velocity is preserved and gravity
+## keeps acting, so the move follows the jump arc instead of hovering.
 func _process_dodge(delta: float) -> void:
 	_dodge_timer -= delta
-	velocity.y = 0.0
+	if is_on_floor():
+		velocity.y = -0.5
+	else:
+		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
 	move_and_slide()
 
 	if _dodge_timer <= 0.0:
 		state = State.NORMAL
-		velocity = Vector3.ZERO
+		if not is_on_floor():
+			# Keep both components so air control, drag, and gravity take over.
+			pass
+		elif _sprinting(_input_dir()):
+			# Keep the dodge's momentum and let _move ease it down to sprint
+			# speed. Zeroing here is what produced the stop before sprinting.
+			velocity = _dodge_dir * _dodge_peak_speed()
+			_dodge_sprint_blend = dodge_sprint_blend_time
+		else:
+			velocity = Vector3.ZERO
+
+
+## Speed the body carries out of a dodge before the sprint blend begins.
+func _dodge_peak_speed() -> float:
+	return dodge_distance / maxf(dodge_duration, 0.001)
+
+
+## True while Shift and a movement direction are held, the same condition that
+## turns a held dodge into a sprint.
+func _sprinting(input: Vector3) -> bool:
+	return not _storm_aiming and _action_pressed("dodge") \
+		and input.length_squared() > 0.001
 
 
 func _cancel_attack(preserve_combo: bool = false) -> void:
@@ -1747,10 +1822,11 @@ func _move(delta: float) -> void:
 	var weapon := _active_weapon
 	var target_speed := walk_speed
 	var current_horizontal := Vector2(velocity.x, velocity.z).length()
+	var sprinting := _sprinting(input)
 
 	if not is_on_floor():
 		target_speed = maxf(walk_speed * air_control, minf(current_horizontal, sprint_speed))
-	elif not _storm_aiming and _action_pressed("dodge") and input.length_squared() > 0.001:
+	elif sprinting:
 		target_speed = sprint_speed
 
 	if _storm_aiming:
@@ -1758,6 +1834,17 @@ func _move(delta: float) -> void:
 
 	if _attack_active:
 		target_speed = walk_speed * weapon.light_strafe_multiplier
+
+	if _dodge_sprint_blend > 0.0:
+		if not sprinting or _storm_aiming or _attack_active:
+			_dodge_sprint_blend = 0.0
+		else:
+			var blend := 1.0 - _dodge_sprint_blend / maxf(dodge_sprint_blend_time, 0.0001)
+			target_speed = lerpf(
+				_dodge_peak_speed(),
+				sprint_speed,
+				smoothstep(0.0, 1.0, blend)
+			)
 
 	var desired := input * target_speed
 	var accel := acceleration if is_on_floor() else acceleration * 0.5
@@ -1788,12 +1875,24 @@ func _move(delta: float) -> void:
 
 # Local input is a presentation capability. A server-owned slot still ticks
 # movement, cooldowns, and collisions but never reads this machine's keyboard or
-# mouse. Per-client input commands replace this in a later netcode issue.
+# mouse. A replicated command stream supplies the same verbs when attached.
+func _command_controls() -> bool:
+	return input_state != null and not local_control
+
+
 func _action_just_pressed(action: StringName) -> bool:
+	if _command_controls():
+		return input_state.just_pressed(PlayerInputState.action_bit(action))
 	return local_control and Input.is_action_just_pressed(action)
 
 
 func _action_pressed(action: StringName) -> bool:
+	if _command_controls():
+		# Sprint shares the dodge key: either bit counts as holding it down.
+		if action == &"dodge":
+			return input_state.is_held(NetProtocol.INPUT_BUTTON_DODGE) \
+				or input_state.is_held(NetProtocol.INPUT_BUTTON_SPRINT)
+		return input_state.is_held(PlayerInputState.action_bit(action))
 	return local_control and Input.is_action_pressed(action)
 
 
@@ -1814,7 +1913,13 @@ func _input_dir() -> Vector3:
 	forward = forward.normalized()
 	right = right.normalized()
 
-	var raw := _local_vector("move_left", "move_right", "move_forward", "move_back")
+	var raw: Vector2
+	if _command_controls():
+		# Commands carry the raw axes (x strafe, y forward). The existing local
+		# path uses get_vector, where forward is negative on the y axis.
+		raw = Vector2(input_state.move.x, -input_state.move.y)
+	else:
+		raw = _local_vector("move_left", "move_right", "move_forward", "move_back")
 	var dir := right * raw.x + forward * -raw.y
 	dir.y = 0.0
 	if dir.length_squared() > 1.0:

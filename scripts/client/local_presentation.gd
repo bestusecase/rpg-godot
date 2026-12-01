@@ -47,6 +47,9 @@ func _on_player_spawned(new_player: PlayerCharacter) -> void:
 func _seed_hud() -> void:
 	if hud == null or player == null:
 		return
+	hud.set_local_identity(player.display_name if not player.display_name.is_empty() else "Local")
+	# Local play has no replicated teammates; the roster stays empty.
+	hud.set_presence([])
 	hud.set_health(player.health, player.max_health)
 	hud.setup_skills(player.skill_set)
 	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())

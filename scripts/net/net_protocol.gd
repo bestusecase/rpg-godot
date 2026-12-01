@@ -53,6 +53,7 @@ const INTERPOLATION_DELAY_MS := 100
 
 ## The complete actor-record vocabulary. Tests assert that serialized records
 ## use only these keys so node identity cannot sneak onto the wire.
+## `player_name` is an operator-supplied display name, never a node name.
 const ACTOR_RECORD_KEYS := [
 	"actor_id",
 	"kind",
@@ -66,6 +67,7 @@ const ACTOR_RECORD_KEYS := [
 	"max_health",
 	"player_slot",
 	"weapon_id",
+	"player_name",
 ]
 
 ## Hard wire limit. A snapshot with four players is far below this.
@@ -82,6 +84,46 @@ const MAX_PLAYERS := 4
 ## client exceed the sustained 30 Hz input target.
 const INPUT_BURST := int(INPUT_HZ * 1.5)
 
+## Input commands are intent, never position. Every input message repeats the
+## newest few commands so one lost message does not lose a jump, dodge, attack,
+## or sprint transition. The server applies each sequence at most once.
+const INPUT_REDUNDANCY := 3
+const INPUT_MAX_REDUNDANCY := 6
+const INPUT_MAX_MOVE_LENGTH := 1.0
+const INPUT_MOVE_TOLERANCE := 0.01
+## A command tick this far ahead of the server is a desync or a forged command.
+const INPUT_MAX_TICK_AHEAD := 240
+## A sequence jump this large cannot be covered by redundancy; reject it.
+const INPUT_MAX_SEQ_AHEAD := 600
+const INPUT_MAX_BUTTONS := 1023
+const INPUT_LOOK_LIMIT := TAU * 4.0
+
+## Button bits shared by the client command builder and the server-side
+## PlayerInputState. Sprint is a held modifier; dodge is the same physical
+## Shift key pressed, so a client sets both while it is held.
+const INPUT_BUTTON_ATTACK := 1
+const INPUT_BUTTON_JUMP := 2
+const INPUT_BUTTON_DODGE := 4
+const INPUT_BUTTON_SPRINT := 8
+const INPUT_BUTTON_SWAP := 16
+const INPUT_BUTTON_SKILL_1 := 32
+const INPUT_BUTTON_SKILL_2 := 64
+const INPUT_BUTTON_SKILL_3 := 128
+const INPUT_BUTTON_SKILL_4 := 256
+const INPUT_BUTTON_SKILL_5 := 512
+const INPUT_BUTTON_ACTIONS := {
+	&"attack": INPUT_BUTTON_ATTACK,
+	&"jump": INPUT_BUTTON_JUMP,
+	&"dodge": INPUT_BUTTON_DODGE,
+	&"sprint": INPUT_BUTTON_SPRINT,
+	&"swap_weapon": INPUT_BUTTON_SWAP,
+	&"skill_1": INPUT_BUTTON_SKILL_1,
+	&"skill_2": INPUT_BUTTON_SKILL_2,
+	&"skill_3": INPUT_BUTTON_SKILL_3,
+	&"skill_4": INPUT_BUTTON_SKILL_4,
+	&"skill_5": INPUT_BUTTON_SKILL_5,
+}
+
 const HEARTBEAT_SECONDS := 10.0
 
 ## How long the server keeps a closed connection alive to flush its rejection.
@@ -94,6 +136,161 @@ static func rates() -> Dictionary:
 		"input": INPUT_HZ,
 		"snapshot": SNAPSHOT_HZ,
 	}
+
+
+static func button_bit(action: StringName) -> int:
+	return int(INPUT_BUTTON_ACTIONS.get(action, 0))
+
+
+## One addressed input command. `move` is the raw movement axes
+## (`x` strafe right, `y` forward) and `look` is the absolute camera yaw and
+## pitch in radians. There is no position field: the server derives movement
+## from its own simulation.
+static func input_command(
+	sequence: int,
+	tick: int,
+	move: Vector2,
+	look: Vector2,
+	buttons: int
+) -> Dictionary:
+	return {
+		"seq": int(sequence),
+		"tick": int(tick),
+		"move": [snappedf(move.x, 0.001), snappedf(move.y, 0.001)],
+		"look": [snappedf(look.x, 0.0001), snappedf(look.y, 0.0001)],
+		"buttons": int(buttons) & INPUT_MAX_BUTTONS,
+	}
+
+
+## Wraps the newest command plus its redundant predecessors (newest first).
+## `commands` must already be ordered newest first; older entries are trimmed to
+## INPUT_MAX_REDUNDANCY so a message never grows without bound.
+static func input_message(commands: Array) -> Dictionary:
+	var valid: Array = []
+	for command in commands:
+		if typeof(command) == TYPE_DICTIONARY:
+			valid.append(command)
+		if valid.size() >= INPUT_MAX_REDUNDANCY:
+			break
+	if valid.is_empty():
+		return {"t": "input", "ch": CHANNEL_RELIABLE}
+	var newest: Dictionary = valid[0]
+	return {
+		"t": "input",
+		"ch": CHANNEL_RELIABLE,
+		"seq": int(newest.get("seq", 0)),
+		"tick": int(newest.get("tick", 0)),
+		"cmd": newest,
+		"cmds": valid,
+	}
+
+
+## Extracts commands from either the redundant `cmds`/`cmd` form or the legacy
+## single-command input message. Commands are returned oldest first so the
+## caller can apply state transitions in causal order. Malformed containers fail
+## closed; individual command validation is `validate_input_command`.
+static func extract_input_commands(message: Dictionary) -> Dictionary:
+	var raw: Array = []
+	if message.has("cmds"):
+		var value: Variant = message["cmds"]
+		if typeof(value) != TYPE_ARRAY:
+			return {"ok": false, "error": "bad_cmds", "commands": []}
+		if value.size() > INPUT_MAX_REDUNDANCY:
+			return {"ok": false, "error": "too_many_cmds", "commands": []}
+		for entry in value:
+			if typeof(entry) != TYPE_DICTIONARY:
+				return {"ok": false, "error": "bad_cmd", "commands": []}
+			raw.append(entry)
+	elif message.has("cmd"):
+		if typeof(message["cmd"]) != TYPE_DICTIONARY:
+			return {"ok": false, "error": "bad_cmd", "commands": []}
+		raw.append(message["cmd"])
+	else:
+		# Legacy input message: top-level seq/move/look/buttons.
+		if not message.has("seq"):
+			return {"ok": false, "error": "missing_seq", "commands": []}
+		raw.append(message)
+
+	if raw.is_empty():
+		return {"ok": false, "error": "missing_cmd", "commands": []}
+
+	# Sort ascending by sequence and drop duplicate sequences within the
+	# message. Duplicate sequences across messages are dropped by the server.
+	raw.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("seq", -1)) < int(b.get("seq", -1))
+	)
+	var commands: Array = []
+	var seen := {}
+	for command in raw:
+		var sequence := int(command.get("seq", -1))
+		if seen.has(sequence):
+			continue
+		seen[sequence] = true
+		commands.append(command)
+	return {"ok": true, "error": "", "commands": commands}
+
+
+## Returns "" for a command the server can apply, or a rejection code. `stale`
+## is deliberately separate from hard errors: duplicates and out-of-order
+## commands are ignored rather than disconnecting a lossy client.
+static func validate_input_command(
+	command: Dictionary,
+	last_sequence: int,
+	server_tick: int
+) -> String:
+	var sequence_value: Variant = command.get("seq")
+	if typeof(sequence_value) != TYPE_INT and typeof(sequence_value) != TYPE_FLOAT:
+		return "missing_seq"
+	var sequence := int(sequence_value)
+	if sequence <= 0:
+		return "bad_seq"
+	if sequence <= last_sequence:
+		return "stale"
+	if sequence > last_sequence + INPUT_MAX_SEQ_AHEAD:
+		return "input_sequence_gap"
+
+	# A client may not send a position, even an unused one: authority stays
+	# server-side and a position field is a protocol violation.
+	for key in ["pos", "position", "server_pos", "client_pos"]:
+		if command.has(key):
+			return "untrusted_position"
+
+	var tick_value: Variant = command.get("tick", -1)
+	if typeof(tick_value) != TYPE_INT and typeof(tick_value) != TYPE_FLOAT:
+		return "bad_tick"
+	var tick := int(tick_value)
+	if tick > server_tick + INPUT_MAX_TICK_AHEAD:
+		return "input_tick_ahead"
+
+	var move_value: Variant = command.get("move", [0.0, 0.0])
+	if typeof(move_value) != TYPE_ARRAY or move_value.size() != 2:
+		return "bad_move"
+	for value in move_value:
+		if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+			return "bad_move"
+		if is_nan(float(value)) or is_inf(float(value)):
+			return "bad_move"
+	var move_length := Vector2(float(move_value[0]), float(move_value[1])).length()
+	if move_length > INPUT_MAX_MOVE_LENGTH + INPUT_MOVE_TOLERANCE:
+		return "impossible_movement"
+
+	var look_value: Variant = command.get("look", [0.0, 0.0])
+	if typeof(look_value) != TYPE_ARRAY or look_value.size() != 2:
+		return "bad_look"
+	for value in look_value:
+		if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+			return "bad_look"
+		var looked := float(value)
+		if is_nan(looked) or is_inf(looked) or absf(looked) > INPUT_LOOK_LIMIT:
+			return "invalid_look"
+
+	var buttons_value: Variant = command.get("buttons", 0)
+	if typeof(buttons_value) != TYPE_INT and typeof(buttons_value) != TYPE_FLOAT:
+		return "bad_buttons"
+	var buttons := int(buttons_value)
+	if buttons < 0 or buttons > INPUT_MAX_BUTTONS:
+		return "bad_buttons"
+	return ""
 
 
 static func encode(message: Dictionary) -> String:
@@ -209,9 +406,10 @@ static func snapshot(
 	players: Array,
 	enemies_alive: int,
 	ended: bool,
-	actors: Array = []
+	actors: Array = [],
+	input_acks: Dictionary = {}
 ) -> Dictionary:
-	return {
+	var message := {
 		"t": "snapshot",
 		"ch": CHANNEL_STATE,
 		"seq": sequence,
@@ -221,6 +419,9 @@ static func snapshot(
 		"enemies_alive": enemies_alive,
 		"ended": ended,
 	}
+	if not input_acks.is_empty():
+		message["input_acks"] = input_acks
+	return message
 
 
 ## Reliable full-world message sent to a joining client after `welcome` and

@@ -52,6 +52,9 @@ extends Resource
 @export var dodge_max_charges: int = 2
 ## Seconds to refill one dodge charge.
 @export var dodge_charge_time: float = 4.0
+## Seconds spent easing the dodge's exit speed down into sprint speed when
+## Shift is held. Zero keeps the instantaneous handoff.
+@export var dodge_sprint_blend_time: float = 0.15
 
 @export_group("Combo")
 ## How far from the centre reticle an enemy can be and still count as aimed at.

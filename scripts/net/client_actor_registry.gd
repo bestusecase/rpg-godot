@@ -52,6 +52,7 @@ class Actor:
 	var state := ""
 	var player_slot := -1
 	var weapon_id := ""
+	var player_name := ""
 	var updated_ms := 0
 	var last_seq := -1
 
@@ -333,6 +334,7 @@ func _upsert(record: Dictionary, sequence: int, now_ms: int) -> void:
 	actor.state = String(record.get("state", ""))
 	actor.player_slot = int(record.get("player_slot", -1))
 	actor.weapon_id = String(record.get("weapon_id", ""))
+	actor.player_name = String(record.get("player_name", ""))
 	actor.updated_ms = now_ms
 	actor.last_seq = sequence
 	if refresh_segment:

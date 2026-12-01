@@ -58,6 +58,7 @@ const PLAYER_NON_NEGATIVE_FIELDS: Array[String] = [
 	"jump_buffer_time",
 	"dodge_iframes",
 	"dodge_cooldown_time",
+	"dodge_sprint_blend_time",
 	"aim_assist_radius",
 	"combo_window",
 	"input_buffer_time",

@@ -45,7 +45,10 @@ class Connection:
 	var actor_id := -1
 	var ready_for_state := false
 	var limiter: NetProtocol.RateLimiter = null
+	var input_state: PlayerInputState = null
 	var last_input_seq := -1
+	var input_duplicates := 0
+	var input_commands_applied := 0
 	var close_at_ms := 0
 	var close_sent := false
 	var close_reason := ""
@@ -85,6 +88,8 @@ var _metrics := {
 	"leaves": 0,
 	"rejected": 0,
 	"inputs": 0,
+	"input_commands": 0,
+	"input_duplicates": 0,
 	"input_rejections": 0,
 	"snapshots_sent": 0,
 	"snapshots_dropped": 0,
@@ -328,6 +333,11 @@ func _accept_session(connection: Connection, message: Dictionary) -> void:
 	)
 	var binding: ActorRegistry.Binding = null
 	if body != null:
+		# Commands are intent only; this state object is the only path from the
+		# client to the authoritative body's control verbs.
+		connection.input_state = PlayerInputState.new()
+		body.input_state = connection.input_state
+		body.display_name = connection.name
 		binding = actors.register(NetProtocol.ACTOR_KIND_PLAYER, body, slot)
 		if binding != null:
 			# The joining client learns this actor from world_state; existing
@@ -370,6 +380,30 @@ func _handle_active_message(connection: Connection, message: Dictionary) -> void
 		_reject(connection, "bad_message", "unexpected message type '%s'" % message_type)
 		return
 
+	var extracted := NetProtocol.extract_input_commands(message)
+	if not bool(extracted.get("ok", false)):
+		_reject(connection, "bad_input", str(extracted.get("error", "invalid input")))
+		return
+	var commands: Array = extracted.get("commands", [])
+	if commands.is_empty():
+		_reject(connection, "bad_input", "input message carries no commands")
+		return
+
+	# A redundant retransmission contains no new sequence. It is cheap to
+	# ignore, so it does not consume the sustained input budget; only messages
+	# that advance the sequence are rate-limited. A client that spams new
+	# sequences still gets the documented input_rate rejection.
+	var has_new := false
+	for command in commands:
+		if int(command.get("seq", -1)) > connection.last_input_seq:
+			has_new = true
+			break
+	if not has_new:
+		for _command in commands:
+			connection.input_duplicates += 1
+			_metrics["input_duplicates"] = int(_metrics["input_duplicates"]) + 1
+		return
+
 	if not connection.limiter.allow(Time.get_ticks_msec()):
 		_metrics["input_rejections"] = int(_metrics["input_rejections"]) + 1
 		_reject(
@@ -379,21 +413,33 @@ func _handle_active_message(connection: Connection, message: Dictionary) -> void
 		)
 		return
 
-	var sequence: Variant = message.get("seq")
-	if typeof(sequence) != TYPE_INT and typeof(sequence) != TYPE_FLOAT:
-		_reject(connection, "bad_input", "input has no sequence number")
-		return
-	var input_sequence := int(sequence)
-	if input_sequence <= connection.last_input_seq:
-		_reject(connection, "bad_input", "input sequence is not increasing")
-		return
-	connection.last_input_seq = input_sequence
 	_metrics["inputs"] = int(_metrics["inputs"]) + 1
+	for command in commands:
+		var sequence := int(command.get("seq", -1))
+		# Duplicates, retransmissions, and commands reordered behind a newer
+		# sequence are benign on a lossy link: apply each sequence at most once
+		# and ignore the rest instead of disconnecting the client.
+		if sequence <= connection.last_input_seq:
+			connection.input_duplicates += 1
+			_metrics["input_duplicates"] = int(_metrics["input_duplicates"]) + 1
+			continue
+		var error := NetProtocol.validate_input_command(
+			command, connection.last_input_seq, simulation.simulation_ticks
+		)
+		if not error.is_empty():
+			_metrics["input_rejections"] = int(_metrics["input_rejections"]) + 1
+			_reject(connection, error, "input command rejected: %s" % error)
+			return
+		connection.last_input_seq = sequence
+		connection.input_commands_applied += 1
+		_metrics["input_commands"] = int(_metrics["input_commands"]) + 1
+		if connection.input_state != null:
+			connection.input_state.apply_command(command)
 
 
 func _broadcast_snapshot() -> void:
 	_snapshot_seq += 1
-	var message := _build_snapshot()
+	var message := _build_snapshot(_input_acks())
 	for connection_id in _sessions:
 		var connection: Connection = _sessions[connection_id]
 		if connection.ws.get_current_outbound_buffered_amount() > MAX_SNAPSHOT_BACKLOG_BYTES:
@@ -403,14 +449,27 @@ func _broadcast_snapshot() -> void:
 			_metrics["snapshots_sent"] = int(_metrics["snapshots_sent"]) + 1
 
 
-func _build_snapshot() -> Dictionary:
+## Per-actor acknowledgement of the newest input sequence the server applied.
+## Clients predict only commands newer than their ack, so a correction never
+## replays a command the server already simulated.
+func _input_acks() -> Dictionary:
+	var acks := {}
+	for session_id in _sessions:
+		var connection: Connection = _sessions[session_id]
+		if connection.actor_id > 0:
+			acks[connection.actor_id] = connection.last_input_seq
+	return acks
+
+
+func _build_snapshot(input_acks: Dictionary = {}) -> Dictionary:
 	return NetProtocol.snapshot(
 		_snapshot_seq,
 		simulation.simulation_ticks,
 		_build_player_records(),
 		simulation.enemies_alive,
 		simulation.ended,
-		actors.records()
+		actors.records(),
+		input_acks
 	)
 
 

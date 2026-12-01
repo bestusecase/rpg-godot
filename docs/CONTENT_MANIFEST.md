@@ -418,12 +418,18 @@ rollback can itself be rolled forward. `can_rollback()` is false before the
 first activation. Each rollback records a fresh `rolled_back` result whose
 `registry` is the pack it just restored.
 
-The deploy worker and synchronized hot reload arrive in later issues
-(#106–#108). Connected clients receive the same `content_version` and manifest,
-validate them locally through the same entry point, and hot-reload at their own
-safe boundary. Incompatible packs are never activated; a deploy worker keeps
-the candidate commit staged until a compatible client release exists, while
-the previous compatible pack stays active.
+The deploy worker (`services/data-deploy`, issue #106) polls `main`, validates
+candidates through the same Godot CLI, activates newer packs under a file lock,
+and stages feature branches without activating them. Synchronized hot reload
+arrives in later issues (#107–#108). Connected clients receive the same
+`content_version` and manifest, validate them locally through the same entry
+point, and hot-reload at their own safe boundary. Incompatible packs are never
+activated; a deploy worker keeps the candidate commit staged until a compatible
+client release exists, while the previous compatible pack stays active.
+
+See [`services/data-deploy/README.md`](../services/data-deploy/README.md) for
+the worker CLI, status contract, data-directory layout, and rollback rules. The
+worker is pull-only and never exposes a deployment webhook.
 
 ## Runtime updates and the safe-boundary applier
 

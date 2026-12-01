@@ -71,7 +71,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(EngineVersion.Parse("4.7.2"), version);
 
             Assert.True(EngineVersion.TryParseToolOutput(
-                "Godot Engine v4.8.0.stable.official (c) 2007-2026", out version));
+                "Godot Engine 4.8.0.stable.official (c) 2007-2026", out version));
             Assert.Equal(EngineVersion.Parse("4.8.0"), version);
         }
 

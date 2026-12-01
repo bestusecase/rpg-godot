@@ -119,6 +119,14 @@ func pending_version() -> String:
 	return pending.registry.content_version if has_pending_update() else ""
 
 
+## Abandons a staged candidate without touching the live registry. The server
+## uses this when a connected client reports the candidate incompatible: the
+## previous pack stays active and a later offer can stage a fresh candidate.
+func discard_pending() -> void:
+	pending = null
+	pending_plan = {}
+
+
 ## Validates a candidate pack in isolation. The live registry and every live
 ## binding stay untouched until `apply_at_tick_boundary()`.
 func stage(

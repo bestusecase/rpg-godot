@@ -12,9 +12,16 @@ LOG_DIR="${WSS_HARNESS_LOG_DIR:-$ROOT/build/wss-harness}"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rpg-wss-harness.XXXXXX")"
 SERVER_PID=""
 LATE_HOLD_PID=""
+CONTENT_PIDS=()
 FAILURES=0
 
 cleanup() {
+  for content_pid in "${CONTENT_PIDS[@]}"; do
+    if [[ -n "$content_pid" ]] && kill -0 "$content_pid" 2>/dev/null; then
+      kill "$content_pid" 2>/dev/null || true
+      wait "$content_pid" 2>/dev/null || true
+    fi
+  done
   if [[ -n "$LATE_HOLD_PID" ]] && kill -0 "$LATE_HOLD_PID" 2>/dev/null; then
     kill "$LATE_HOLD_PID" 2>/dev/null || true
     wait "$LATE_HOLD_PID" 2>/dev/null || true
@@ -65,6 +72,25 @@ else
   finish
 fi
 
+# Candidate packs for the synchronized content reload scenario. They live under
+# user:// so both the server and the client processes can read the same source
+# resources; the client still receives the manifest and files over WSS and
+# installs its own copy in the content cache.
+CONTENT_RELOAD_DIR="$TMP_DIR/content-reload"
+CONTENT_STATE="$CONTENT_RELOAD_DIR/state.json"
+rm -f "$CONTENT_STATE"
+PREP_LOG="$LOG_DIR/content-reload-prep.log"
+if "$GODOT_BIN" --headless --path "$ROOT" \
+  -s res://tests/net/prepare_content_reload.gd \
+  -- --out-dir="$CONTENT_RELOAD_DIR" >"$PREP_LOG" 2>&1 \
+  && grep -q 'CONTENT RELOAD PREP: PASS' "$PREP_LOG"; then
+  pass "content_reload_candidate_packs"
+else
+  fail "content_reload_candidate_packs"
+  tail -n 40 "$PREP_LOG" 2>/dev/null || true
+  finish
+fi
+
 SERVER_LOG="$LOG_DIR/server.log"
 : >"$SERVER_LOG"
 "$GODOT_BIN" --headless --path "$ROOT" -- \
@@ -75,6 +101,8 @@ SERVER_LOG="$LOG_DIR/server.log"
   --tls-key="$TMP_DIR/test-key.pem" \
   --handshake-timeout=1.0 \
   --reconnect-grace-ms=500 \
+  --content-state="$CONTENT_STATE" \
+  --content-poll-ms=100 \
   >"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 
@@ -259,6 +287,132 @@ else
 fi
 
 run_probe "rejoin_after_all_disconnect" --probe=reconnect || true
+
+# --- Synchronized server/client content reload (#107) ----------------------
+# Two real clients negotiate one compatible pack, activate it at the same
+# boundary, then stay on it while the deploy pointer names a protocol-2 pack.
+write_content_state() {
+  local version="$1"
+  local pack_path="$2"
+  cat > "$CONTENT_STATE.tmp" <<EOF
+{
+  "schema_version": 1,
+  "sequence": 1,
+  "active": {
+    "branch": "main",
+    "version": "$version",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "path": "$pack_path",
+    "valid": true
+  }
+}
+EOF
+  mv "$CONTENT_STATE.tmp" "$CONTENT_STATE"
+}
+
+CONTENT_LOGS=()
+CONTENT_PIDS=()
+for index in 1 2; do
+  content_log="$LOG_DIR/content-client-$index.log"
+  timeout 45 "$GODOT_BIN" --headless --path "$ROOT" \
+    res://tests/net/wss_client_probe.tscn -- \
+    --url="$URL" --tls-unsafe --probe=content \
+    --expect-content-version=1.9.0 --hold-seconds=10 \
+    >"$content_log" 2>&1 &
+  CONTENT_LOGS+=("$content_log")
+  CONTENT_PIDS+=("$!")
+done
+
+CONTENT_JOIN_DEADLINE=$((SECONDS + 25))
+CONTENT_JOINED=0
+while (( SECONDS < CONTENT_JOIN_DEADLINE )); do
+  CONTENT_JOINED=0
+  for content_log in "${CONTENT_LOGS[@]}"; do
+    grep -q '^CLIENT JOINED ' "$content_log" 2>/dev/null \
+      && CONTENT_JOINED=$((CONTENT_JOINED + 1))
+  done
+  (( CONTENT_JOINED == 2 )) && break
+  sleep 0.1
+done
+if (( CONTENT_JOINED == 2 )); then
+  pass "content_two_clients_join"
+else
+  fail "content_two_clients_join (joined $CONTENT_JOINED of 2)"
+fi
+
+write_content_state "1.9.0" "$CONTENT_RELOAD_DIR/pack-valid"
+CONTENT_ACTIVE_DEADLINE=$((SECONDS + 25))
+CONTENT_ACTIVE=0
+while (( SECONDS < CONTENT_ACTIVE_DEADLINE )); do
+  CONTENT_ACTIVE=0
+  for content_log in "${CONTENT_LOGS[@]}"; do
+    grep -q '"version":"1.9.0"' "$content_log" 2>/dev/null \
+      && grep -q '^CONTENT ACTIVE ' "$content_log" 2>/dev/null \
+      && CONTENT_ACTIVE=$((CONTENT_ACTIVE + 1))
+  done
+  (( CONTENT_ACTIVE == 2 )) && break
+  sleep 0.1
+done
+if (( CONTENT_ACTIVE == 2 )); then
+  pass "content_version_agreement_and_reload"
+else
+  fail "content_version_agreement_and_reload (activated $CONTENT_ACTIVE of 2)"
+fi
+if grep -q '^SERVER CONTENT ACTIVE .*"version":"1.9.0"' "$SERVER_LOG"; then
+  pass "server_activates_negotiated_content"
+else
+  fail "server_activates_negotiated_content"
+fi
+if grep -q '^SERVER CONTENT OFFER .*"version":"1.9.0"' "$SERVER_LOG"; then
+  pass "server_distributes_content_pack"
+else
+  fail "server_distributes_content_pack"
+fi
+
+write_content_state "2.0.0" "$CONTENT_RELOAD_DIR/pack-incompatible"
+CONTENT_STAGE_DEADLINE=$((SECONDS + 15))
+while (( SECONDS < CONTENT_STAGE_DEADLINE )); do
+  grep -q '^SERVER CONTENT STAGED .*"outcome":"incompatible"' \
+    "$SERVER_LOG" 2>/dev/null && break
+  sleep 0.1
+done
+if grep -q '^SERVER CONTENT STAGED .*"outcome":"incompatible"' "$SERVER_LOG"; then
+  pass "incompatible_pack_stays_staged"
+else
+  fail "incompatible_pack_stays_staged"
+fi
+sleep 0.5
+CONTENT_ALIVE=1
+for index in "${!CONTENT_PIDS[@]}"; do
+  if ! kill -0 "${CONTENT_PIDS[$index]}" 2>/dev/null; then
+    CONTENT_ALIVE=0
+  fi
+done
+if (( CONTENT_ALIVE == 1 )); then
+  pass "content_mismatch_keeps_clients_connected"
+else
+  fail "content_mismatch_keeps_clients_connected"
+fi
+
+CONTENT_OK=1
+for index in "${!CONTENT_PIDS[@]}"; do
+  content_log="${CONTENT_LOGS[$index]}"
+  if wait "${CONTENT_PIDS[$index]}" && grep -q 'CLIENT PROBE: PASS' "$content_log"; then
+    :
+  else
+    CONTENT_OK=0
+    fail "content_client_$((index + 1))"
+    tail -n 40 "$content_log" 2>/dev/null || true
+  fi
+  if grep -q '^CONTENT ACTIVE .*"version":"2.0.0"' "$content_log"; then
+    CONTENT_OK=0
+    fail "content_client_$((index + 1))_activated_incompatible"
+  fi
+done
+if (( CONTENT_OK == 1 )); then
+  pass "content_two_client_mismatch_handling"
+fi
+CONTENT_PIDS=()
 
 CLIENT_APP_LOG="$LOG_DIR/client-mode.log"
 "$GODOT_BIN" --headless --path "$ROOT" -- \

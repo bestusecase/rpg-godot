@@ -243,6 +243,43 @@ exist, and no removed ID is advertised as spawnable. A protocol-1 client that
 does not know about a runtime update keeps rendering the actor records and
 `content_id` values it already understands.
 
+Synchronized reload (#107) uses these additive reliable messages:
+
+```json
+{"t":"content_state","ch":"reliable","version":"1.9.0",
+ "fingerprint":"<sha256>","state":"active"}
+{"t":"content_offer","ch":"reliable","version":"1.9.0",
+ "fingerprint":"<sha256>","chunks":6,"total_bytes":36000,"reason":"update"}
+{"t":"content_chunk","ch":"reliable","version":"1.9.0","index":0,"data":"<base64>"}
+{"t":"content_ready","ch":"reliable","version":"1.9.0",
+ "fingerprint":"<sha256>","ok":true}
+{"t":"content_activate","ch":"reliable","version":"1.9.0",
+ "fingerprint":"<sha256>","tick":4620}
+{"t":"content_ack","ch":"reliable","version":"1.9.0","fingerprint":"<sha256>"}
+{"t":"content_request","ch":"reliable"}
+```
+
+`welcome` gains an optional `content` object with the same
+`version`/`fingerprint`/protocol/schema fields, and `hello` gains optional
+`content_sync`, `content_version`, and `content_fingerprint` hints.
+
+The manifest and every resource travel as one fingerprint-checked bundle. The
+client installs it under its own `user://content_sync/client_<id>` cache,
+rewrites only resource paths, validates through the same
+`ContentPackStore.stage()` path, and replies `content_ready`. The server
+publishes only after **every still-connected client** acknowledged the same
+version: it applies at its tick boundary and sends `content_activate` before the
+next snapshot. A client that rejects or never acknowledges keeps the previous
+compatible pack and is not disconnected; the offer expires after five seconds
+and a later offer must negotiate with it again. An invalid or incompatible
+candidate never leaves the staged state, and the server never advertises a
+removed ID as spawnable.
+
+The dedicated server follows the data-deploy worker's `state.json` active
+pointer when started with `--content-state=<path>`. A candidate is staged,
+offered, acknowledged, and activated without reconnecting anyone; the previous
+pack stays available for rollback.
+
 ## Disconnect grace and ephemeral reconnect
 
 A dropped character leaves the world immediately. Before the body is removed,
@@ -1142,6 +1179,8 @@ then runs real client processes for each scenario:
 - server survival after all clients disconnect,
 - every disconnect-grace reservation expiring before a fresh entry,
 - a successful rejoin after the grace releases the slots,
+- two clients negotiating, staging, and activating the same content version,
+- a protocol-2 candidate staying staged while both clients remain connected,
 - the real `--client --connect=wss://...` mode joining the server.
 
 Every scenario prints named `PASS`/`FAIL` lines. The script prints
@@ -1160,6 +1199,15 @@ town, and checks reliable spawn/death/despawn and leave behavior:
 
 ```sh
 godot --headless --path . res://tests/actor_replication_smoke.tscn
+```
+
+The content reload acceptance test starts the same real server and two clients,
+offers a compatible scalar pack through the production negotiation path, proves
+both clients and the server publish it only after agreement, and then proves a
+protocol-2 pack stays staged with everyone on the previous version:
+
+```sh
+godot --headless --path . res://tests/content_sync_smoke.tscn
 ```
 
 The movement authority acceptance test starts the same real server and drives a

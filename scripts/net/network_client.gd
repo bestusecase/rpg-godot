@@ -22,6 +22,8 @@ signal actor_died(message: Dictionary)
 signal actor_despawned(message: Dictionary)
 signal presence_changed(teammates: Array)
 signal prediction_updated(state: Dictionary)
+signal character_saved(result: Dictionary)
+signal character_switched(result: Dictionary)
 
 enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
@@ -67,6 +69,15 @@ var build_override := NetProtocol.BUILD_VERSION
 var send_hello := true
 var auto_input := true
 var client_name := "scripted-client"
+## Single-use auth-service game handoff token for authenticated entry. Empty for
+## offline/dev servers that do not require one. It is sent only in the hello,
+## never in a URL, argv, or log line.
+var game_token := ""
+## Selected character. Zero asks the auth service to use the account's saved
+## selection.
+var character_id := 0
+## Identity returned by the server after a successful authenticated entry.
+var character: Dictionary = {}
 
 var _peer: WebSocketPeer
 var _handshake_timeout := DEFAULT_HANDSHAKE_TIMEOUT
@@ -105,6 +116,9 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	send_hello = bool(options.get("send_hello", true))
 	auto_input = bool(options.get("auto_input", true))
 	client_name = str(options.get("name", client_name))
+	game_token = str(options.get("game_token", game_token))
+	character_id = int(options.get("character_id", character_id))
+	character = {}
 	_handshake_timeout = float(
 		options.get("handshake_timeout", DEFAULT_HANDSHAKE_TIMEOUT)
 	)
@@ -247,12 +261,19 @@ func _physics_process(delta: float) -> void:
 
 
 func _send_hello() -> void:
-	_peer.send_text(NetProtocol.encode({
+	var hello := {
 		"t": "hello",
 		"protocol": protocol_override,
 		"build": build_override,
 		"name": client_name,
-	}))
+	}
+	# Authenticated entry is additive within protocol 1: servers that do not
+	# require a token ignore these fields, and offline clients omit them.
+	if not game_token.is_empty():
+		hello["game_token"] = game_token
+	if character_id > 0:
+		hello["character_id"] = character_id
+	_peer.send_text(NetProtocol.encode(hello))
 
 
 func _handle_packet(packet: PackedByteArray) -> void:
@@ -277,6 +298,10 @@ func _handle_packet(packet: PackedByteArray) -> void:
 			_handle_actor_event(message)
 		"lifecycle":
 			lifecycle_received.emit(message)
+		"character_saved":
+			character_saved.emit(message)
+		"character_switch_result":
+			_handle_character_switch_result(message)
 		_:
 			pass
 
@@ -291,6 +316,13 @@ func _handle_welcome(message: Dictionary) -> void:
 		_fail_handshake("incompatible_build", "server welcome has a different build")
 		return
 	welcome = message
+	var identity: Variant = message.get("character", {})
+	if typeof(identity) == TYPE_DICTIONARY:
+		character = (identity as Dictionary).duplicate(true)
+		character_id = int(character.get("id", character_id))
+		var authenticated_name := str(character.get("name", ""))
+		if not authenticated_name.is_empty():
+			client_name = authenticated_name
 	state = State.JOINED
 	_input_accumulator = 0.0
 	presence.bind_local(
@@ -358,6 +390,48 @@ func _handle_actor_event(message: Dictionary) -> void:
 		"despawn":
 			actor_despawned.emit(message)
 	presence_changed.emit(presence.teammates(actor_registry))
+
+
+## Asks the server to persist the local character now. The reply arrives on the
+## `character_saved` signal.
+func request_character_save() -> Error:
+	if _peer == null or state != State.JOINED or _closing:
+		return ERR_UNCONFIGURED
+	return _peer.send_text(NetProtocol.encode({
+		"t": "character_save",
+		"ch": NetProtocol.CHANNEL_RELIABLE,
+	}))
+
+
+## Asks the server to save the outgoing character and attach `target_id`. The
+## reply arrives on the `character_switched` signal, followed by a fresh world
+## state when the switch succeeds.
+func request_character_switch(target_id: int) -> Error:
+	if _peer == null or state != State.JOINED or _closing:
+		return ERR_UNCONFIGURED
+	return _peer.send_text(NetProtocol.encode({
+		"t": "character_switch",
+		"ch": NetProtocol.CHANNEL_RELIABLE,
+		"character_id": int(target_id),
+	}))
+
+
+func _handle_character_switch_result(message: Dictionary) -> void:
+	if bool(message.get("ok", false)):
+		var identity: Variant = message.get("character", {})
+		if typeof(identity) == TYPE_DICTIONARY:
+			character = (identity as Dictionary).duplicate(true)
+			character_id = int(character.get("id", character_id))
+			client_name = str(character.get("name", client_name))
+		welcome["actor_id"] = int(message.get("actor_id", -1))
+		welcome["slot"] = int(message.get("slot", -1))
+		presence.bind_local(
+			int(message.get("actor_id", -1)),
+			int(message.get("slot", -1)),
+			client_name
+		)
+		prediction.reset(Vector3.ZERO)
+	character_switched.emit(message)
 
 
 func get_actor_ids() -> Array[int]:
@@ -570,4 +644,6 @@ func describe() -> Dictionary:
 		"teammates": presence.teammates(actor_registry).size(),
 		"prediction": prediction.get_state(Time.get_ticks_msec()),
 		"rejection": rejection_code,
+		"character_id": character_id,
+		"character_name": str(character.get("name", "")),
 	}

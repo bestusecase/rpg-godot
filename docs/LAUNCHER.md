@@ -254,6 +254,12 @@ mode accepts a descriptor with no game token. Explicit account logout revokes
 unused game tokens, while session expiry does not interrupt a token that was
 already issued to an active game.
 
+The online client waits for that bootstrap to finish and forwards the game token
+in its WebSocket `hello` (`game_token`, plus an optional `character_id`). The
+dedicated server consumes it through the auth service's `/api/v1/game/enter`
+before allocating a character slot. The token never appears in argv, the
+environment, a URL, or a log line.
+
 ## Running the launcher
 
 ```sh

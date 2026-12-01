@@ -18,6 +18,7 @@ import (
 	"github.com/bestusecase/rpg-godot/services/auth/internal/clock"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/database"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/email"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/gamesession"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
 )
 
@@ -69,7 +70,12 @@ func newFixture(t *testing.T, mutate ...func(*account.Options)) *fixture {
 		t.Fatalf("character.New() error = %v", err)
 	}
 
-	server := httptest.NewServer(api.New(service, characters, nil))
+	games, err := gamesession.New(gamesession.Options{DB: db, Clock: fakeClock})
+	if err != nil {
+		t.Fatalf("gamesession.New() error = %v", err)
+	}
+
+	server := httptest.NewServer(api.New(service, characters, games, nil))
 	t.Cleanup(server.Close)
 	return &fixture{server: server, db: db, mail: mail, clock: fakeClock, service: service}
 }

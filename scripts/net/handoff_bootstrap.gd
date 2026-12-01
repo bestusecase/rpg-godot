@@ -4,14 +4,20 @@ extends Node
 ##
 ## Editor runs, ./run.sh, and the headless smoke tests do not pass the flag, so
 ## this node is inert for normal development. A launcher start that cannot
-## complete the one-shot handshake exits nonzero instead of entering the world
-## without a validated session.
+## complete the one-shot handshake, or an online launch without a live game
+## token, exits nonzero instead of entering the world without a validated
+## session.
 
 const HandoffClientScript = preload("res://scripts/net/handoff_client.gd")
 const HANDOFF_ARG := "--handoff-file="
 const MODE_ARG := "--launcher-mode="
+const ONLINE_MODE := "online"
 
 var launcher_mode := ""
+## Short-lived auth-service token exposed to the game handshake after a
+## successful local HELLO. Empty for offline launches.
+var game_token := ""
+var game_token_expires_at := 0
 
 
 func _ready() -> void:
@@ -23,14 +29,38 @@ func _ready() -> void:
 	# Keep gameplay from running before the launcher session is accepted. The
 	# handshake uses process-always timers, so it still completes while paused.
 	get_tree().paused = true
+	var error := await perform(descriptor_path, launcher_mode)
+	if not error.is_empty():
+		printerr("HANDOFF BOOTSTRAP: %s; refusing to start" % error)
+		get_tree().quit(1)
+		return
+	get_tree().paused = false
+
+
+## Performs the local handshake and validates the optional game token. Returns
+## an empty string on success or a token-free error message. The headless smoke
+## test calls this directly so online rejection can be exercised without
+## quitting the test tree.
+func perform(descriptor_path: String, mode: String) -> String:
+	launcher_mode = mode
+	game_token = ""
+	game_token_expires_at = 0
+
 	var client: HandoffClient = HandoffClientScript.new()
 	add_child(client)
 	var ok: bool = await client.handshake(descriptor_path)
 	if not ok:
-		printerr("HANDOFF BOOTSTRAP: launcher handoff failed; refusing to start")
-		get_tree().quit(1)
-		return
-	get_tree().paused = false
+		return "launcher handoff failed"
+
+	if mode == ONLINE_MODE:
+		if client.game_token.is_empty():
+			return "online launch is missing the game token"
+		if int(client.game_token_expires_at) <= int(Time.get_unix_time_from_system()):
+			return "online launch game token is expired"
+
+	game_token = client.game_token
+	game_token_expires_at = client.game_token_expires_at
+	return ""
 
 
 func _argument_value(prefix: String) -> String:

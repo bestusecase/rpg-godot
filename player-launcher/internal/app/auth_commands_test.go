@@ -213,6 +213,9 @@ func TestAuthCommandsValidateInputBeforeCallingTheService(t *testing.T) {
 		{"register", "--auth-url", "not-a-url", "--email", "player@example.com"},
 		{"verify", "--auth-url", server.URL},
 		{"resend", "--auth-url", server.URL},
+		{"login", "--auth-url", server.URL, "--email", "player@example.com"}, // no password on stdin
+		{"login", "--auth-url", server.URL, "--email", ""},                   // no email
+		{"login", "--auth-url", server.URL, "--email", "player@example.com", "--password", "not-accepted"},
 	}
 	for _, args := range cases {
 		code, _, _ := runCLI(t, "\n", args...)

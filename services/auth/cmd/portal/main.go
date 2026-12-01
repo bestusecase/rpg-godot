@@ -1,9 +1,9 @@
 // Command portal runs the auth/portal service.
 //
 // It owns the auth SQLite database, applies versioned migrations at startup,
-// exposes an HTTPS health endpoint, and serves registration, verification, and
-// resend operations. Login, logout, reset, session validation, and character
-// operations land in later tickets (92-93).
+// exposes an HTTPS health endpoint, and serves registration, verification,
+// resend, login, logout, session validation, and game handoff token operations.
+// Password reset and character operations land in later tickets (93-95).
 package main
 
 import (

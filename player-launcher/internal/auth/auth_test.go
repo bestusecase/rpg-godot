@@ -167,6 +167,138 @@ func TestAPIErrorsAreTypedAndReadable(t *testing.T) {
 	}
 }
 
+func TestLoginLogoutSessionAndGameToken(t *testing.T) {
+	var (
+		loginBody      map[string]string
+		logoutAuth     string
+		sessionAuth    string
+		gameTokenAuth  string
+		gameTokenCalls int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/login":
+			if err := json.NewDecoder(r.Body).Decode(&loginBody); err != nil {
+				t.Errorf("decode login: %v", err)
+			}
+			_, _ = io.WriteString(w, `{
+				"status":"authenticated",
+				"token":"session-token",
+				"expires_at":"2026-03-02T10:00:00Z",
+				"account_id":42,
+				"email":"player@example.com"
+			}`)
+		case "/api/v1/logout":
+			logoutAuth = r.Header.Get("Authorization")
+			_, _ = io.WriteString(w, `{"status":"logged_out","message":"done"}`)
+		case "/api/v1/session":
+			sessionAuth = r.Header.Get("Authorization")
+			_, _ = io.WriteString(w, `{
+				"status":"valid",
+				"account_id":42,
+				"email":"player@example.com",
+				"session_id":7,
+				"expires_at":"2026-03-02T10:00:00Z"
+			}`)
+		case "/api/v1/game-token":
+			gameTokenCalls++
+			gameTokenAuth = r.Header.Get("Authorization")
+			_, _ = io.WriteString(w, `{
+				"status":"issued",
+				"token":"game-token",
+				"expires_at":"2026-03-01T10:01:00Z"
+			}`)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := auth.New(server.URL)
+	if err != nil {
+		t.Fatalf("auth.New() error = %v", err)
+	}
+
+	login, err := client.Login(context.Background(), auth.LoginRequest{
+		Email:    "player@example.com",
+		Password: "correct horse battery staple",
+	})
+	if err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+	if login.Token != "session-token" || login.AccountID != 42 || login.Email != "player@example.com" {
+		t.Fatalf("login = %+v", login)
+	}
+	if want := time.Date(2026, time.March, 2, 10, 0, 0, 0, time.UTC); !login.ExpiresAt.Equal(want) {
+		t.Fatalf("login expiry = %s, want %s", login.ExpiresAt, want)
+	}
+	if loginBody["email"] != "player@example.com" || loginBody["password"] != "correct horse battery staple" {
+		t.Fatalf("login body = %v", loginBody)
+	}
+
+	session, err := client.Session(context.Background(), "session-token")
+	if err != nil {
+		t.Fatalf("Session() error = %v", err)
+	}
+	if session.AccountID != 42 || session.SessionID != 7 || session.Email != "player@example.com" {
+		t.Fatalf("session = %+v", session)
+	}
+	if sessionAuth != "Bearer session-token" {
+		t.Fatalf("session Authorization = %q", sessionAuth)
+	}
+
+	gameToken, err := client.GameToken(context.Background(), "session-token")
+	if err != nil {
+		t.Fatalf("GameToken() error = %v", err)
+	}
+	if gameToken.Token != "game-token" || gameTokenCalls != 1 {
+		t.Fatalf("game token = %+v, calls = %d", gameToken, gameTokenCalls)
+	}
+	if gameTokenAuth != "Bearer session-token" {
+		t.Fatalf("game token Authorization = %q", gameTokenAuth)
+	}
+	if want := time.Date(2026, time.March, 1, 10, 1, 0, 0, time.UTC); !gameToken.ExpiresAt.Equal(want) {
+		t.Fatalf("game token expiry = %s, want %s", gameToken.ExpiresAt, want)
+	}
+
+	if err := client.Logout(context.Background(), "session-token"); err != nil {
+		t.Fatalf("Logout() error = %v", err)
+	}
+	if logoutAuth != "Bearer session-token" {
+		t.Fatalf("logout Authorization = %q", logoutAuth)
+	}
+}
+
+func TestLoginAlreadyOnlineIsATypedError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"status":"already_online","error":"this account already has an active session"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := auth.New(server.URL)
+	if err != nil {
+		t.Fatalf("auth.New() error = %v", err)
+	}
+	_, err = client.Login(context.Background(), auth.LoginRequest{
+		Email:    "player@example.com",
+		Password: "correct horse battery staple",
+	})
+	if err == nil {
+		t.Fatal("Login() accepted a conflict response")
+	}
+	var apiErr *auth.APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error = %T, want *auth.APIError", err)
+	}
+	if apiErr.StatusCode != http.StatusConflict || apiErr.Status != "already_online" {
+		t.Fatalf("APIError = %+v", apiErr)
+	}
+}
+
 func TestNewRejectsInvalidBaseURLs(t *testing.T) {
 	for _, value := range []string{"", "localhost:8091", "ftp://example.com", "http://"} {
 		if _, err := auth.New(value); err == nil {

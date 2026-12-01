@@ -18,6 +18,12 @@ const DEFAULT_TIMEOUT_MS := 10000
 const MAX_DESCRIPTOR_BYTES := 4096
 const MAX_RESPONSE_BYTES := 64
 
+## Short-lived auth-service token for the game handshake. Empty for offline
+## launches or when the launcher did not include one. The HELLO exchange still
+## uses only the local handoff token above.
+var game_token := ""
+var game_token_expires_at := 0
+
 var _token := ""
 var _peer: StreamPeerTCP
 
@@ -34,6 +40,9 @@ func handshake(descriptor_path: String = "") -> bool:
 
 
 func _perform(descriptor_path: String) -> Dictionary:
+	game_token = ""
+	game_token_expires_at = 0
+
 	var path := descriptor_path
 	if path.is_empty():
 		path = _descriptor_path_from_args()
@@ -93,6 +102,8 @@ func _perform(descriptor_path: String) -> Dictionary:
 	_close_peer()
 	var line := response.strip_edges()
 	if line == "OK":
+		game_token = str(descriptor.get("game_token", ""))
+		game_token_expires_at = int(descriptor.get("game_token_expires_at", 0))
 		return {"ok": true}
 	if line == "DENY":
 		return _failure("local handoff was denied")
@@ -149,6 +160,18 @@ func _validate_descriptor(descriptor: Dictionary) -> String:
 		return "handoff descriptor has no expiry"
 	if float(expiry_value) <= Time.get_unix_time_from_system():
 		return "handoff token expired"
+
+	# The auth-service game token is optional. Offline launches omit it. It is
+	# exposed after a successful HELLO but is never part of the HELLO protocol.
+	var game_token_value: Variant = descriptor.get("game_token")
+	if game_token_value != null:
+		if typeof(game_token_value) != TYPE_STRING or str(game_token_value).is_empty():
+			return "handoff descriptor has an invalid game token"
+		var game_expiry_value: Variant = descriptor.get("game_token_expires_at")
+		if typeof(game_expiry_value) not in [TYPE_INT, TYPE_FLOAT]:
+			return "handoff descriptor has no game token expiry"
+		if int(game_expiry_value) <= 0:
+			return "handoff descriptor has an invalid game token expiry"
 
 	return ""
 

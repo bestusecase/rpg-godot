@@ -4,6 +4,7 @@ extends Node
 ## Run: godot --headless --path . res://tests/handoff_smoke.tscn
 
 const HandoffClientScript = preload("res://scripts/net/handoff_client.gd")
+const HandoffBootstrapScript = preload("res://scripts/net/handoff_bootstrap.gd")
 const PROTOCOL := "rpg-godot-handoff-v1"
 const TEST_TIMEOUT_MS := 5000
 
@@ -41,6 +42,12 @@ func _run() -> void:
 	await _test_expired_descriptor()
 	await _test_wrong_token()
 	await _test_valid_token()
+	await _test_game_token_descriptor()
+	await _test_invalid_game_token_descriptor()
+	await _test_online_bootstrap_requires_game_token()
+	await _test_online_bootstrap_rejects_expired_game_token()
+	await _test_online_bootstrap_accepts_live_game_token()
+	await _test_offline_bootstrap_accepts_no_game_token()
 
 
 func _test_missing_descriptor() -> void:
@@ -120,7 +127,148 @@ func _test_valid_token() -> void:
 	_check(failure_signals == 0, "valid handshake emits no failure")
 	_check(hello.begins_with("HELLO " + PROTOCOL + " "), "fake server received a HELLO")
 	_check(not last_failure.contains(token), "success path did not record a token failure")
+	_check(client.game_token.is_empty(), "offline descriptor exposes no game token")
+	_check(client.game_token_expires_at == 0, "offline descriptor exposes no game token expiry")
 	await _free_client(client)
+
+
+func _test_game_token_descriptor() -> void:
+	var directory := _make_temp_dir()
+	var token := "valid-%d" % Time.get_ticks_usec()
+	var game_token := "game-token-%d" % Time.get_ticks_usec()
+	var game_expiry := int(Time.get_unix_time_from_system()) + 60
+	var port := _start_fake_server(token)
+	var path := _write_descriptor(
+		directory,
+		port,
+		token,
+		int(Time.get_unix_time_from_system()) + 60,
+		game_token,
+		game_expiry
+	)
+	_reset_signals()
+	var client := _new_client()
+	var ok: bool = await client.handshake(path)
+	var hello := _finish_fake_server()
+
+	_check(ok, "descriptor with a game token still completes the handshake")
+	_check(success_signals == 1, "game token descriptor emits one success")
+	_check(client.game_token == game_token, "handoff client exposes the game token")
+	_check(client.game_token_expires_at == game_expiry, "handoff client exposes the game token expiry")
+	_check(hello.begins_with("HELLO " + PROTOCOL + " "), "game token is not added to HELLO")
+	_check(hello.split(" ", false).size() == 3, "HELLO still has exactly three fields")
+	_check(not hello.contains(game_token), "HELLO does not contain the game token")
+	await _free_client(client)
+
+
+func _test_invalid_game_token_descriptor() -> void:
+	var directory := _make_temp_dir()
+	var path := _write_malformed_game_token_descriptor(directory)
+	_reset_signals()
+	var client := _new_client()
+	var ok: bool = await client.handshake(path)
+
+	_check(not ok, "malformed game token field is rejected")
+	_check(success_signals == 0, "malformed game token emits no success")
+	_check(failure_signals == 1, "malformed game token emits one failure")
+	_check(last_failure.contains("game token"), "malformed game token gives a game-token error")
+	_check(client.game_token.is_empty(), "failed handshake exposes no game token")
+	await _free_client(client)
+
+
+func _test_online_bootstrap_requires_game_token() -> void:
+	var directory := _make_temp_dir()
+	var token := "missing-game-%d" % Time.get_ticks_usec()
+	var port := _start_fake_server(token)
+	var path := _write_descriptor(
+		directory,
+		port,
+		token,
+		int(Time.get_unix_time_from_system()) + 60
+	)
+	var bootstrap := _new_bootstrap()
+	var error: String = await bootstrap.perform(path, "online")
+	_finish_fake_server()
+
+	_check(not error.is_empty(), "online bootstrap rejects a missing game token")
+	_check(error.contains("game token"), "missing game token gives a game-token error")
+	_check(bootstrap.game_token.is_empty(), "failed online bootstrap keeps no game token")
+	_check(bootstrap.game_token_expires_at == 0, "failed online bootstrap keeps no game token expiry")
+	await _free_client(bootstrap)
+
+
+func _test_online_bootstrap_rejects_expired_game_token() -> void:
+	var directory := _make_temp_dir()
+	var token := "expired-game-%d" % Time.get_ticks_usec()
+	var game_token := "expired-game-token-%d" % Time.get_ticks_usec()
+	var port := _start_fake_server(token)
+	var path := _write_descriptor(
+		directory,
+		port,
+		token,
+		int(Time.get_unix_time_from_system()) + 60,
+		game_token,
+		int(Time.get_unix_time_from_system()) - 5
+	)
+	var bootstrap := _new_bootstrap()
+	var error: String = await bootstrap.perform(path, "online")
+	_finish_fake_server()
+
+	_check(not error.is_empty(), "online bootstrap rejects an expired game token")
+	_check(error.contains("expired"), "expired game token gives an expiry error")
+	_check(not error.contains(game_token), "expired game token error does not echo the token")
+	_check(bootstrap.game_token.is_empty(), "expired game token is not exposed")
+	await _free_client(bootstrap)
+
+
+func _test_online_bootstrap_accepts_live_game_token() -> void:
+	var directory := _make_temp_dir()
+	var token := "live-game-%d" % Time.get_ticks_usec()
+	var game_token := "live-game-token-%d" % Time.get_ticks_usec()
+	var game_expiry := int(Time.get_unix_time_from_system()) + 60
+	var port := _start_fake_server(token)
+	var path := _write_descriptor(
+		directory,
+		port,
+		token,
+		int(Time.get_unix_time_from_system()) + 60,
+		game_token,
+		game_expiry
+	)
+	var bootstrap := _new_bootstrap()
+	var error: String = await bootstrap.perform(path, "online")
+	_finish_fake_server()
+
+	_check(error.is_empty(), "online bootstrap accepts a live game token")
+	_check(bootstrap.game_token == game_token, "online bootstrap retains the game token")
+	_check(bootstrap.game_token_expires_at == game_expiry, "online bootstrap retains the game token expiry")
+	await _free_client(bootstrap)
+
+
+func _test_offline_bootstrap_accepts_no_game_token() -> void:
+	var directory := _make_temp_dir()
+	var token := "offline-game-%d" % Time.get_ticks_usec()
+	var port := _start_fake_server(token)
+	var path := _write_descriptor(
+		directory,
+		port,
+		token,
+		int(Time.get_unix_time_from_system()) + 60
+	)
+	var bootstrap := _new_bootstrap()
+	var error: String = await bootstrap.perform(path, "offline")
+	_finish_fake_server()
+
+	_check(error.is_empty(), "offline bootstrap accepts a descriptor without a game token")
+	_check(bootstrap.game_token.is_empty(), "offline bootstrap exposes no game token")
+	_check(bootstrap.game_token_expires_at == 0, "offline bootstrap exposes no game token expiry")
+	await _free_client(bootstrap)
+
+
+func _new_bootstrap() -> Node:
+	var bootstrap: Node = HandoffBootstrapScript.new()
+	add_child(bootstrap)
+	return bootstrap
 
 
 func _new_client() -> HandoffClient:
@@ -250,20 +398,42 @@ func _write_descriptor(
 	directory: String,
 	port: int,
 	token: String,
-	expires_at: int
+	expires_at: int,
+	game_token := "",
+	game_token_expires_at := 0
 ) -> String:
-	var path := directory.path_join("handoff.json")
-	var file := FileAccess.open(path, FileAccess.WRITE)
-	if file == null:
-		_check(false, "test descriptor is written")
-		return ""
-	file.store_string(JSON.stringify({
+	var payload := {
 		"version": 1,
 		"port": port,
 		"token": token,
 		"protocol": PROTOCOL,
 		"expires_at": expires_at,
-	}) + "\n")
+	}
+	if not game_token.is_empty():
+		payload["game_token"] = game_token
+		payload["game_token_expires_at"] = game_token_expires_at
+	return _write_payload(directory, payload)
+
+
+func _write_malformed_game_token_descriptor(directory: String) -> String:
+	return _write_payload(directory, {
+		"version": 1,
+		"port": 1,
+		"token": "unused-token",
+		"protocol": PROTOCOL,
+		"expires_at": int(Time.get_unix_time_from_system()) + 60,
+		"game_token": 42,
+		"game_token_expires_at": int(Time.get_unix_time_from_system()) + 60,
+	})
+
+
+func _write_payload(directory: String, payload: Dictionary) -> String:
+	var path := directory.path_join("handoff.json")
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		_check(false, "test descriptor is written")
+		return ""
+	file.store_string(JSON.stringify(payload) + "\n")
 	file.close()
 	return path
 

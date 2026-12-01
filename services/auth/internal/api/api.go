@@ -6,6 +6,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bestusecase/rpg-godot/services/auth/internal/account"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
@@ -45,6 +47,12 @@ func New(service *account.Service, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("/api/v1/register", h.register)
 	mux.HandleFunc("/api/v1/verify", h.verify)
 	mux.HandleFunc("/api/v1/resend", h.resend)
+	mux.HandleFunc("/api/v1/login", h.login)
+	mux.HandleFunc("/api/v1/logout", h.logout)
+	mux.HandleFunc("/api/v1/session", h.session)
+	mux.HandleFunc("/api/v1/session/validate", h.session)
+	mux.HandleFunc("/api/v1/game-token", h.issueGameToken)
+	mux.HandleFunc("/api/v1/game-token/consume", h.consumeGameToken)
 	return mux
 }
 
@@ -77,6 +85,46 @@ type resendResponse struct {
 	Status   string `json:"status"`
 	Delivery string `json:"delivery"`
 	Message  string `json:"message"`
+}
+
+type loginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type loginResponse struct {
+	Status    string `json:"status"`
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+	AccountID int64  `json:"account_id"`
+	Email     string `json:"email"`
+	SessionID int64  `json:"session_id"`
+}
+
+type logoutResponse struct {
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
+type sessionResponse struct {
+	Status    string `json:"status"`
+	AccountID int64  `json:"account_id"`
+	Email     string `json:"email"`
+	SessionID int64  `json:"session_id"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+type gameTokenResponse struct {
+	Status    string `json:"status"`
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+type gamePrincipalResponse struct {
+	Status    string `json:"status"`
+	AccountID int64  `json:"account_id"`
+	Email     string `json:"email"`
+	SessionID int64  `json:"session_id"`
 }
 
 type errorResponse struct {
@@ -166,6 +214,107 @@ func (h *handler) resend(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *handler) login(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+
+	var request loginRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+
+	result, err := h.service.Login(r.Context(), account.LoginRequest{
+		Email:    request.Email,
+		Password: request.Password,
+		ClientIP: clientIP(r),
+	})
+	if err != nil {
+		h.writeError(w, r, "login", err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, loginResponse{
+		Status:    "authenticated",
+		Token:     result.Token,
+		ExpiresAt: formatTime(result.ExpiresAt),
+		AccountID: result.Principal.AccountID,
+		Email:     result.Principal.Email,
+		SessionID: result.Principal.SessionID,
+	})
+}
+
+func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+
+	// Logout is deliberately idempotent and non-disclosing: an absent,
+	// unknown, expired, or already-revoked token all receive the same success.
+	if err := h.service.Logout(r.Context(), presentedToken(w, r)); err != nil {
+		h.writeError(w, r, "logout", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, logoutResponse{
+		Status:  "logged_out",
+		Message: "The session has been revoked.",
+	})
+}
+
+func (h *handler) session(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+
+	info, err := h.service.ValidateSession(r.Context(), presentedToken(w, r))
+	if err != nil {
+		h.writeError(w, r, "session", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sessionResponse{
+		Status:    "valid",
+		AccountID: info.AccountID,
+		Email:     info.Email,
+		SessionID: info.SessionID,
+		ExpiresAt: formatTime(info.ExpiresAt),
+	})
+}
+
+func (h *handler) issueGameToken(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+
+	token, err := h.service.IssueGameToken(r.Context(), presentedToken(w, r))
+	if err != nil {
+		h.writeError(w, r, "game-token", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gameTokenResponse{
+		Status:    "issued",
+		Token:     token.Token,
+		ExpiresAt: formatTime(token.ExpiresAt),
+	})
+}
+
+func (h *handler) consumeGameToken(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+
+	principal, err := h.service.ConsumeGameToken(r.Context(), presentedToken(w, r))
+	if err != nil {
+		h.writeError(w, r, "game-token-consume", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gamePrincipalResponse{
+		Status:    "accepted",
+		AccountID: principal.AccountID,
+		Email:     principal.Email,
+		SessionID: principal.SessionID,
+	})
+}
+
 func (h *handler) writeError(w http.ResponseWriter, r *http.Request, operation string, err error) {
 	var rateErr *account.RateLimitError
 	switch {
@@ -199,6 +348,26 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, operation s
 		writeJSON(w, http.StatusBadRequest, errorResponse{
 			Status: "rejected",
 			Error:  "verification code is invalid or expired",
+		})
+	case errors.Is(err, account.ErrInvalidCredentials):
+		writeJSON(w, http.StatusUnauthorized, errorResponse{
+			Status: "invalid_credentials",
+			Error:  "email or password is incorrect",
+		})
+	case errors.Is(err, account.ErrSessionActive):
+		writeJSON(w, http.StatusConflict, errorResponse{
+			Status: "already_online",
+			Error:  "this account already has an active session; log out from the other launcher first",
+		})
+	case errors.Is(err, account.ErrInvalidSession), errors.Is(err, account.ErrEmailUnverified):
+		writeJSON(w, http.StatusUnauthorized, errorResponse{
+			Status: "invalid_session",
+			Error:  "session is invalid or expired",
+		})
+	case errors.Is(err, account.ErrInvalidGameToken):
+		writeJSON(w, http.StatusUnauthorized, errorResponse{
+			Status: "invalid_game_token",
+			Error:  "game token is invalid or expired",
 		})
 	default:
 		// Log the cause without request input. The client gets no storage,
@@ -249,6 +418,46 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}
+
+// bearerToken reads an Authorization: Bearer credential. Tokens are never
+// accepted from URLs or query strings.
+func bearerToken(r *http.Request) string {
+	scheme, token, found := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(token)
+}
+
+// presentedToken accepts a bearer credential or, as a compatibility fallback,
+// a JSON body containing {"token":"..."}. Query strings and URLs never carry
+// tokens. The body is restored after inspection so handlers can use it again.
+func presentedToken(w http.ResponseWriter, r *http.Request) string {
+	if token := bearerToken(r); token != "" {
+		return token
+	}
+	if r.Body == nil {
+		return ""
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	raw, err := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if err != nil {
+		return ""
+	}
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || strings.TrimSpace(string(raw)) == "" {
+		return ""
+	}
+	return strings.TrimSpace(body.Token)
 }
 
 // clientIP uses the direct peer for ordinary requests. Because the backend is

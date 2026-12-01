@@ -59,8 +59,57 @@ func TestDescriptorIsPrivateAndWellFormed(t *testing.T) {
 	if descriptor.ExpiresAt <= time.Now().Unix() {
 		t.Fatalf("expires_at = %d, want a future Unix timestamp", descriptor.ExpiresAt)
 	}
+	if descriptor.GameToken != "" || descriptor.GameTokenExpiresAt != 0 {
+		t.Fatalf("offline descriptor has game token fields: %+v", descriptor)
+	}
 	if strings.Contains(strings.ToLower(string(raw)), "password") {
 		t.Fatal("descriptor unexpectedly mentions password")
+	}
+}
+
+func TestDescriptorCarriesTheOptionalGameTokenAndRedactsIt(t *testing.T) {
+	gameToken := "auth-service-game-token-" + strings.Repeat("x", 24)
+	expiresAt := time.Now().Add(45 * time.Second).Truncate(time.Second)
+	server := newTestServer(t, Options{
+		GameToken:          gameToken,
+		GameTokenExpiresAt: expiresAt,
+	})
+	defer server.Close()
+
+	raw, err := os.ReadFile(server.DescriptorPath())
+	if err != nil {
+		t.Fatalf("read descriptor: %v", err)
+	}
+	var descriptor Descriptor
+	if err := json.Unmarshal(raw, &descriptor); err != nil {
+		t.Fatalf("decode descriptor: %v", err)
+	}
+	if descriptor.GameToken != gameToken {
+		t.Fatalf("game token = %q, want the issued token", descriptor.GameToken)
+	}
+	if descriptor.GameTokenExpiresAt != expiresAt.Unix() {
+		t.Fatalf("game token expiry = %d, want %d", descriptor.GameTokenExpiresAt, expiresAt.Unix())
+	}
+	if strings.Contains(strings.ToLower(string(raw)), "password") {
+		t.Fatal("descriptor unexpectedly mentions password")
+	}
+
+	redacted := server.Redact("handoff=" + descriptor.Token + " game=" + gameToken)
+	if strings.Contains(redacted, descriptor.Token) || strings.Contains(redacted, gameToken) {
+		t.Fatalf("Redact() leaked a token: %q", redacted)
+	}
+	if strings.Count(redacted, "[redacted]") != 2 {
+		t.Fatalf("Redact() = %q, want both tokens replaced", redacted)
+	}
+}
+
+func TestExpiredGameTokenOptionIsRejected(t *testing.T) {
+	_, err := New(Options{
+		GameToken:          "expired-game-token",
+		GameTokenExpiresAt: time.Now().Add(-time.Minute),
+	})
+	if err == nil || !strings.Contains(err.Error(), "future") {
+		t.Fatalf("New() error = %v, want a future-expiry rejection", err)
 	}
 }
 

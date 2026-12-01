@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/auth"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
 )
 
@@ -231,15 +232,17 @@ func resetPasswordCommand(ctx context.Context, args []string, stdin io.Reader, s
 	return ExitOK
 }
 
-func loginCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func loginCommand(ctx context.Context, args []string, options Options, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("player-launcher login", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	authURL := flags.String("auth-url", defaultAuthURL, "auth/portal base URL")
 	emailAddress := flags.String("email", "", "account email address")
 	sessionFile := flags.String("session-file", "", "override the per-user session file")
+	rememberPassword := flags.Bool("remember-password", false, "save the password in the operating-system credential store; off by default")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: player-launcher login --email <address> [--auth-url <url>] [--session-file <path>]")
+		fmt.Fprintln(stderr, "Usage: player-launcher login --email <address> [--remember-password] [--auth-url <url>] [--session-file <path>]")
 		fmt.Fprintln(stderr, "The password is read from standard input and is never placed in arguments, the session file, or logs.")
+		fmt.Fprintln(stderr, "--remember-password is opt-in and stores the login only in the operating-system credential store.")
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -259,7 +262,7 @@ func loginCommand(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return ExitUsage
 	}
 
-	plaintext, err := readPassword(stdin, stderr)
+	plaintext, err := readPassword(options.Stdin, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitUsage
@@ -295,15 +298,88 @@ func loginCommand(ctx context.Context, args []string, stdin io.Reader, stdout, s
 
 	fmt.Fprintln(stdout, "Login successful.")
 	fmt.Fprintf(stdout, "Session expires at %s.\n", result.ExpiresAt.UTC().Format(time.RFC3339))
+
+	if *rememberPassword {
+		email := result.Email
+		if strings.TrimSpace(email) == "" {
+			email = *emailAddress
+		}
+		if err := options.CredentialStore.Save(ctx, credential.Credential{
+			Email:    email,
+			AuthURL:  *authURL,
+			Password: plaintext,
+		}); err != nil {
+			fmt.Fprintf(stderr, "player-launcher: login succeeded but the password was not remembered: %v\n", err)
+			fmt.Fprintln(stderr, "Remembered passwords need the operating-system credential store. The saved session still works.")
+		} else {
+			fmt.Fprintln(stdout, "Remembered password saved in the operating-system credential store.")
+		}
+		return ExitOK
+	}
+
+	// Opting out is explicit: a login without --remember-password disables
+	// remembering, so remove any older saved credential.
+	if err := forgetRememberedPassword(ctx, options.CredentialStore); err != nil {
+		fmt.Fprintf(stderr, "player-launcher: login succeeded but the saved password could not be removed: %v\n", err)
+	}
+	fmt.Fprintln(stdout, "Remember password is off; the password was not stored.")
 	return ExitOK
 }
 
-func logoutCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+// forgetRememberedPassword removes a saved credential if one exists. A store
+// that is unavailable or empty is a successful no-op: the caller did not ask to
+// remember the password. Callers that expose the credential explicitly report
+// store failures instead.
+func forgetRememberedPassword(ctx context.Context, store credential.Store) error {
+	_, err := store.Load(ctx)
+	if errors.Is(err, credential.ErrNotFound) || errors.Is(err, credential.ErrUnavailable) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, credential.ErrInvalidRecord) {
+		return err
+	}
+	// A malformed record is stale state: revoke it like any other entry.
+	return store.Delete(ctx)
+}
+
+func credentialCommand(ctx context.Context, args []string, options Options, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("player-launcher credential", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: player-launcher credential forget")
+		fmt.Fprintln(stderr, "forget removes the remembered password from the operating-system credential store.")
+	}
+	if len(args) == 0 || args[0] != "forget" {
+		fmt.Fprintln(stderr, "player-launcher: credential requires the forget action")
+		flags.Usage()
+		return ExitUsage
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "player-launcher: credential forget accepts no positional arguments")
+		flags.Usage()
+		return ExitUsage
+	}
+	if err := options.CredentialStore.Delete(ctx); err != nil {
+		fmt.Fprintf(stderr, "player-launcher: could not forget the saved password: %v\n", err)
+		return ExitError
+	}
+	fmt.Fprintln(stdout, "Saved password forgotten. Remember password remains off until the next --remember-password login.")
+	return ExitOK
+}
+
+func logoutCommand(ctx context.Context, args []string, options Options, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("player-launcher logout", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	sessionFile := flags.String("session-file", "", "override the per-user session file")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: player-launcher logout [--session-file <path>]")
+		fmt.Fprintln(stderr, "Logout also forgets any remembered password.")
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -324,6 +400,10 @@ func logoutCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	saved, err := session.Load(path)
 	if errors.Is(err, session.ErrNoSession) {
+		if err := forgetRememberedPassword(ctx, options.CredentialStore); err != nil {
+			fmt.Fprintf(stderr, "player-launcher: no session was saved, but the remembered password could not be removed: %v\n", err)
+			return ExitError
+		}
 		fmt.Fprintln(stdout, "No saved session. Already logged out.")
 		return ExitOK
 	}
@@ -342,6 +422,10 @@ func logoutCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	if err := session.Remove(path); err != nil {
 		fmt.Fprintf(stderr, "player-launcher: session was revoked but the local file could not be removed: %v\n", err)
+		return ExitError
+	}
+	if err := forgetRememberedPassword(ctx, options.CredentialStore); err != nil {
+		fmt.Fprintf(stderr, "player-launcher: session was revoked, but the remembered password could not be removed: %v\n", err)
 		return ExitError
 	}
 

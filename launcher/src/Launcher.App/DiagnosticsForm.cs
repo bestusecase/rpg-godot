@@ -15,14 +15,14 @@ namespace Launcher.App
         private readonly Action _openLog;
         private readonly TextBox _report;
 
-        public DiagnosticsForm(DiagnosticsReport report, string logPath, Action openLog)
+        public DiagnosticsForm(DiagnosticsReport report, string logPath, Action openLogAction)
         {
             if (report == null)
             {
                 throw new ArgumentNullException("report");
             }
             _logPath = logPath ?? string.Empty;
-            _openLog = openLog;
+            _openLog = openLogAction;
 
             Text = "Diagnostics";
             ClientSize = new Size(720, 450);

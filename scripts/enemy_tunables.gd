@@ -46,6 +46,9 @@ const WEAPON_KINDS: Array[String] = ["sword", "club", "dagger", "bow", "staff"]
 @export var summon_interval: float = 5.0
 ## Most living minions one summoner may own at once. Ignored by non-summoners.
 @export var max_summons: int = 4
+## Stable ID of the `enemy_tunables` entry a summoner calls. A summoner must
+## name an existing archetype; validation rejects a dangling ID.
+@export var summon_enemy_id: StringName = &"dagger"
 ## Stable weapon prop name: sword, club, dagger, bow, or staff.
 @export_enum("sword", "club", "dagger", "bow", "staff") var weapon_kind: String = "sword"
 @export var wear_hat: bool = false

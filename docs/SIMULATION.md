@@ -15,7 +15,7 @@ authority, prediction, and channel contract live in
 | Layer | Script | Owns |
 | --- | --- | --- |
 | Simulation | `scripts/simulation/level_simulation.gd` | Environment and geometry hooks, navmesh bake, player slots, enemy slots, world tick, environmental death, enemy clear state, run outcome |
-| Town rules | `scripts/town.gd` | Coastal geometry, spawn layout, fountain animation, harbour kill plane |
+| Town rules | `scripts/town.gd` | Coastal geometry, content-driven spawn placement, fountain animation, harbour kill plane |
 | Arena rules | `scripts/arena.gd` | Tier geometry, spawn layout |
 | Local client | `scripts/client/local_presentation.gd` | HUD wiring, end overlay, client-local hitstop, mouse capture, `R` reset |
 | Player actor | `scripts/player.gd` | CharacterBody integration, health/regen, collision, camera and aim point, HitZone host, visual-node host, actor signals, intent sampling |
@@ -71,7 +71,11 @@ staging verbs (`stage_at_post`, `force_target`, `force_state`,
 - The initial level spawn pass records the authored enemy roster (slot index,
   content ID, and post). `summon` and later test spawns are excluded, so a timed
   respawn restores exactly the current placed roster instead of a hard-coded
-  archetype count.
+  archetype count. The town roster and co-op entry posts come from the live
+  `TownSpawnLayout` (`coastal_town_spawns`); each slot names an existing enemy
+  content ID and a named anchor from the deploy-only `TownPosts` table.
+  Validation rejects a dangling enemy ID, an unknown post, or a duplicate slot
+  before a single body spawns.
 - Enemy death removes the enemy from the active slot array immediately, even
   while the corpse finishes its short visual tween.
 - Player death removes the body from the active player slots and run logic. Local
@@ -140,12 +144,14 @@ sim.reset()          # replaces actors in place; no HUD or camera required
 ## Run outcomes
 
 - Clearing every enemy sets `run_outcome = "clear"` and emits `run_ended`.
-- On the dedicated server, the clear starts one shared sixty-second deadline.
+- On the dedicated server, the clear starts one shared deadline.
   `GameServer` owns the absolute `ServerClock` timestamp, keeps the world
   ticking, and calls `respawn_cleared_enemies()` in place on expiry. No scene,
   player, navmesh, or simulation tick is reset. The respawn prefers each
   authored post and searches nearby navmesh points when an active player or an
-  earlier respawn occupies it.
+  earlier respawn occupies it. The countdown length, the post-respawn cooldown,
+  and the safe player distance come from the live `TownRules` resource
+  (`coastal_town_rules`); geometry and navigation remain deploy-only.
 - When a town store is configured, the phase, absolute deadline, and every
   roster slot's alive/health state are written transactionally through the auth
   service. A restart restores that document in place: a running countdown keeps

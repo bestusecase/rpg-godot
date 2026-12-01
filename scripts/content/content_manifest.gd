@@ -15,6 +15,8 @@ const SUPPORTED_TYPES: Array[String] = [
 	"weapon_skill_set",
 	"player_tunables",
 	"enemy_tunables",
+	"town_spawn_layout",
+	"town_rules",
 ]
 const MAX_ID_LENGTH := 64
 
@@ -264,7 +266,13 @@ func _validate_references(errors: Array[String]) -> void:
 		var type: String = entry["type"]
 		var references: Array[String] = entry["references"]
 		if (
-			(type == "skill" or type == "player_tunables" or type == "enemy_tunables")
+			(
+				type == "skill"
+				or type == "player_tunables"
+				or type == "enemy_tunables"
+				or type == "town_spawn_layout"
+				or type == "town_rules"
+			)
 			and not references.is_empty()
 		):
 			errors.append(

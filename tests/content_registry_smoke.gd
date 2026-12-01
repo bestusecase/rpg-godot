@@ -17,6 +17,9 @@ const TEMP_INVALID_SKILL_PATH := "res://tests/.content_registry_tmp/invalid_valu
 const TEMP_INVALID_SET_PATH := "res://tests/.content_registry_tmp/invalid_slot_count.tres"
 const TEMP_INVALID_PLAYER_PATH := "res://tests/.content_registry_tmp/invalid_player_tunables.tres"
 const TEMP_INVALID_ENEMY_PATH := "res://tests/.content_registry_tmp/invalid_enemy_tunables.tres"
+const TEMP_INVALID_LAYOUT_PATH := "res://tests/.content_registry_tmp/invalid_town_spawns.tres"
+const TEMP_INVALID_RULES_PATH := "res://tests/.content_registry_tmp/invalid_town_rules.tres"
+const TEMP_INVALID_SUMMON_PATH := "res://tests/.content_registry_tmp/invalid_summon_tunables.tres"
 
 var failures: Array[String] = []
 var _temp_files: Array[String] = []
@@ -76,6 +79,7 @@ func _run() -> void:
 	_test_skills(registry)
 	_test_saved_equipment_references(registry)
 	_test_tunables(registry)
+	_test_town_content(registry)
 	_test_server_client_agreement(registry)
 	_test_protocol_compatibility()
 	_test_invalid_manifests()
@@ -83,7 +87,7 @@ func _run() -> void:
 
 func _test_stable_ids(registry) -> void:
 	var all_ids: Array = registry.get_ids()
-	_check(all_ids.size() == 20, "registry contains all 20 manifest entries")
+	_check(all_ids.size() == 22, "registry contains all 22 manifest entries")
 	var seen: Dictionary = {}
 	for id in all_ids:
 		var stable_id := String(id)
@@ -110,10 +114,14 @@ func _test_discovered_resources(registry) -> void:
 	var skill_ids: Array[String] = registry.get_ids("skill")
 	var player_ids: Array[String] = registry.get_ids("player_tunables")
 	var enemy_ids: Array[String] = registry.get_ids("enemy_tunables")
+	var layout_ids: Array[String] = registry.get_ids("town_spawn_layout")
+	var rules_ids: Array[String] = registry.get_ids("town_rules")
 	var disk_weapons := _scan_resource_ids("res://resources/weapons", "WeaponDef")
 	var disk_skills := _scan_resource_ids("res://resources/skills", "SkillDef")
 	var disk_players := _scan_resource_ids("res://resources/tunables", "PlayerTunables")
 	var disk_enemies := _scan_resource_ids("res://resources/tunables", "EnemyTunables")
+	var disk_layouts := _scan_resource_ids("res://resources/town", "TownSpawnLayout")
+	var disk_rules := _scan_resource_ids("res://resources/town", "TownRules")
 
 	_check(weapon_ids.size() == 2, "all 2 weapons have stable IDs (got %d)" % weapon_ids.size())
 	_check(set_ids.size() == 2, "all 2 weapon skill sets have stable IDs (got %d)" % set_ids.size())
@@ -130,6 +138,14 @@ func _test_discovered_resources(registry) -> void:
 		"all 5 checked-in EnemyTunables resources have stable IDs (got %d)" % enemy_ids.size()
 	)
 	_check(
+		layout_ids.size() == 1,
+		"the checked-in town spawn layout has a stable ID (got %d)" % layout_ids.size()
+	)
+	_check(
+		rules_ids.size() == 1,
+		"the checked-in town rules have a stable ID (got %d)" % rules_ids.size()
+	)
+	_check(
 		_same_ids(disk_weapons, weapon_ids),
 		"manifest registers every checked-in WeaponDef (%d)" % disk_weapons.size()
 	)
@@ -144,6 +160,14 @@ func _test_discovered_resources(registry) -> void:
 	_check(
 		_same_ids(disk_enemies, enemy_ids),
 		"manifest registers every checked-in EnemyTunables (%d)" % disk_enemies.size()
+	)
+	_check(
+		_same_ids(disk_layouts, layout_ids),
+		"manifest registers every checked-in TownSpawnLayout (%d)" % disk_layouts.size()
+	)
+	_check(
+		_same_ids(disk_rules, rules_ids),
+		"manifest registers every checked-in TownRules (%d)" % disk_rules.size()
 	)
 
 
@@ -480,6 +504,72 @@ func _test_tunables(registry) -> void:
 	_check(summoner != null and summoner.wear_hat, "summoner wears the cone hat")
 
 
+func _test_town_content(registry) -> void:
+	var layout: TownSpawnLayout = registry.get_town_spawn_layout("coastal_town_spawns")
+	_check(layout != null, "the coastal town spawn layout resolves by stable ID")
+	if layout != null:
+		_check(
+			layout.player_post_ids.size() == 4,
+			"the layout authors four co-op entry posts (got %d)" % layout.player_post_ids.size()
+		)
+		for post_id in layout.player_post_ids:
+			_check(
+				TownPosts.has_post(String(post_id)),
+				"player entry post '%s' resolves to a deploy-time anchor" % String(post_id)
+			)
+		_check(
+			layout.slots.size() == 15,
+			"the layout posts the fifteen-enemy occupying force (got %d)" % layout.slots.size()
+		)
+		var counts := {"grunt": 0, "brute": 0, "dagger": 0, "archer": 0, "summoner": 0}
+		var seen_slots: Dictionary = {}
+		var seen_posts: Dictionary = {}
+		for slot in layout.slots:
+			_check(not seen_slots.has(slot.slot), "spawn slot %d is unique" % slot.slot)
+			seen_slots[slot.slot] = true
+			var enemy_id := String(slot.enemy_id)
+			_check(
+				registry.get_enemy_tunables(enemy_id) != null,
+				"slot %d references existing enemy content '%s'" % [slot.slot, enemy_id]
+			)
+			if counts.has(enemy_id):
+				counts[enemy_id] += 1
+			var post_id := String(slot.post_id)
+			_check(
+				TownPosts.has_post(post_id),
+				"slot %d references existing post '%s'" % [slot.slot, post_id]
+			)
+			_check(not seen_posts.has(post_id), "post '%s' is used once" % post_id)
+			seen_posts[post_id] = true
+		_check(counts["grunt"] == 6, "the layout posts six grunts")
+		_check(counts["brute"] == 2, "the layout posts two brutes")
+		_check(counts["dagger"] == 3, "the layout posts three dagger skirmishers")
+		_check(counts["archer"] == 3, "the layout posts three archers")
+		_check(counts["summoner"] == 1, "the layout posts one summoner")
+
+	var rules: TownRules = registry.get_town_rules("coastal_town_rules")
+	_check(rules != null, "the coastal town rules resolve by stable ID")
+	if rules != null:
+		_check(
+			rules.clear_countdown_ms == 60_000,
+			"the clear countdown comes from town rules (got %d ms)" % rules.clear_countdown_ms
+		)
+		_check(
+			rules.respawn_cooldown_ms >= 0,
+			"the respawn cooldown is a non-negative content timing"
+		)
+		_check(
+			rules.respawn_min_player_distance_m > 0.0,
+			"the respawn safe distance is a positive content value"
+		)
+
+	var summoner: EnemyTunables = registry.get_enemy_tunables("summoner")
+	_check(
+		summoner != null and String(summoner.summon_enemy_id) == "dagger",
+		"the summoner names its minion archetype by stable content ID"
+	)
+
+
 func _test_server_client_agreement(server_registry) -> void:
 	# CACHE_MODE_IGNORE forces a second, independent read from disk. This keeps
 	# the comparison meaningful instead of comparing the same cached instances.
@@ -748,6 +838,53 @@ func _test_invalid_manifests() -> void:
 		]
 	)
 
+	var invalid_layout_path := _write_invalid_town_layout_resource()
+	data = _base_manifest()
+	var layout_index := _entry_index(data, "coastal_town_spawns")
+	data["resources"][layout_index]["path"] = invalid_layout_path
+	path = _write_manifest("bad_town_layout", data)
+	_assert_rejected(
+		"town layout with a dangling enemy, unknown post, and duplicate slot",
+		path,
+		[
+			"unknown enemy content id 'missing_enemy'",
+			"unknown post 'missing_post'",
+			"duplicate spawn slot",
+		]
+	)
+
+	var invalid_rules_path := _write_invalid_town_rules_resource()
+	data = _base_manifest()
+	var rules_index := _entry_index(data, "coastal_town_rules")
+	data["resources"][rules_index]["path"] = invalid_rules_path
+	path = _write_manifest("bad_town_rules", data)
+	_assert_rejected(
+		"town rules with negative and zero timings",
+		path,
+		[
+			"clear_countdown_ms must be >= 0",
+			"respawn_cooldown_ms must be >= 0",
+			"respawn_min_player_distance_m must be > 0",
+		]
+	)
+
+	var invalid_summon_path := _write_invalid_summon_tunables_resource()
+	data = _base_manifest()
+	data["resources"].append(
+		{
+			"id": "invalid_summon_tunables",
+			"type": "enemy_tunables",
+			"path": invalid_summon_path,
+			"references": [],
+		}
+	)
+	path = _write_manifest("bad_summon_reference", data)
+	_assert_rejected(
+		"summoner with a dangling minion archetype",
+		path,
+		["summon_enemy_id references unknown enemy content id 'missing_enemy'"]
+	)
+
 
 func _assert_rejected(label: String, path: String, expected_fragments: Array) -> void:
 	if path.is_empty():
@@ -871,6 +1008,61 @@ func _write_invalid_enemy_tunables_resource() -> String:
 	return TEMP_INVALID_ENEMY_PATH
 
 
+func _write_invalid_town_layout_resource() -> String:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEMP_RESOURCE_DIR))
+	var source: TownSpawnLayout = load("res://resources/town/coastal_town_spawns.tres")
+	if source == null:
+		_check(false, "could not load source TownSpawnLayout for fixture")
+		return ""
+	var invalid: TownSpawnLayout = source.duplicate(true)
+	# The manifest keeps the checked-in ID, so the fixture keeps it too.
+	# Duplicate the first slot index on the second slot.
+	invalid.slots[1].slot = invalid.slots[0].slot
+	invalid.slots[2].enemy_id = &"missing_enemy"
+	invalid.slots[3].post_id = &"missing_post"
+	var error := ResourceSaver.save(invalid, TEMP_INVALID_LAYOUT_PATH)
+	if error != OK:
+		_check(false, "could not generate invalid town layout: %s" % error_string(error))
+		return ""
+	_temp_files.append(TEMP_INVALID_LAYOUT_PATH)
+	return TEMP_INVALID_LAYOUT_PATH
+
+
+func _write_invalid_town_rules_resource() -> String:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEMP_RESOURCE_DIR))
+	var source: TownRules = load("res://resources/town/coastal_town_rules.tres")
+	if source == null:
+		_check(false, "could not load source TownRules for fixture")
+		return ""
+	var invalid: TownRules = source.duplicate(true)
+	invalid.clear_countdown_ms = -1
+	invalid.respawn_cooldown_ms = -1
+	invalid.respawn_min_player_distance_m = 0.0
+	var error := ResourceSaver.save(invalid, TEMP_INVALID_RULES_PATH)
+	if error != OK:
+		_check(false, "could not generate invalid town rules: %s" % error_string(error))
+		return ""
+	_temp_files.append(TEMP_INVALID_RULES_PATH)
+	return TEMP_INVALID_RULES_PATH
+
+
+func _write_invalid_summon_tunables_resource() -> String:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEMP_RESOURCE_DIR))
+	var source: EnemyTunables = load("res://resources/tunables/summoner.tres")
+	if source == null:
+		_check(false, "could not load source summoner tunables for fixture")
+		return ""
+	var invalid: EnemyTunables = source.duplicate(true)
+	invalid.id = &"invalid_summon_tunables"
+	invalid.summon_enemy_id = &"missing_enemy"
+	var error := ResourceSaver.save(invalid, TEMP_INVALID_SUMMON_PATH)
+	if error != OK:
+		_check(false, "could not generate invalid summon tunables: %s" % error_string(error))
+		return ""
+	_temp_files.append(TEMP_INVALID_SUMMON_PATH)
+	return TEMP_INVALID_SUMMON_PATH
+
+
 func _base_manifest() -> Dictionary:
 	var text := FileAccess.get_file_as_string(MANIFEST_PATH)
 	var parsed: Variant = JSON.parse_string(text)
@@ -923,6 +1115,10 @@ func _scan_resource_ids(dir_path: String, class_name_filter: String) -> Array[St
 			continue
 		if class_name_filter == "EnemyTunables" and not resource is EnemyTunables:
 			continue
+		if class_name_filter == "TownSpawnLayout" and not resource is TownSpawnLayout:
+			continue
+		if class_name_filter == "TownRules" and not resource is TownRules:
+			continue
 		var id := _resource_stable_id(resource)
 		if not id.is_empty():
 			ids.append(id)
@@ -941,6 +1137,10 @@ func _resource_stable_id(resource: Resource) -> String:
 		return String((resource as PlayerTunables).id)
 	if resource is EnemyTunables:
 		return String((resource as EnemyTunables).id)
+	if resource is TownSpawnLayout:
+		return String((resource as TownSpawnLayout).id)
+	if resource is TownRules:
+		return String((resource as TownRules).id)
 	return ""
 
 

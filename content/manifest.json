@@ -1,6 +1,6 @@
 {
   "content_schema_version": 1,
-  "content_version": "1.6.0",
+  "content_version": "1.7.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
@@ -153,6 +153,18 @@
       "id": "player_default",
       "type": "player_tunables",
       "path": "res://resources/tunables/player_default.tres",
+      "references": []
+    },
+    {
+      "id": "coastal_town_rules",
+      "type": "town_rules",
+      "path": "res://resources/town/coastal_town_rules.tres",
+      "references": []
+    },
+    {
+      "id": "coastal_town_spawns",
+      "type": "town_spawn_layout",
+      "path": "res://resources/town/coastal_town_spawns.tres",
       "references": []
     }
   ]

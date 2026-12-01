@@ -92,6 +92,16 @@ func _start_world() -> void:
 	_check(error == OK, "real GameServer starts on loopback (%s)" % error_string(error))
 	if error != OK:
 		return
+	_check(
+		town.town_rules != null
+			and server.town_clear_respawn_ms == town.town_rules.clear_countdown_ms,
+		"the shared countdown length comes from live town rules"
+	)
+	_check(
+		server.describe().get("town_respawn_cooldown_ms", -1)
+			== town.town_rules.respawn_cooldown_ms,
+		"the server reports the live respawn cooldown"
+	)
 	nav_region_id = town.get_node("Navigation").get_instance_id()
 	await _wait(0.1)
 

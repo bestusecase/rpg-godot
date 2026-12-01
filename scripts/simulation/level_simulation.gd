@@ -30,6 +30,8 @@ const ContentRegistryScript = preload("res://scripts/content/content_registry.gd
 
 const CONTENT_MANIFEST := "res://content/manifest.json"
 const PLAYER_TUNABLES_ID := "player_default"
+const TOWN_SPAWN_LAYOUT_ID := "coastal_town_spawns"
+const TOWN_RULES_ID := "coastal_town_rules"
 const GRUNT_TUNABLES_ID := "grunt"
 const BRUTE_TUNABLES_ID := "brute"
 const DAGGER_TUNABLES_ID := "dagger"
@@ -73,6 +75,11 @@ const RESPAWN_SEARCH_STEPS := 16
 ## before _ready or when the checked-in pack fails validation.
 var content: ContentRegistry = null
 var content_error := ""
+
+## Live-content town spawn roster and timeline rules. Geometry and navigation
+## remain deploy-only; the layout only names anchors from `TownPosts`.
+var spawn_layout: TownSpawnLayout = null
+var town_rules: TownRules = null
 
 ## Authored enemy roster captured during the initial spawn pass. It is the
 ## current content-driven roster, not a fixed archetype count, and excludes
@@ -129,6 +136,20 @@ func _load_content() -> bool:
 		content_error = "missing required tunables: %s" % ", ".join(PackedStringArray(missing))
 		return false
 
+	spawn_layout = registry.get_town_spawn_layout(TOWN_SPAWN_LAYOUT_ID)
+	town_rules = registry.get_town_rules(TOWN_RULES_ID)
+	if _requires_town_content():
+		var missing_town: Array[String] = []
+		if spawn_layout == null:
+			missing_town.append(TOWN_SPAWN_LAYOUT_ID)
+		if town_rules == null:
+			missing_town.append(TOWN_RULES_ID)
+		if not missing_town.is_empty():
+			content_error = "missing required town content: %s" % ", ".join(
+				PackedStringArray(missing_town)
+			)
+			return false
+
 	# Every player slot is armed from these IDs before _ready. This is a
 	# LevelSimulation spawn requirement: ContentRegistry and ContentPackStore do
 	# not require these defaults, so a pack without them still validates and can
@@ -143,6 +164,19 @@ func _load_content() -> bool:
 
 	content = registry
 	return true
+
+
+## Levels whose spawn rosters and timeline come from content override this.
+## The arena fixture keeps its deploy-time layout in code.
+func _requires_town_content() -> bool:
+	return false
+
+
+## Minimum horizontal distance a timed respawn keeps from a living player.
+func get_respawn_min_player_distance() -> float:
+	if town_rules != null:
+		return town_rules.respawn_min_player_distance_m
+	return RESPAWN_MIN_PLAYER_DISTANCE
 
 
 func _physics_process(delta: float) -> void:
@@ -293,11 +327,12 @@ func get_enemy_roster() -> Array[Dictionary]:
 ## navmesh, or simulation tick. Each slot keeps its content ID and authored post
 ## when that post is still safe. A nearby navmesh point is chosen when an active
 ## player or an earlier respawn occupies the post. Returns the spawn count.
-func respawn_cleared_enemies(
-	min_player_distance := RESPAWN_MIN_PLAYER_DISTANCE
-) -> int:
+func respawn_cleared_enemies(min_player_distance := -1.0) -> int:
 	if _enemy_roster.is_empty():
 		return 0
+	var distance := (
+		min_player_distance if min_player_distance >= 0.0 else get_respawn_min_player_distance()
+	)
 	var occupied: Array[Vector3] = []
 	var spawned := 0
 	for spec in _enemy_roster:
@@ -307,7 +342,7 @@ func respawn_cleared_enemies(
 		_remove_enemy_corpse(node_name)
 		var origin: Vector3 = spec.get("post", Vector3.ZERO)
 		var position := _choose_enemy_respawn_position(
-			origin, occupied, min_player_distance
+			origin, occupied, distance
 		)
 		var enemy := spawn_enemy(
 			node_name, position, str(spec.get("content_id", GRUNT_TUNABLES_ID))
@@ -334,8 +369,11 @@ func respawn_cleared_enemies(
 func restore_town_state(
 	slots: Array,
 	respawn_all := false,
-	min_player_distance := RESPAWN_MIN_PLAYER_DISTANCE
+	min_player_distance := -1.0
 ) -> int:
+	var distance := (
+		min_player_distance if min_player_distance >= 0.0 else get_respawn_min_player_distance()
+	)
 	var persisted := {}
 	for entry in slots:
 		if typeof(entry) != TYPE_DICTIONARY:
@@ -360,7 +398,7 @@ func restore_town_state(
 			if enemy == null or not is_instance_valid(enemy) or not enemy.is_alive():
 				_remove_enemy_corpse(node_name)
 				var position := _choose_enemy_respawn_position(
-					origin, occupied, min_player_distance
+					origin, occupied, distance
 				)
 				enemy = spawn_enemy(node_name, position, content_id)
 				if enemy == null:
@@ -369,7 +407,7 @@ func restore_town_state(
 				occupied.append(position)
 			elif respawn_all:
 				var position := _choose_enemy_respawn_position(
-					origin, occupied, min_player_distance
+					origin, occupied, distance
 				)
 				enemy.global_position = position
 				enemy.set_post(position)
@@ -524,7 +562,10 @@ func despawn_player_slot(slot_id: int) -> void:
 ## content instead of a hard-coded profile in the simulation. Placed and
 ## summoned enemies both use this single spawn path.
 func spawn_enemy(
-	node_name: String, spawn_position: Vector3, tunables_id: String = GRUNT_TUNABLES_ID
+	node_name: String,
+	spawn_position: Vector3,
+	tunables_id: String = GRUNT_TUNABLES_ID,
+	slot_index := -1
 ) -> EnemyCharacter:
 	if enemy_slots.has(node_name):
 		push_error("Enemy slot %s already exists" % node_name)
@@ -548,7 +589,7 @@ func spawn_enemy(
 	body.died.connect(_on_enemy_died.bind(body))
 	if _recording_roster:
 		_enemy_roster.append({
-			"slot": _enemy_roster.size(),
+			"slot": slot_index if slot_index >= 0 else _enemy_roster.size(),
 			"name": node_name,
 			"post": spawn_position,
 			"content_id": tunables_id,
@@ -571,7 +612,15 @@ func request_summon(summoner: EnemyCharacter) -> EnemyCharacter:
 		Vector3.UP, summoner.visual.rotation.y
 	)
 	var spawn_position := _snap_to_navmesh(summoner.global_position + offset)
-	var minion := spawn_enemy(node_name, spawn_position, DAGGER_TUNABLES_ID)
+	var summon_id := DAGGER_TUNABLES_ID
+	var summoner_tunables: EnemyTunables = content.get_enemy_tunables(
+		String(summoner.tunables_id)
+	)
+	if summoner_tunables != null:
+		var authored_id := String(summoner_tunables.summon_enemy_id)
+		if not authored_id.is_empty():
+			summon_id = authored_id
+	var minion := spawn_enemy(node_name, spawn_position, summon_id)
 	if minion == null:
 		return null
 	minion.summon_owner = summoner

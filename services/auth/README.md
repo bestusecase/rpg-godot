@@ -5,11 +5,10 @@ content-version metadata, and the public dead archive for online and offline
 play. It uses a CGO-free SQLite driver (`modernc.org/sqlite`) so Linux and
 Windows CI need only the Go toolchain.
 
-This ticket (#93) adds password reset and recovery on top of the registration,
+It covers password reset and recovery (#93) on top of registration,
 verification, resend, login, logout, session validation, and short-lived game
-handoff tokens from #91 and #92. Character HTTP operations land in later
-tickets (#94–#95). The `email` and `clock` seams drive the handlers and their
-tests.
+handoff tokens (#91 and #92), plus the living-character roster (#94). The
+`email` and `clock` seams drive the handlers and their tests.
 
 ## Layout
 
@@ -103,8 +102,8 @@ When healthy it returns HTTP 200:
   },
   "schema": {
     "status": "ok",
-    "current_version": 4,
-    "latest_version": 4
+    "current_version": 5,
+    "latest_version": 5
   }
 }
 ```
@@ -395,12 +394,131 @@ share:
   used/expired/revoked tokens, and returns the bound account/session principal
   without re-checking session expiry.
 
-Character HTTP handlers in the later ticket must call `Authenticate` (directly
-or through a small middleware) before loading or mutating characters. The game
-handshake uses `ConsumeGameToken`. The tests prove an unverified account cannot
+Character HTTP handlers call `Authenticate` before loading or mutating
+characters. The game handshake uses `ConsumeGameToken`. The tests prove an unverified account cannot
 receive a session, a session row injected for an unverified account cannot pass
 the gate, explicit logout revokes an unused game token, and session expiry alone
 does not revoke one that was already issued.
+
+## Character API
+
+Character endpoints are `POST`, require a verified session bearer token, and
+return the same `Cache-Control: no-store` JSON envelope as the account API.
+They are authenticated through `account.Service.Authenticate`, so an unknown,
+revoked, expired, or unverified session returns HTTP 401
+`{"status":"invalid_session"}` before any roster row is read.
+
+An account owns at most three **living** characters. Created order is the list
+order, and the account has at most one saved selection. Creating the first
+character selects it automatically; later creations never steal an existing
+selection.
+
+### List
+
+`POST /api/v1/characters/list` with an empty JSON body (`{}`) or a bearer token
+and no body:
+
+```json
+{
+  "status": "ok",
+  "characters": [
+    {
+      "id": 7,
+      "name": "Élodie",
+      "body_color": "#aabbcc",
+      "created_at": "2026-03-01T10:00:00Z"
+    }
+  ],
+  "selected_id": 7,
+  "limit": 3
+}
+```
+
+`selected_id` is `0` when no character is selected. `characters` is always an
+array, never `null`.
+
+### Create
+
+`POST /api/v1/characters/create`
+
+```json
+{ "name": "Élodie", "body_color": "#aabbcc" }
+```
+
+Success is HTTP 201:
+
+```json
+{
+  "status": "created",
+  "character": { "id": 7, "name": "Élodie", "body_color": "#aabbcc", "created_at": "2026-03-01T10:00:00Z" },
+  "selected_id": 7,
+  "message": "Character created."
+}
+```
+
+Name rules: 3–16 characters after trimming, Unicode letters, numbers, ASCII
+spaces, hyphens, and apostrophes only. Control characters are rejected anywhere
+in the input. Names are unique case-insensitively across all accounts. The
+display form keeps the player's casing; a case-folded `name_normalized` value
+carries the uniqueness index. Body colours are `#rgb`, `#rrggbb`,
+`#rrggbbaa`, or a 4–24 letter colour name, stored lowercased.
+
+### Select
+
+`POST /api/v1/characters/select`
+
+```json
+{ "character_id": 7 }
+```
+
+Success is HTTP 200 with `{"status":"selected","character":{...},"selected_id":7}`.
+A character owned by another account returns HTTP 404
+`character_not_found`; the response does not disclose which case occurred.
+
+### Delete
+
+`POST /api/v1/characters/delete`
+
+```json
+{ "character_id": 7, "name": "Élodie" }
+```
+
+`name` is the confirmation the player typed. The service compares it to the
+stored display name after trimming and case folding, so the player may differ in
+case but must still supply the full name. On success the character row is
+deleted, its saved selection disappears through the foreign-key cascade, and a
+`character_audit_log` row records the account, character id, name, and time in
+the same transaction. Response:
+
+```json
+{
+  "status": "deleted",
+  "name": "Élodie",
+  "selected_id": 0,
+  "message": "Character deleted. The slot is free for a new character."
+}
+```
+
+Deletion **never** writes a `dead_characters` archive record. Death is a
+separate game event; a deliberate deletion only frees the slot.
+
+### Character errors
+
+| HTTP | `status` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_character_name` | Name length or alphabet is outside the rules |
+| 400 | `invalid_body_color` | Colour is not a supported hex value or name |
+| 400 | `name_mismatch` | Typed confirmation does not match the stored name |
+| 401 | `invalid_session` | Session is unknown, revoked, expired, or unverified |
+| 404 | `character_not_found` | No such character for this account |
+| 409 | `duplicate_character_name` | Another character already uses the name, ignoring case |
+| 409 | `character_limit` | The account already owns three living characters |
+| 429 | `rate_limited` | Too many roster mutations; `Retry-After` is set |
+
+Roster mutations share a per-account fixed window of 30 changes per 15 minutes.
+Listing is not limited. The schema trigger and unique indexes remain the
+backstop for the three-character cap and case-insensitive names under races;
+the service maps those database errors to the same stable statuses.
 
 ## Migrations and cross-process rules
 
@@ -446,6 +564,8 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 | `sessions` | Hashed opaque tokens, expiry enforced by the session handler (initial policy 24 hours), one unrevoked session per account |
 | `game_handoff_tokens` | Hashed, single-use, revocable 60-second game tokens bound to an account/session |
 | `living_characters` | Up to three per account, case-insensitive unique name, saved state |
+| `character_selections` | One saved character per account, removed with the character |
+| `character_audit_log` | Immutable deletion records; never written to the dead archive |
 | `dead_characters` | Public archive of name and death time, capped at 50 |
 | `world_state` | Transactional key/value state such as the town respawn deadline |
 | `content_versions` | Immutable content packs with at most one active version |
@@ -484,6 +604,15 @@ email provider and clock to prove generic request responses, hashed single-use
 one-hour tokens, older-token invalidation, expiry rejection, old-password
 rejection, session revocation, and per-IP/per-account limits for both request
 and completion.
+
+Character coverage includes Unicode, apostrophe, hyphen, whitespace, and
+control-character name validation, case-insensitive duplicates (ASCII and
+Unicode), the three-character cap, body-colour validation, list order, saved
+selection, automatic selection of the first character, typed-name deletion
+(including case-insensitive matching and rejection), slot reuse after deletion,
+per-account deletion audit rows, the absence of a dead-archive row, ownership
+isolation between accounts, and the per-account mutation limit. HTTP coverage
+adds stable status strings and 401 responses for every roster endpoint.
 
 Login coverage includes generic 401 responses for unknown, wrong-password, and
 unverified accounts (with an observed password-verification call on the unknown

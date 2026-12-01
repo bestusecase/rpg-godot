@@ -2,8 +2,8 @@
 //
 // It owns the auth SQLite database, applies versioned migrations at startup,
 // exposes an HTTPS health endpoint, and serves registration, verification,
-// resend, login, logout, session validation, and game handoff token operations.
-// Password reset and character operations land in later tickets (93-95).
+// resend, password reset, login, logout, session validation, game handoff
+// token, and living-character roster operations.
 package main
 
 import (
@@ -19,6 +19,7 @@ import (
 
 	"github.com/bestusecase/rpg-godot/services/auth/internal/account"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/api"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/character"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/clock"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/config"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/database"
@@ -113,7 +114,15 @@ func run(args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configure account service: %w", err)
 	}
-	accountAPI := api.New(accounts, logger)
+	characters, err := character.New(character.Options{
+		DB:     db,
+		Clock:  clock.Real{},
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("configure character service: %w", err)
+	}
+	accountAPI := api.New(accounts, characters, logger)
 
 	mux := http.NewServeMux()
 	mux.Handle("/health", healthHandler)

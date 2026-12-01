@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bestusecase/rpg-godot/services/auth/internal/account"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/character"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
 )
 
@@ -33,16 +34,19 @@ const (
 )
 
 type handler struct {
-	service *account.Service
-	logger  *slog.Logger
+	service    *account.Service
+	characters *character.Service
+	logger     *slog.Logger
 }
 
-// New returns the account API mux. Mount it at /api/v1/ on the portal mux.
-func New(service *account.Service, logger *slog.Logger) http.Handler {
+// New returns the account and character API mux. Mount it at /api/v1/ on the
+// portal mux. Character endpoints authenticate through the account session
+// service before touching roster rows.
+func New(service *account.Service, characters *character.Service, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	h := &handler{service: service, logger: logger}
+	h := &handler{service: service, characters: characters, logger: logger}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/register", h.register)
@@ -56,6 +60,10 @@ func New(service *account.Service, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("/api/v1/session/validate", h.session)
 	mux.HandleFunc("/api/v1/game-token", h.issueGameToken)
 	mux.HandleFunc("/api/v1/game-token/consume", h.consumeGameToken)
+	mux.HandleFunc("/api/v1/characters/list", h.listCharacters)
+	mux.HandleFunc("/api/v1/characters/create", h.createCharacter)
+	mux.HandleFunc("/api/v1/characters/select", h.selectCharacter)
+	mux.HandleFunc("/api/v1/characters/delete", h.deleteCharacter)
 	return mux
 }
 
@@ -152,6 +160,48 @@ type gamePrincipalResponse struct {
 type errorResponse struct {
 	Status string `json:"status"`
 	Error  string `json:"error"`
+}
+
+type characterRequest struct {
+	Name      string `json:"name"`
+	BodyColor string `json:"body_color"`
+}
+
+type characterIDRequest struct {
+	CharacterID int64 `json:"character_id"`
+}
+
+type characterDeleteRequest struct {
+	CharacterID int64  `json:"character_id"`
+	Name        string `json:"name"`
+}
+
+type characterResponse struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	BodyColor string `json:"body_color"`
+	CreatedAt string `json:"created_at"`
+}
+
+type characterListResponse struct {
+	Status     string              `json:"status"`
+	Characters []characterResponse `json:"characters"`
+	SelectedID int64               `json:"selected_id"`
+	Limit      int                 `json:"limit"`
+}
+
+type characterWriteResponse struct {
+	Status     string            `json:"status"`
+	Character  characterResponse `json:"character"`
+	SelectedID int64             `json:"selected_id"`
+	Message    string            `json:"message,omitempty"`
+}
+
+type characterDeleteResponse struct {
+	Status     string `json:"status"`
+	Name       string `json:"name"`
+	SelectedID int64  `json:"selected_id"`
+	Message    string `json:"message"`
 }
 
 func (h *handler) register(w http.ResponseWriter, r *http.Request) {
@@ -389,11 +439,155 @@ func (h *handler) consumeGameToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *handler) listCharacters(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	principal, ok := h.authenticate(w, r)
+	if !ok {
+		return
+	}
+
+	roster, err := h.characters.List(r.Context(), principal.AccountID)
+	if err != nil {
+		h.writeError(w, r, "characters-list", err)
+		return
+	}
+	characters := make([]characterResponse, 0, len(roster.Characters))
+	for _, value := range roster.Characters {
+		characters = append(characters, characterDTO(value))
+	}
+	writeJSON(w, http.StatusOK, characterListResponse{
+		Status:     "ok",
+		Characters: characters,
+		SelectedID: roster.SelectedID,
+		Limit:      roster.Limit,
+	})
+}
+
+func (h *handler) createCharacter(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	principal, ok := h.authenticate(w, r)
+	if !ok {
+		return
+	}
+
+	var request characterRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+
+	created, err := h.characters.Create(r.Context(), principal.AccountID, request.Name, request.BodyColor)
+	if err != nil {
+		h.writeError(w, r, "characters-create", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, characterWriteResponse{
+		Status:     "created",
+		Character:  characterDTO(created),
+		SelectedID: h.selectedCharacterID(r, principal.AccountID),
+		Message:    "Character created.",
+	})
+}
+
+func (h *handler) selectCharacter(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	principal, ok := h.authenticate(w, r)
+	if !ok {
+		return
+	}
+
+	var request characterIDRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+
+	selected, err := h.characters.Select(r.Context(), principal.AccountID, request.CharacterID)
+	if err != nil {
+		h.writeError(w, r, "characters-select", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, characterWriteResponse{
+		Status:     "selected",
+		Character:  characterDTO(selected),
+		SelectedID: selected.ID,
+		Message:    "Character selected.",
+	})
+}
+
+func (h *handler) deleteCharacter(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	principal, ok := h.authenticate(w, r)
+	if !ok {
+		return
+	}
+
+	var request characterDeleteRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+
+	deleted, err := h.characters.Delete(r.Context(), principal.AccountID, request.CharacterID, request.Name)
+	if err != nil {
+		h.writeError(w, r, "characters-delete", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, characterDeleteResponse{
+		Status:     "deleted",
+		Name:       deleted.Name,
+		SelectedID: h.selectedCharacterID(r, principal.AccountID),
+		Message:    "Character deleted. The slot is free for a new character.",
+	})
+}
+
+// authenticate resolves the presented session before any roster operation.
+func (h *handler) authenticate(w http.ResponseWriter, r *http.Request) (account.Principal, bool) {
+	principal, err := h.service.Authenticate(r.Context(), presentedToken(w, r))
+	if err != nil {
+		h.writeError(w, r, "characters-authenticate", err)
+		return account.Principal{}, false
+	}
+	return principal, true
+}
+
+func (h *handler) selectedCharacterID(r *http.Request, accountID int64) int64 {
+	roster, err := h.characters.List(r.Context(), accountID)
+	if err != nil {
+		// The write already succeeded; the selection hint is best effort.
+		return 0
+	}
+	return roster.SelectedID
+}
+
+func characterDTO(value character.Character) characterResponse {
+	return characterResponse{
+		ID:        value.ID,
+		Name:      value.Name,
+		BodyColor: value.BodyColor,
+		CreatedAt: formatTime(value.CreatedAt),
+	}
+}
+
 func (h *handler) writeError(w http.ResponseWriter, r *http.Request, operation string, err error) {
-	var rateErr *account.RateLimitError
+	var (
+		rateErr          *account.RateLimitError
+		characterRateErr *character.RateLimitError
+	)
 	switch {
-	case errors.As(err, &rateErr):
-		retryAfter := rateErr.RetryAfter
+	case errors.As(err, &rateErr), errors.As(err, &characterRateErr):
+		retryAfter := time.Duration(0)
+		switch {
+		case rateErr != nil:
+			retryAfter = rateErr.RetryAfter
+		case characterRateErr != nil:
+			retryAfter = characterRateErr.RetryAfter
+		}
 		seconds := int(math.Ceil(retryAfter.Seconds()))
 		if seconds < 1 {
 			seconds = 1
@@ -447,6 +641,36 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, operation s
 		writeJSON(w, http.StatusUnauthorized, errorResponse{
 			Status: "invalid_game_token",
 			Error:  "game token is invalid or expired",
+		})
+	case errors.Is(err, character.ErrInvalidName):
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Status: "invalid_character_name",
+			Error:  "character names are 3-16 characters using letters, numbers, spaces, hyphens, and apostrophes",
+		})
+	case errors.Is(err, character.ErrInvalidBodyColor):
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Status: "invalid_body_color",
+			Error:  "body colour must be a hex colour (#rgb, #rrggbb, #rrggbbaa) or a colour name",
+		})
+	case errors.Is(err, character.ErrDuplicateName):
+		writeJSON(w, http.StatusConflict, errorResponse{
+			Status: "duplicate_character_name",
+			Error:  "another character already uses that name",
+		})
+	case errors.Is(err, character.ErrLimitReached):
+		writeJSON(w, http.StatusConflict, errorResponse{
+			Status: "character_limit",
+			Error:  "this account already has three living characters; delete one first",
+		})
+	case errors.Is(err, character.ErrNameMismatch):
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Status: "name_mismatch",
+			Error:  "the typed name does not match this character",
+		})
+	case errors.Is(err, character.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, errorResponse{
+			Status: "character_not_found",
+			Error:  "character not found",
 		})
 	default:
 		// Log the cause without request input. The client gets no storage,

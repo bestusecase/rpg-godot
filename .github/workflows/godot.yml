@@ -76,6 +76,13 @@ jobs:
           grep -q "SMOKE: PASS" combat-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" combat-smoke.log
 
+      - name: Hit-zone shape scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/hit_zone_smoke.tscn 2>&1 | tee hit-zone-smoke.log
+          grep -q "HIT ZONE SMOKE: PASS" hit-zone-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" hit-zone-smoke.log
+
       - name: Content registry scenario
         run: |
           set -o pipefail
@@ -109,6 +116,20 @@ jobs:
           GODOT_BIN=godot ./scripts/net/wss_harness.sh 2>&1 | tee wss-harness.log
           grep -q "WSS HARNESS: PASS" wss-harness.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" wss-harness.log
+
+      - name: Actor replication smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/actor_replication_smoke.tscn 2>&1 | tee actor-replication-smoke.log
+          grep -q "ACTOR REPLICATION SMOKE: PASS" actor-replication-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" actor-replication-smoke.log
+
+      - name: Loadout smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/loadout_smoke.tscn 2>&1 | tee loadout-smoke.log
+          grep -q "LOADOUT SMOKE: PASS" loadout-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" loadout-smoke.log
 
       - name: Export Linux client and dedicated server
         run: scripts/export-builds.sh
@@ -162,11 +183,14 @@ jobs:
           path: |
             town-smoke.log
             combat-smoke.log
+            hit-zone-smoke.log
             handoff-smoke.log
             content-smoke.log
             content-pack-smoke.log
             net-smoke.log
             wss-harness.log
+            actor-replication-smoke.log
+            loadout-smoke.log
             linux-server-start.log
             build/wss-harness/*.log
           if-no-files-found: ignore

@@ -167,6 +167,12 @@ var player_slot := -1
 ## Stable ID of the validated PlayerTunables resource applied at spawn.
 var tunables_id: StringName = &""
 
+## Last damage source category, read by the authoritative server when this body
+## dies. `combat` covers every ordinary hit; the level marks an environmental
+## kill such as the harbour kill plane as `harbour`. It is presentation and
+## diagnostics only and never trusted from a client.
+var death_cause := "combat"
+
 ## Compatibility accessor for the existing HUD/arena contract. Assigning a set
 ## overrides the active weapon for this player without mutating the shared
 ## WeaponDef resource.
@@ -2257,10 +2263,13 @@ func _register_hit(kind: String) -> void:
 			pass
 
 
-func take_damage(amount: float, _from_position: Vector3 = Vector3.ZERO) -> void:
+func take_damage(
+	amount: float, _from_position: Vector3 = Vector3.ZERO, cause: String = "combat"
+) -> void:
 	if state == State.DEAD or _invuln_timer > 0.0:
 		return
 
+	death_cause = cause if not cause.is_empty() else "combat"
 	health = maxf(health - amount, 0.0)
 	_combat_timer = 0.0
 	health_changed.emit(health, max_health)

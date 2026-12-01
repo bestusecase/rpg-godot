@@ -28,6 +28,9 @@ signal combat_event_received(message: Dictionary)
 signal combat_swing_received(event: Dictionary)
 signal combat_damage_received(event: Dictionary)
 signal combat_death_received(event: Dictionary)
+## Reliable temporary-death menu, sent only to the dying player.
+signal player_death_received(event: Dictionary)
+signal player_respawned(event: Dictionary)
 
 enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
@@ -84,6 +87,12 @@ var game_token := ""
 var character_id := 0
 ## Identity returned by the server after a successful authenticated entry.
 var character: Dictionary = {}
+## Temporary per-player death state. `death_event` is the last reliable menu
+## event; `awaiting_respawn` stays true until a respawn or switch succeeds.
+var death_event: Dictionary = {}
+var death_events_applied := 0
+var respawn_events_applied := 0
+var awaiting_respawn := false
 
 var _peer: WebSocketPeer
 var _handshake_timeout := DEFAULT_HANDSHAKE_TIMEOUT
@@ -126,6 +135,10 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	game_token = str(options.get("game_token", game_token))
 	character_id = int(options.get("character_id", character_id))
 	character = {}
+	death_event = {}
+	death_events_applied = 0
+	respawn_events_applied = 0
+	awaiting_respawn = false
 	_handshake_timeout = float(
 		options.get("handshake_timeout", DEFAULT_HANDSHAKE_TIMEOUT)
 	)
@@ -307,6 +320,10 @@ func _handle_packet(packet: PackedByteArray) -> void:
 			_handle_actor_event(message)
 		"combat_event":
 			_handle_combat_event(message)
+		"player_death":
+			_handle_player_death(message)
+		"player_respawned":
+			_handle_player_respawned(message)
 		"lifecycle":
 			lifecycle_received.emit(message)
 		"character_saved":
@@ -422,6 +439,63 @@ func _handle_combat_event(message: Dictionary) -> void:
 			combat_death_received.emit(message)
 
 
+## Reliable temporary-death menu. Only the dying connection receives this; the
+## local actor has already been removed by the reliable despawn that precedes it.
+func _handle_player_death(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var death_id := int(message.get("death_id", 0))
+	if death_id > 0 and death_id <= int(death_event.get("death_id", 0)):
+		return
+	death_events_applied += 1
+	death_event = message.duplicate(true)
+	awaiting_respawn = bool(message.get("can_respawn", true))
+	prediction.reset(Vector3.ZERO)
+	player_death_received.emit(message)
+
+
+## Reliable result of a temporary respawn. The server chooses placement and a
+## fresh stable actor, then sends a full world state so the actor set rebuilds.
+func _handle_player_respawned(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	if bool(message.get("ok", false)):
+		respawn_events_applied += 1
+		awaiting_respawn = false
+		death_event = {}
+		var actor_id := int(message.get("actor_id", -1))
+		var slot := int(message.get("slot", -1))
+		var identity: Variant = message.get("character", {})
+		if typeof(identity) == TYPE_DICTIONARY and not (identity as Dictionary).is_empty():
+			character = (identity as Dictionary).duplicate(true)
+		var name := str(character.get("name", client_name))
+		if name.is_empty():
+			name = client_name
+		welcome["actor_id"] = actor_id
+		welcome["slot"] = slot
+		presence.bind_local(actor_id, slot, name)
+		prediction.reset(_vector_from_array(message.get("position", [])))
+		combat.reset(actor_id)
+	player_respawned.emit(message)
+
+
+## Requests the server-owned temporary respawn after a death menu.
+func request_respawn() -> Error:
+	if _peer == null or state != State.JOINED or _closing:
+		return ERR_UNCONFIGURED
+	return _peer.send_text(NetProtocol.encode({
+		"t": "respawn",
+		"ch": NetProtocol.CHANNEL_RELIABLE,
+	}))
+
+
+func _vector_from_array(value: Variant) -> Vector3:
+	if typeof(value) != TYPE_ARRAY or (value as Array).size() != 3:
+		return Vector3.ZERO
+	var values: Array = value
+	return Vector3(float(values[0]), float(values[1]), float(values[2]))
+
+
 ## Asks the server to persist the local character now. The reply arrives on the
 ## `character_saved` signal.
 func request_character_save() -> Error:
@@ -462,6 +536,8 @@ func _handle_character_switch_result(message: Dictionary) -> void:
 		)
 		prediction.reset(Vector3.ZERO)
 		combat.reset(int(message.get("actor_id", -1)))
+		awaiting_respawn = false
+		death_event = {}
 	character_switched.emit(message)
 
 
@@ -689,6 +765,10 @@ func describe() -> Dictionary:
 		"teammates": presence.teammates(actor_registry).size(),
 		"prediction": prediction.get_state(Time.get_ticks_msec()),
 		"combat": combat.describe(),
+		"death_events_applied": death_events_applied,
+		"respawn_events_applied": respawn_events_applied,
+		"awaiting_respawn": awaiting_respawn,
+		"death_cause": str(death_event.get("cause", "")),
 		"rejection": rejection_code,
 		"character_id": character_id,
 		"character_name": str(character.get("name", "")),

@@ -131,6 +131,13 @@ jobs:
           grep -q "SHARED MELEE SMOKE: PASS" shared-melee-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" shared-melee-smoke.log
 
+      - name: Death flow smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/death_flow_smoke.tscn 2>&1 | tee death-flow-smoke.log
+          grep -q "DEATH FLOW SMOKE: PASS" death-flow-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" death-flow-smoke.log
+
       - name: Loadout smoke scenario
         run: |
           set -o pipefail

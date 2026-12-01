@@ -72,6 +72,12 @@ class Connection:
 	var save_pending := false
 	var switch_pending := false
 	var session_deaths := 0
+	# Temporary per-player death. The connection keeps its character and slot
+	# while the dead body is gone; the dying client alone receives the death
+	# menu and may request respawn or switch a living replacement.
+	var awaiting_respawn := false
+	var death_state: Dictionary = {}
+	var death_captured_ms := 0
 
 
 @export var bind_address := "127.0.0.1"
@@ -138,11 +144,18 @@ var _metrics := {
 	"combat_damage": 0,
 	"combat_deaths": 0,
 	"combat_duplicates": 0,
+	"player_deaths": 0,
+	"player_respawns": 0,
 }
 
 ## Last swing ID assigned to each authoritative player body, keyed by instance
 ## id. Damage reported by an enemy uses it to join the hit to its swing.
 var _swing_ids: Dictionary = {}
+
+## Monotonic ID for the reliable per-player death menu event. Damage/death
+## bookkeeping uses `combat`; this labels the temporary-death flow and lets a
+## client reject a replayed menu event.
+var _player_death_seq := 0
 
 
 func _ready() -> void:
@@ -157,6 +170,10 @@ func start(config: Dictionary = {}) -> Error:
 	if simulation == null:
 		printerr("SERVER CONFIG FAIL: no authoritative simulation assigned")
 		return ERR_UNCONFIGURED
+
+	# A dedicated server treats every player death as temporary: the town and
+	# the other players keep simulating even when no player body is alive.
+	simulation.end_run_on_last_player_death = false
 
 	bind_address = str(config.get("bind", bind_address))
 	port = int(config.get("port", port))
@@ -533,6 +550,9 @@ func _handle_active_message(connection: Connection, message: Dictionary) -> void
 		"character_switch":
 			_switch_character(connection, int(message.get("character_id", 0)))
 			return
+		"respawn":
+			_respawn_character(connection)
+			return
 		"input":
 			pass
 		_:
@@ -613,6 +633,15 @@ func _capture_character_state(connection: Connection) -> Dictionary:
 			float(base.get("played_seconds", 0.0))
 			+ maxf(0.0, float(now - connection.entered_ms) / 1000.0)
 		)
+	elif connection.awaiting_respawn and not connection.death_state.is_empty():
+		# The dead body is gone. Continue from the state captured at the moment
+		# of death so a save, lease release, or character switch neither loses
+		# the death nor re-counts the lifetime baseline.
+		state = connection.death_state.duplicate(true)
+		state["played_seconds"] = (
+			float(connection.death_state.get("played_seconds", 0.0))
+			+ maxf(0.0, float(now - connection.death_captured_ms) / 1000.0)
+		)
 	return CharacterStore.whitelist_state(state)
 
 
@@ -668,6 +697,11 @@ func _save_character(connection: Connection, explicit: bool) -> void:
 		connection.session_deaths = maxi(0, connection.session_deaths - deaths_at_capture)
 		connection.entered_ms = Time.get_ticks_msec()
 		connection.last_save_ms = connection.entered_ms
+		if connection.awaiting_respawn:
+			# Rebase the cached death state so a repeated save while the menu is
+			# open does not double-count playtime or lifetime deaths.
+			connection.death_state = state.duplicate(true)
+			connection.death_captured_ms = connection.entered_ms
 	_metrics["character_saves"] = int(_metrics["character_saves"]) + 1
 	if explicit:
 		_send(connection, NetProtocol.character_saved(true, _character_identity(connection)))
@@ -725,6 +759,9 @@ func _switch_character(connection: Connection, character_id: int) -> void:
 	connection.character_id = int(connection.character.get("id", character_id))
 	connection.name = str(connection.character.get("name", connection.name))
 	connection.session_deaths = 0
+	connection.awaiting_respawn = false
+	connection.death_state = {}
+	connection.death_captured_ms = 0
 	var binding := _spawn_character_body(connection, connection.character)
 	if binding == null:
 		_reject(connection, "invalid_character_state", "the selected character could not be spawned")
@@ -1058,11 +1095,139 @@ func _broadcast_combat(event: String, fields: Dictionary) -> void:
 
 func _on_simulation_player_died(player: PlayerCharacter) -> void:
 	var connection := _connection_for_slot(player.player_slot)
-	if connection != null:
-		connection.session_deaths += 1
-	_announce_actor_death(
-		NetProtocol.ACTOR_KIND_PLAYER, player, player.player_slot
-	)
+	if connection == null:
+		# A simulation-only body with no session (local/tool fixture) keeps the
+		# original reliable world bookkeeping.
+		_announce_actor_death(
+			NetProtocol.ACTOR_KIND_PLAYER, player, player.player_slot
+		)
+		return
+
+	connection.session_deaths += 1
+	# Capture durable state while the body is still readable, then remove it.
+	var state := _capture_character_state(connection)
+	# A temporary death must not leave a rejoin at the bottom of the harbour or
+	# with zero health. The server owns the safe respawn point and restores the
+	# living character there.
+	var respawn_point := simulation.get_player_spawn_position(connection.slot)
+	state["health"] = player.max_health
+	state["position"] = [
+		snappedf(respawn_point.x, 0.01),
+		snappedf(respawn_point.y, 0.01),
+		snappedf(respawn_point.z, 0.01),
+	]
+	connection.death_state = state
+	connection.death_captured_ms = Time.get_ticks_msec()
+	connection.awaiting_respawn = true
+
+	var dying_actor := connection.actor_id
+	var cause := String(player.death_cause)
+	var binding := actors.get_by_node(player)
+	var despawn_record := actors.record(binding) if binding != null else {}
+	_remove_dead_player_body(connection)
+	if binding != null:
+		actors.unregister(dying_actor)
+	# Every client removes the dead player's actor. Only the dying client gets
+	# the death/menu message, so nobody else is interrupted or shown a menu.
+	_broadcast_actor_event("despawn", despawn_record)
+
+	_player_death_seq += 1
+	_send(connection, NetProtocol.player_death(
+		_player_death_seq,
+		dying_actor,
+		connection.slot,
+		cause,
+		_character_identity(connection)
+	))
+	_metrics["player_deaths"] = int(_metrics["player_deaths"]) + 1
+	print("SERVER PLAYER DEATH ", JSON.stringify({
+		"connection": connection.id,
+		"slot": connection.slot,
+		"actor_id": dying_actor,
+		"cause": cause,
+		"death_id": _player_death_seq,
+	}))
+
+
+## Frees the authoritative body after a death while keeping the admission slot
+## and attached character reserved for respawn or a character switch.
+func _remove_dead_player_body(connection: Connection) -> void:
+	var body: PlayerCharacter = connection.body
+	if body != null and is_instance_valid(body):
+		body.targetable = false
+		_swing_ids.erase(body.get_instance_id())
+		# LevelSimulation already removed the body from its active slot arrays on
+		# death; detach it so a respawn can reuse the canonical node name.
+		if body.get_parent() == simulation:
+			simulation.remove_child(body)
+		body.queue_free()
+	connection.body = null
+	connection.input_state = null
+	connection.actor_id = -1
+
+
+## Handles the dying player's temporary respawn request. The server chooses the
+## placement and assigns a fresh stable actor; the character and its online
+## lease are untouched, so nothing is archived or deleted.
+func _respawn_character(connection: Connection) -> void:
+	if not connection.awaiting_respawn:
+		_send(connection, NetProtocol.player_respawned(
+			false, -1, -1, Vector3.ZERO, {},
+			"not_dead", "this character is not waiting to respawn"
+		))
+		return
+	var slot := connection.slot
+	if slot < 0:
+		slot = _first_free_slot()
+	if slot < 0:
+		_send(connection, NetProtocol.player_respawned(
+			false, -1, -1, Vector3.ZERO, {},
+			"server_full", "no player slot is available for respawn"
+		))
+		return
+
+	# The dead body is already gone; clear any stale binding and respawn the
+	# same attached character through the normal authoritative spawn path.
+	connection.slot = slot
+	connection.awaiting_respawn = false
+	var binding := _spawn_character_body(connection, connection.character)
+	if binding == null:
+		connection.awaiting_respawn = true
+		_send(connection, NetProtocol.player_respawned(
+			false, -1, -1, Vector3.ZERO, {},
+			"invalid_character_state", "the character could not be respawned"
+		))
+		return
+	var body: PlayerCharacter = connection.body
+	var spawn_position := simulation.get_player_spawn_position(slot)
+	if body != null and is_instance_valid(body):
+		# Respawn placement is server-owned: never restore the death position or
+		# a dead health value.
+		body.global_position = spawn_position
+		body.velocity = Vector3.ZERO
+		body.health = body.max_health
+		body.health_changed.emit(body.health, body.max_health)
+	connection.death_state = {}
+	connection.death_captured_ms = 0
+
+	_sync_actors()
+	_send(connection, NetProtocol.player_respawned(
+		true,
+		connection.actor_id,
+		slot,
+		spawn_position,
+		_character_identity(connection)
+	))
+	_send(connection, _build_world_state())
+	connection.ready_for_state = true
+	_broadcast_actor_event("spawn", actors.record(binding), [connection.id])
+	_metrics["player_respawns"] = int(_metrics["player_respawns"]) + 1
+	print("SERVER PLAYER RESPAWN ", JSON.stringify({
+		"connection": connection.id,
+		"slot": slot,
+		"actor_id": connection.actor_id,
+		"character_id": connection.character_id,
+	}))
 
 
 func _connection_for_slot(slot: int) -> Connection:
@@ -1222,6 +1387,9 @@ func _detach_character(connection: Connection) -> void:
 	)
 	connection.character = {}
 	connection.run_token = ""
+	connection.awaiting_respawn = false
+	connection.death_state = {}
+	connection.death_captured_ms = 0
 
 
 ## Removes the connection's authoritative body and registry binding. The session

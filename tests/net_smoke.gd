@@ -703,6 +703,28 @@ func _test_character_protocol() -> void:
 		"a rejected switch reports ok false"
 	)
 
+	var death := NetProtocol.player_death(3, 21, 0, "harbour", {
+		"id": 7, "name": "Ayla", "body_color": "#aabbcc",
+	})
+	_check(death["t"] == "player_death", "temporary death menus use their own message type")
+	_check(death["ch"] == NetProtocol.CHANNEL_RELIABLE, "temporary death menus are reliable")
+	_check(death["death_id"] == 3 and death["cause"] == "harbour", "the death menu carries id and cause")
+	_check(death["can_respawn"] and death["can_switch"], "the death menu offers respawn and switch")
+	_check(
+		NetProtocol.player_death(4, 21, 0, "not_a_cause")["cause"] == "combat",
+		"an unknown death cause falls back to combat"
+	)
+	var respawned := NetProtocol.player_respawned(
+		true, 25, 0, Vector3(1.0, 2.0, 3.0), {"id": 7, "name": "Ayla"}
+	)
+	_check(respawned["t"] == "player_respawned", "respawn replies use their own message type")
+	_check(respawned["ok"] and respawned["actor_id"] == 25, "a respawn reports its fresh stable actor")
+	_check(respawned["position"] == [1.0, 2.0, 3.0], "a respawn reports the server placement")
+	_check(
+		NetProtocol.player_respawned(false, -1, -1, Vector3.ZERO, {}, "not_dead", "alive")["ok"] == false,
+		"a rejected respawn reports ok false and a stable code"
+	)
+
 	var cleaned := CharacterStore.whitelist_state({
 		"health": 55.0,
 		"position": [1.0, 2.0, 3.0],

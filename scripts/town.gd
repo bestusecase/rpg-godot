@@ -502,7 +502,11 @@ func _process(delta: float) -> void:
 func _simulate(_delta: float) -> void:
 	for body in players:
 		if body.is_alive() and body.global_position.y < WATER_KILL_Y:
-			body.take_damage(body.max_health + 1.0, body.global_position + Vector3.UP)
+			body.take_damage(
+				body.max_health + 1.0,
+				body.global_position + Vector3.UP,
+				"harbour"
+			)
 	# A shove off a pier must still count toward the clear, otherwise a drowned
 	# enemy would leave the district permanently uncleared.
 	for enemy in enemies:

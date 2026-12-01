@@ -13,11 +13,24 @@ extends RefCounted
 ##
 ## A Result only exposes a registry after every manifest, resource, identifier,
 ## reference, and range check succeeds. Callers therefore never activate a
-## partially loaded content pack.
+## partially loaded content pack. Result.failure further distinguishes a broken
+## pack (INVALID) from a well-formed pack this build cannot speak
+## (INCOMPATIBLE).
 
 const ManifestReader = preload("res://scripts/content/content_manifest.gd")
 
+## Why a load failed. Structural, identifier, reference, resource, and range
+## problems are INVALID: the pack itself is broken. A well-formed pack whose
+## compatibility range excludes the local protocol or content schema is
+## INCOMPATIBLE: the pack is valid, but this build cannot speak it.
+enum Failure {
+	NONE,
+	INVALID,
+	INCOMPATIBLE,
+}
+
 const CURRENT_PROTOCOL_VERSION := 1
+const CURRENT_CONTENT_SCHEMA_VERSION := ManifestReader.SCHEMA_VERSION
 const REQUIRED_SKILL_SLOTS := 5
 
 const WEAPON_NON_NEGATIVE_FIELDS: Array[String] = [
@@ -84,9 +97,17 @@ class Result:
 	var errors: Array[String] = []
 	## Null unless the pack passed every check. Never partially populated.
 	var registry: ContentRegistry = null
+	## Failure.NONE on success, otherwise the reason class for the errors.
+	var failure: Failure = Failure.NONE
 
 	func is_valid() -> bool:
-		return errors.is_empty() and registry != null
+		return errors.is_empty() and registry != null and failure == Failure.NONE
+
+	func is_invalid() -> bool:
+		return failure == Failure.INVALID
+
+	func is_incompatible() -> bool:
+		return failure == Failure.INCOMPATIBLE
 
 	func error_text() -> String:
 		return "\n".join(PackedStringArray(errors))
@@ -109,21 +130,37 @@ var _ids_by_type: Dictionary = {}
 
 ## Loads and fully validates a content pack. local_protocol_version is the
 ## speaking service's protocol version (server or client); packs whose
-## compatibility range does not include it are rejected.
+## compatibility range does not include it are rejected as incompatible.
+## local_content_schema_version lets a future build prove the same contract for
+## its own manifest shape; it defaults to the schema this build understands.
+## Result.failure distinguishes INVALID packs from INCOMPATIBLE ones while
+## Result.registry stays null for both.
 static func load_and_validate(
 	manifest_path: String,
 	local_protocol_version: int = CURRENT_PROTOCOL_VERSION,
-	cache_mode: ResourceLoader.CacheMode = ResourceLoader.CACHE_MODE_REUSE
+	cache_mode: ResourceLoader.CacheMode = ResourceLoader.CACHE_MODE_REUSE,
+	local_content_schema_version: int = CURRENT_CONTENT_SCHEMA_VERSION
 ) -> Result:
 	var result := Result.new()
 	var parsed_manifest: ContentManifest = ManifestReader.read_and_validate(manifest_path, result.errors)
 	if parsed_manifest == null:
+		result.failure = Failure.INVALID
 		return result
 
 	var registry := ContentRegistry.new()
-	registry._load(parsed_manifest, result.errors, local_protocol_version, cache_mode)
-	if result.errors.is_empty():
+	result.failure = registry._load(
+		parsed_manifest,
+		result.errors,
+		local_protocol_version,
+		local_content_schema_version,
+		cache_mode
+	)
+	if result.failure == Failure.NONE and result.errors.is_empty():
 		result.registry = registry
+	elif result.failure == Failure.NONE:
+		# A validator without errors but without a valid pack is a bug; never
+		# publish it and make the failure classification conservative.
+		result.failure = Failure.INVALID
 	return result
 
 
@@ -131,8 +168,9 @@ func _load(
 	parsed_manifest: ContentManifest,
 	errors: Array[String],
 	local_protocol_version: int,
+	local_content_schema_version: int,
 	cache_mode: ResourceLoader.CacheMode
-) -> void:
+) -> Failure:
 	manifest = parsed_manifest
 	content_schema_version = manifest.schema_version
 	content_version = manifest.content_version
@@ -157,13 +195,34 @@ func _load(
 				]
 			)
 		)
-		return
+		return Failure.INCOMPATIBLE
+
+	if (
+		local_content_schema_version < min_content_schema_version
+		or local_content_schema_version > max_content_schema_version
+	):
+		errors.append(
+			(
+				"content '%s' requires content schema %d..%d, but this build supports schema %d"
+				% [
+					content_version,
+					min_content_schema_version,
+					max_content_schema_version,
+					local_content_schema_version,
+				]
+			)
+		)
+		return Failure.INCOMPATIBLE
 
 	_load_resources(errors, cache_mode)
 	if not errors.is_empty():
-		return
+		return Failure.INVALID
 
 	_validate_resources(errors)
+	if not errors.is_empty():
+		return Failure.INVALID
+
+	return Failure.NONE
 
 
 func _load_resources(errors: Array[String], cache_mode: ResourceLoader.CacheMode) -> void:

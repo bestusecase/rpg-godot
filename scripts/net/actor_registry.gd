@@ -1,0 +1,234 @@
+class_name ActorRegistry
+extends RefCounted
+
+## Server-side stable identity registry for every replicated actor.
+##
+## A registry lives for the lifetime of one GameServer. It assigns a positive,
+## monotonically increasing `actor_id` to each player, enemy, arrow, and arrow
+## storm. IDs are never reused, even after the actor despawns or the world
+## resets. Node names, node paths, and instance IDs stay local to the server
+## and never enter an actor record.
+
+const PLAYER_STATES := ["normal", "dodge", "skill", "dead"]
+const ENEMY_STATES := [
+	"chase",
+	"windup",
+	"active",
+	"recover",
+	"stun",
+	"carried",
+	"dead",
+	"idle",
+	"return",
+]
+
+
+class Binding:
+	extends RefCounted
+
+	var actor_id := 0
+	var kind := ""
+	var node: Node = null
+	var content_id := ""
+	var player_slot := -1
+	var announced := false
+	var death_announced := false
+	var was_alive := true
+	var last_record: Dictionary = {}
+
+
+var _next_actor_id := 1
+var _bindings: Dictionary = {}
+var _node_ids: Dictionary = {}
+
+
+## Registers a node and returns its binding. Registering the same node twice
+## returns the existing binding; a new node always receives a fresh ID.
+func register(kind: String, node: Node, player_slot := -1) -> Binding:
+	if node == null or not is_instance_valid(node):
+		return null
+	if kind not in NetProtocol.ACTOR_KINDS:
+		return null
+	var existing := get_by_node(node)
+	if existing != null:
+		return existing
+
+	var binding := Binding.new()
+	binding.actor_id = _next_actor_id
+	_next_actor_id += 1
+	binding.kind = kind
+	binding.node = node
+	binding.player_slot = player_slot
+	binding.content_id = _resolve_content_id(kind, node)
+	binding.was_alive = _is_alive(kind, node)
+	_bindings[binding.actor_id] = binding
+	_node_ids[node.get_instance_id()] = binding.actor_id
+	return binding
+
+
+## Removes an actor from the live registry. The issued ID is never reused.
+func unregister(actor_id: int) -> Binding:
+	var binding: Binding = _bindings.get(actor_id, null)
+	if binding == null:
+		return null
+	_bindings.erase(actor_id)
+	if binding.node != null and is_instance_valid(binding.node):
+		if int(_node_ids.get(binding.node.get_instance_id(), -1)) == actor_id:
+			_node_ids.erase(binding.node.get_instance_id())
+	return binding
+
+
+func get_binding(actor_id: int) -> Binding:
+	return _bindings.get(actor_id, null)
+
+
+func get_by_node(node: Node) -> Binding:
+	if node == null or not is_instance_valid(node):
+		return null
+	return _bindings.get(int(_node_ids.get(node.get_instance_id(), -1)), null)
+
+
+func has_actor(actor_id: int) -> bool:
+	return _bindings.has(actor_id)
+
+
+func has_node(node: Node) -> bool:
+	return get_by_node(node) != null
+
+
+func ids() -> Array[int]:
+	var values: Array[int] = []
+	for actor_id in _bindings:
+		values.append(int(actor_id))
+	values.sort()
+	return values
+
+
+## Bindings in deterministic (ascending actor ID) order.
+func bindings() -> Array[Binding]:
+	var values: Array[Binding] = []
+	for actor_id in ids():
+		values.append(_bindings[actor_id])
+	return values
+
+
+func count() -> int:
+	return _bindings.size()
+
+
+func count_kind(kind: String) -> int:
+	var total := 0
+	for actor_id in _bindings:
+		if String(_bindings[actor_id].kind) == kind:
+			total += 1
+	return total
+
+
+func last_issued_id() -> int:
+	return _next_actor_id - 1
+
+
+func find_player_slot(slot: int) -> Binding:
+	for actor_id in _bindings:
+		var binding: Binding = _bindings[actor_id]
+		if binding.kind == NetProtocol.ACTOR_KIND_PLAYER and binding.player_slot == slot:
+			return binding
+	return null
+
+
+## Builds the wire actor record. The record is cached so a despawn after the
+## node has already been freed can still report its last observed transform.
+func record(binding: Binding) -> Dictionary:
+	if binding == null:
+		return {}
+	if not is_instance_valid(binding.node):
+		return binding.last_record.duplicate(true)
+
+	var node := binding.node
+	var position := Vector3.ZERO
+	var velocity := Vector3.ZERO
+	var health := -1.0
+	var max_health := -1.0
+	var alive := true
+	var state := "active"
+	var extra := {}
+
+	if node is Node3D:
+		position = node.global_position if node.is_inside_tree() else node.position
+
+	if binding.kind == NetProtocol.ACTOR_KIND_PLAYER and node is PlayerCharacter:
+		velocity = node.velocity
+		health = node.health
+		max_health = node.max_health
+		alive = node.is_alive()
+		state = _state_name(PLAYER_STATES, int(node.state))
+		extra["player_slot"] = binding.player_slot
+		var weapon: WeaponDef = node.get_active_weapon()
+		if weapon != null:
+			extra["weapon_id"] = String(weapon.id)
+	elif binding.kind == NetProtocol.ACTOR_KIND_ENEMY and node is EnemyCharacter:
+		velocity = node.velocity
+		health = node.health
+		max_health = node.max_health
+		alive = node.is_alive()
+		state = _state_name(ENEMY_STATES, int(node.state))
+	elif binding.kind == NetProtocol.ACTOR_KIND_ARROW and node is ArrowProjectile:
+		var direction: Vector3 = node.direction
+		if direction.length_squared() > 0.0001:
+			velocity = direction.normalized() * node.speed
+		state = "flying"
+	elif binding.kind == NetProtocol.ACTOR_KIND_STORM:
+		state = "active"
+
+	var result := NetProtocol.actor(
+		binding.actor_id,
+		binding.kind,
+		binding.content_id,
+		position,
+		velocity,
+		alive,
+		state,
+		health,
+		max_health,
+		extra
+	)
+	binding.last_record = result
+	return result
+
+
+func records() -> Array:
+	var result: Array = []
+	for binding in bindings():
+		result.append(record(binding))
+	return result
+
+
+static func _resolve_content_id(kind: String, node: Node) -> String:
+	match kind:
+		NetProtocol.ACTOR_KIND_PLAYER:
+			if node is PlayerCharacter:
+				return String(node.tunables_id)
+		NetProtocol.ACTOR_KIND_ENEMY:
+			if node is EnemyCharacter:
+				return String(node.tunables_id)
+		NetProtocol.ACTOR_KIND_ARROW:
+			if node is ArrowProjectile:
+				return String(node.content_id)
+		NetProtocol.ACTOR_KIND_STORM:
+			if node is ArrowStorm:
+				return String(node.content_id)
+	return ""
+
+
+static func _is_alive(kind: String, node: Node) -> bool:
+	if kind == NetProtocol.ACTOR_KIND_PLAYER and node is PlayerCharacter:
+		return node.is_alive()
+	if kind == NetProtocol.ACTOR_KIND_ENEMY and node is EnemyCharacter:
+		return node.is_alive()
+	return true
+
+
+static func _state_name(names: Array, index: int) -> String:
+	if index < 0 or index >= names.size():
+		return "unknown"
+	return String(names[index])

@@ -21,6 +21,8 @@ var knockback_speed := 0.0
 var hit_kind := "arrow"
 var pierce := false
 var attacker: Node
+## Stable content ID of the weapon or skill that fired this arrow.
+var content_id: StringName = &""
 
 var _life := LIFETIME
 var _hit_ids := {}

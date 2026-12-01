@@ -29,6 +29,10 @@ var disconnect_code := -1
 var disconnect_reason := ""
 var seen_sequences: Array[int] = []
 var lifecycle_events: Array = []
+var world_state: Dictionary = {}
+var world_state_count := 0
+var snapshot_before_world_state := false
+var expected_existing_players := 0
 var out_of_order_snapshot := false
 var last_seen_sequence := -1
 
@@ -73,6 +77,10 @@ func _run() -> void:
 			await _run_input_rate()
 		"full":
 			await _run_full()
+		"actors":
+			await _run_actors()
+		"late-join":
+			await _run_actors(true)
 		_:
 			_check(false, "known probe scenario (got '%s')" % scenario)
 
@@ -86,6 +94,7 @@ func _connect(options: Dictionary = {}) -> void:
 	client.disconnected.connect(_on_disconnected)
 	client.snapshot_applied.connect(_on_snapshot)
 	client.lifecycle_received.connect(_on_lifecycle)
+	client.world_state_applied.connect(_on_world_state)
 	var merged := {
 		"allow_unsafe_tls": allow_unsafe_tls,
 		"protocol": protocol_override,
@@ -219,6 +228,85 @@ func _run_full() -> void:
 	_check(not welcome.has("slot"), "full server never enters a character slot")
 
 
+func _run_actors(require_existing_player := false) -> void:
+	await _connect()
+	await _wait_until(func() -> bool: return joined_flag or not rejection_code.is_empty(), overall_timeout)
+	_check(joined_flag, "actor probe joins")
+	if not joined_flag:
+		return
+	var own_actor := int(welcome.get("actor_id", -1))
+	_check(own_actor > 0, "welcome assigns a stable actor ID")
+	await _wait_until(
+		func() -> bool:
+			return not world_state.is_empty() and client.snapshots_applied >= 2,
+		overall_timeout
+	)
+	_check(not world_state.is_empty(), "reliable world state arrives")
+	_check(world_state_count == 1, "world state is sent once per join")
+	_check(not snapshot_before_world_state, "world state precedes regular snapshots")
+	_check(
+		String(world_state.get("ch", "")) == NetProtocol.CHANNEL_RELIABLE,
+		"world state uses the reliable channel"
+	)
+	var records: Array = world_state.get("actors", [])
+	_check(records.size() >= 14, "world state carries every enemy and the player")
+	var found_self := false
+	var other_players := 0
+	for record in records:
+		if typeof(record) != TYPE_DICTIONARY:
+			continue
+		_check(NetProtocol.validate_actor_record(record) == "", "world-state actor record is valid")
+		var actor_id := int(record.get("actor_id", -1))
+		if actor_id == own_actor:
+			found_self = true
+		elif String(record.get("kind", "")) == NetProtocol.ACTOR_KIND_PLAYER:
+			other_players += 1
+	_check(found_self, "world state includes the joining actor")
+	_check(
+		other_players >= expected_existing_players,
+		"world state includes %d existing player(s)" % expected_existing_players
+	)
+	if require_existing_player:
+		_check(other_players >= 1, "late join sees an existing player actor")
+
+	var snapshot_actors: Array = client.latest_snapshot.get("actors", [])
+	_check(not snapshot_actors.is_empty(), "snapshots carry actor records")
+	_check(_snapshot_has_actor(snapshot_actors, own_actor), "snapshots include the local actor")
+	_check(
+		client.actor_registry.count() >= 14 + expected_existing_players,
+		"client registry converges on the replicated actors"
+	)
+	_check(
+		client.actor_registry.player_actor_ids().size() >= 1 + expected_existing_players,
+		"client registry exposes player actor IDs"
+	)
+	_check(client.actor_registry.duplicate_records == 0, "no duplicate actor IDs arrive")
+	_check(client.actor_registry.unknown_actor_events == 0, "all actor events name known actors")
+	_check(client.actor_registry.missing_removals == 0, "snapshots converge without missing actors")
+	var interpolation := client.get_interpolation(own_actor)
+	_check(not interpolation.is_empty(), "the client exposes an interpolation target")
+	_check(int(interpolation.get("delay_ms", 0)) == 100, "interpolation delay defaults to 100 ms")
+	_check(_wire_clean(world_state), "world state wire payload has no node identity")
+	_check(_wire_clean(client.latest_snapshot), "snapshot wire payload has no node identity")
+
+
+func _snapshot_has_actor(records: Array, actor_id: int) -> bool:
+	for record in records:
+		if typeof(record) == TYPE_DICTIONARY and int(record.get("actor_id", -1)) == actor_id:
+			return true
+	return false
+
+
+func _wire_clean(message: Dictionary) -> bool:
+	var encoded := NetProtocol.encode(message)
+	if "res://" in encoded or "NodePath" in encoded or "instance_id" in encoded:
+		return false
+	for key in ["\"name\":", "\"node\":", "\"path\":"]:
+		if key in encoded:
+			return false
+	return true
+
+
 func _on_joined(message: Dictionary) -> void:
 	joined_flag = true
 	welcome = message
@@ -247,7 +335,14 @@ func _on_lifecycle(message: Dictionary) -> void:
 	lifecycle_events.append(message)
 
 
+func _on_world_state(message: Dictionary) -> void:
+	world_state = message
+	world_state_count += 1
+
+
 func _on_snapshot(snapshot: Dictionary) -> void:
+	if world_state.is_empty():
+		snapshot_before_world_state = true
 	var sequence := int(snapshot.get("seq", -1))
 	if sequence <= last_seen_sequence:
 		out_of_order_snapshot = true
@@ -285,6 +380,10 @@ func _parse_args() -> void:
 			hold_seconds = float(argument.substr("--hold-seconds=".length()))
 		elif argument.begins_with("--timeout="):
 			overall_timeout = float(argument.substr("--timeout=".length()))
+		elif argument.begins_with("--expect-existing-players="):
+			expected_existing_players = int(
+				argument.substr("--expect-existing-players=".length())
+			)
 		elif argument == "--tls-unsafe":
 			allow_unsafe_tls = true
 

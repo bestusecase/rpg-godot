@@ -5,15 +5,21 @@ extends Node
 ##
 ## It performs the build/protocol handshake before accepting any snapshot,
 ## sends input at 30 Hz, and applies only newer frequent-state snapshots. The
-## client never trusts its own position as authoritative; gameplay replication
-## arrives in later tickets, so this class currently provides the transport,
-## handshake, and channel contract.
+## stable actor registry is built from the reliable world state, updated by
+## reliable spawn/death/despawn events, and converged by snapshots. The client
+## never trusts its own position as authoritative: prediction, movement
+## authority, and remote actor rendering arrive in later tickets.
 
 signal joined(welcome: Dictionary)
 signal rejected(code: String, message: String)
 signal disconnected(code: int, reason: String)
 signal snapshot_applied(snapshot: Dictionary)
 signal lifecycle_received(message: Dictionary)
+signal world_state_applied(world_state: Dictionary)
+signal actor_event_received(message: Dictionary)
+signal actor_spawned(message: Dictionary)
+signal actor_died(message: Dictionary)
+signal actor_despawned(message: Dictionary)
 
 enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
@@ -24,6 +30,12 @@ var url := ""
 var welcome: Dictionary = {}
 var latest_snapshot: Dictionary = {}
 var latest_snapshot_seq := -1
+var latest_world_state: Dictionary = {}
+var latest_world_state_seq := -1
+## Registry of replicated actors keyed by stable actor ID.
+var actor_registry := ClientActorRegistry.new()
+## Configurable interpolation delay used to smooth previous/current positions.
+var interpolation_delay_ms := NetProtocol.INTERPOLATION_DELAY_MS
 var snapshots_applied := 0
 var snapshots_dropped := 0
 var inputs_sent := 0
@@ -69,6 +81,14 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	_handshake_timeout = float(
 		options.get("handshake_timeout", DEFAULT_HANDSHAKE_TIMEOUT)
 	)
+	interpolation_delay_ms = int(
+		options.get("interpolation_delay_ms", interpolation_delay_ms)
+	)
+	actor_registry.set_interpolation_delay_ms(interpolation_delay_ms)
+	actor_registry.clear()
+	_tracker = NetProtocol.SnapshotTracker.new()
+	latest_world_state = {}
+	latest_world_state_seq = -1
 
 	_peer = WebSocketPeer.new()
 	_peer.inbound_buffer_size = NetProtocol.MAX_MESSAGE_BYTES
@@ -181,6 +201,10 @@ func _handle_packet(packet: PackedByteArray) -> void:
 			_handle_rejection(message)
 		"snapshot":
 			_handle_snapshot(message)
+		"world_state":
+			_handle_world_state(message)
+		"actor_event":
+			_handle_actor_event(message)
 		"lifecycle":
 			lifecycle_received.emit(message)
 		_:
@@ -223,7 +247,52 @@ func _handle_snapshot(message: Dictionary) -> void:
 	snapshots_dropped = _tracker.stale
 	latest_snapshot_seq = _tracker.latest_seq
 	latest_snapshot = message
+	actor_registry.apply_snapshot(message)
 	snapshot_applied.emit(message)
+
+
+## Reliable full-world state arrives once after the welcome and before regular
+## snapshots. It replaces the client actor set without reloading or resetting
+## any local scene.
+func _handle_world_state(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	latest_world_state = message
+	latest_world_state_seq = int(message.get("seq", -1))
+	actor_registry.apply_world_state(message)
+	# Every snapshot generated after this world state has a newer sequence.
+	_tracker.seed(latest_world_state_seq)
+	world_state_applied.emit(message)
+
+
+func _handle_actor_event(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	actor_registry.apply_event(message)
+	actor_event_received.emit(message)
+	match String(message.get("event", "")):
+		"spawn":
+			actor_spawned.emit(message)
+		"death":
+			actor_died.emit(message)
+		"despawn":
+			actor_despawned.emit(message)
+
+
+func get_actor_ids() -> Array[int]:
+	return actor_registry.ids()
+
+
+func get_actor_count() -> int:
+	return actor_registry.count()
+
+
+func get_actor(actor_id: int) -> ClientActorRegistry.Actor:
+	return actor_registry.get_actor(actor_id)
+
+
+func get_interpolation(actor_id: int, now_ms: int = -1) -> Dictionary:
+	return actor_registry.get_interpolation(actor_id, now_ms)
 
 
 func _tick_input(delta: float) -> void:
@@ -283,6 +352,12 @@ func describe() -> Dictionary:
 		"snapshots_applied": snapshots_applied,
 		"snapshots_dropped": snapshots_dropped,
 		"latest_snapshot_seq": latest_snapshot_seq,
+		"world_states_applied": actor_registry.world_states_applied,
+		"latest_world_state_seq": latest_world_state_seq,
+		"actor_id": int(welcome.get("actor_id", -1)),
+		"actors": actor_registry.count(),
+		"duplicate_records": actor_registry.duplicate_records,
+		"missing_removals": actor_registry.missing_removals,
 		"inputs_sent": inputs_sent,
 		"rejection": rejection_code,
 	}

@@ -110,6 +110,20 @@ jobs:
           grep -q "WSS HARNESS: PASS" wss-harness.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" wss-harness.log
 
+      - name: Actor replication smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/actor_replication_smoke.tscn 2>&1 | tee actor-replication-smoke.log
+          grep -q "ACTOR REPLICATION SMOKE: PASS" actor-replication-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" actor-replication-smoke.log
+
+      - name: Loadout smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/loadout_smoke.tscn 2>&1 | tee loadout-smoke.log
+          grep -q "LOADOUT SMOKE: PASS" loadout-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" loadout-smoke.log
+
       - name: Export Linux client and dedicated server
         run: scripts/export-builds.sh
         env:
@@ -167,6 +181,8 @@ jobs:
             content-pack-smoke.log
             net-smoke.log
             wss-harness.log
+            actor-replication-smoke.log
+            loadout-smoke.log
             linux-server-start.log
             build/wss-harness/*.log
           if-no-files-found: ignore

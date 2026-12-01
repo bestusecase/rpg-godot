@@ -69,6 +69,7 @@ harness. Gameplay replication and prediction are follow-up work.
 ```sh
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/hit_zone_smoke.tscn
 godot --headless --path . res://tests/content_registry_smoke.tscn
 godot --headless --path . res://tests/handoff_smoke.tscn
 godot --headless --path . res://tests/net_smoke.tscn

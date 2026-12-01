@@ -174,11 +174,13 @@ and the hotbar reads the active weapon's arrays when you swap back.
 ### Hit-zone volumes
 
 Every greatsword attack and skill, plus every enemy melee swing, briefly draws a
-red 3D volume matching its damage area. The shared `HitZone` child owns the mesh,
-material, and visibility; gameplay code only configures the shape when the
-active window begins. A single volume per actor keeps overlapping fights
-readable. Bow attacks and bow skills are projectile-based, so their arrows and
-storm marker show the damage path instead of a melee volume.
+red 3D volume matching its damage area. The storm draws its own cylinder, and
+arrows query their flight path. `HitZone` is the single attack-shape module: it
+derives the shape from the existing weapon, skill, enemy, or storm data, draws
+it, and answers what that same shape hits. Callers pass the attack definition
+and direction, never radii, arcs, bands, or offsets, so the telegraph and the
+damage query cannot disagree. A single volume per actor keeps overlapping fights
+readable.
 
 | Attack | Red volume |
 |---|---|
@@ -191,24 +193,43 @@ storm marker show the damage path instead of a melee volume.
 | Jump slam | 2.4 × 5.0 × 3.0 m box, 0.4 m ahead, band-clipped, impact only |
 | Charged sweep | Chest sphere, 4.0 m, band-clipped, 180° front arc |
 | Enemy swing | Half-cylinder on the root, `attack_range + 0.45` m, ±1.2 m, 180° |
+| Arrow storm | Cylinder, 5 m radius, ±1.5 m height band |
+| Arrow path | Zero-width swept path from the chest, ends at the first wall |
 
 The light and finisher sector angles come from the same 0.1 / -0.1 dot
 thresholds as their hit tests. Skill shapes read the existing `SkillDef` shape
-fields, and enemy shapes read `attack_range`, so retuning balance also retunes
-the visual. Band clipping uses `vertical_hit_band`: a volume covers where a
-target's root can be, not its full body.
+fields, enemy shapes read `attack_range`, and the storm reads its `SkillDef`
+storm fields. The player and enemy zones read `vertical_hit_band` from their
+owning actor, so tuning the actor updates both the drawing and the hit query;
+the storm reads its `SkillDef`, and the arrow path is zero-width. Band clipping
+uses `vertical_hit_band`: a volume covers where a target's root can be, not its
+full body.
 
-The volume is visible only during the attack's `ACTIVE` phase, the slam's
-`IMPACT` phase, or the enemy's `ACTIVE` state. It hides during idle, windup,
-charge, recovery, stun, carry, and death, including whiffs. Hitstop slows the
-active timer, so landed heavy hits naturally hold the volume longer on screen.
+The dash volume is deliberately the forward half of the contact sphere, and
+damage only lands inside that half. Enemies behind the player are no longer hit
+by a forward dash, matching the volume that was already drawn.
+
+The same shape drives the hit query. `HitZone` intersects the shape with the
+target set supplied by the attack, excludes the attacker, ignores dead targets,
+and returns an ordered report with each collider, hit position, and whether the
+entry is a target or a world stop. Line of sight, damage, stun, knockback,
+weakness, pierce, and cooldowns stay in the attack code. The zone has no
+collision shape of its own and never applies damage.
+
+Player and enemy volumes are visible only during the attack's `ACTIVE` phase,
+the slam's `IMPACT` phase, or the enemy's `ACTIVE` state. They hide during idle,
+windup, charge, recovery, stun, carry, and death, including whiffs. The storm's
+cylinder stays visible for its full world-owned lifetime, including after the
+caster dies. Hitstop slows the active timer, so landed heavy hits naturally hold
+a player or enemy volume longer on screen.
 
 The material is unshaded, double-sided, and depth-tested, with a translucent red
-fill and brighter rim. Shadows are disabled. There are no collision shapes,
-physics bodies, input handling, or gameplay signals; the zone never changes hit
-detection. Walls, floors, attackers, and enemies occlude it normally. The air
-slash keeps its true 3D cone; every grounded volume is clipped to the vertical
-band.
+fill and brighter rim. Shadows are disabled. Walls, floors, attackers, and
+enemies occlude it normally. The air slash keeps its true 3D cone; every
+grounded volume is clipped to the vertical band. The storm's ring and faint side
+wall are one cylinder shape, so its height band is visible and cannot disagree
+with its damage. An arrow's `HitZone` is query-only because the arrow mesh is
+already its visual.
 
 ## Weapon skills
 
@@ -393,7 +414,7 @@ scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
 scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
 scripts/enemy.gd          # navmesh chase, awareness, telegraph/strike, stun/carry
-scripts/hit_zone.gd       # shared cosmetic red damage-volume mesh and material
+scripts/hit_zone.gd       # attack-shape module: derive, draw, and query volumes
 scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
 scripts/weapon_def.gd     # weapon combo profile, air mode, skills, visual style
@@ -405,6 +426,7 @@ resources/skills/         # SkillDefs plus the greatsword and bow WeaponSkillSet
 resources/weapons/        # greatsword and bow WeaponDefs
 tests/town_smoke.tscn     # headless town layout, navmesh, and end-flow checks
 tests/combat_smoke.tscn   # headless combat and arena integration checks
+tests/hit_zone_smoke.tscn # headless shape table, target filtering, and path checks
 tests/flat_arena.tscn     # flat mechanics fixture derived from arena.tscn
 ```
 
@@ -418,30 +440,39 @@ constants in `scripts/arena.gd` and `scripts/town.gd`.
 
 ```sh
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/hit_zone_smoke.tscn
 godot --headless --path . res://tests/town_smoke.tscn
 ```
+
+The dedicated shape test boots no player or arena: it stages collision bodies
+and world walls, then asserts the written shape table, target filtering,
+attacker and dead-target exclusion, ordered path reports, and the forward-half
+dash regression through `HitZone`'s four domain verbs and its read-only shape
+description.
 
 The scene-level combat smoke test loads a flat fixture for movement and combat
 mechanics, then the real vertical arena for integration. It covers combo
 targeting, no-stun basic attacks, the finisher arc, brute stun rules, dash
-damage/carry/release, grounded and airborne dash direction, collide-and-slide,
-dash cooldown gating, jump height, double-jump reset rules, coyote time, jump
-buffering, jump cancels, sprint momentum, air-slash 3D aim and one-per-airtime
-gating, vertical hit bands, cover LOS, camera framing across yaw angles,
+damage/carry/release and its forward-half hit regression, grounded and airborne
+dash direction, collide-and-slide, dash cooldown gating, jump height, double-jump
+reset rules, coyote time, jump buffering, jump cancels, sprint momentum,
+air-slash 3D aim and one-per-airtime gating, vertical hit bands, cover LOS,
+player-only enemy swing targets, camera framing across yaw angles,
 reticle-based light targeting, dodge i-frames, out-of-combat health regen,
 both end screens, every greatsword skill (radial range/stun/push, reticle
 overhead and weakness, ground and air slam corridors, charged sweep
 delay/auto-fire/aim lock), hit-zone node ownership, visibility timing, cancels
-and death, representative volume bounds, overlapping attack ownership, weapon
-data and swapping, per-weapon cooldown
-persistence, visible arrow travel and cover, the bow 10/11/30 combo, airborne
+and death, shape descriptions, overlapping attack ownership, weapon data and
+swapping, per-weapon cooldown persistence, visible arrow travel, query-only path
+ownership, and cover, the bow 10/11/30 combo, airborne
 combo and landing reset, Evasive Shot and its hop, Triple Volley sequencing,
-Arrow Storm targeting/cancels/ticks/height band/persistence, Concussive Shot
-knockback and brute immunity, Charged Shot pierce and aim tracking, bow hit
-kinds and weakness, skill priority and dodge/swap cancels, the five-slot hotbar,
-all twelve stair routes, navmesh baking and cross-tier pathing, enemy chase
-across tiers, 10 m LOS aggro, damage provocation, 3 s give-up, 15 m leash,
-return-to-post, re-aggro, spawn distribution, and the seven-enemy clear flow.
+Arrow Storm targeting/cancels/ticks/height band/cylinder shape/persistence,
+Concussive Shot knockback and brute immunity, Charged Shot pierce and aim
+tracking, bow hit kinds and weakness, skill priority and dodge/swap cancels, the
+five-slot hotbar, all twelve stair routes, navmesh baking and cross-tier
+pathing, enemy chase across tiers, 10 m LOS aggro, damage provocation, 3 s
+give-up, 15 m leash, return-to-post, re-aggro, spawn distribution, and the
+seven-enemy clear flow.
 
 The town smoke test covers the safe spawn, fountain animation, all thirteen
 enemies and their stats, camera collision, navmesh paths from every leash post

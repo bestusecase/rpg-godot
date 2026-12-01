@@ -30,11 +30,7 @@ const CARRY_GEOMETRY_LIFT := 0.02
 const CARRY_RAISE_LIMIT := 1.25
 const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
 const BOW_REST := Vector3(0.0, 0.0, 0.0)
-const SLAM_BOX_HEIGHT := 3.0
 const CHEST_HEIGHT := 1.0
-const AIR_SLASH_CHEST_HEIGHT := 1.1
-const LIGHT_MIN_DOT := 0.1
-const FINISHER_MIN_DOT := -0.1
 const ARROW_START_HEIGHT := 1.1
 const ARROW_AIM_DISTANCE := 300.0
 const STORM_MARKER_RAY_STEPS := 12
@@ -167,6 +163,9 @@ var _attack_active := false
 var _attack_index := 0
 var _attack_phase := AttackPhase.WINDUP
 var _attack_timer := 0.0
+## Locked at the active frame so the drawn volume and the hit query share one
+## direction even if the camera keeps turning.
+var _attack_dir := Vector3.FORWARD
 var _attack_buffer := 0.0
 var _combo_grace := 0.0
 
@@ -199,7 +198,6 @@ var _skill_shots_fired := 0
 var _skill_shot_timer := 0.0
 var _launch_dir := Vector3.ZERO
 
-var _hit_zone_kind := ""
 var _storm_aiming := false
 var _storm_target_valid := false
 var _storm_target := Vector3.ZERO
@@ -531,120 +529,46 @@ func _physics_process(delta: float) -> void:
 	_move(delta)
 
 
-## Visibility and shape are derived from the live phase every physics tick so
-## cancels, stuns, carries, death, and overlapping attack windows can never leave
-## a stale or mismatched volume behind.
-func _sync_hit_zone() -> void:
-	var kind := _active_hit_zone_kind()
-	if kind == "":
-		_hit_zone_kind = ""
-		hit_zone.hide_zone()
-		return
-	if kind != _hit_zone_kind:
-		_hit_zone_kind = kind
-		_configure_hit_zone(kind)
-	hit_zone.visible = true
-
-
+## The host owns visibility. It asks for the live phase's domain verb every
+## tick, so cancels, death, and overlapping attack windows cannot leave a stale
+## volume. HitZone caches by the full shape, so repeated ticks are cheap.
 ## One volume per actor means an overlapping air slash and ground combo must
 ## agree on which active window owns the visual. The ground attack wins because
 ## it can only begin after the air slash has started. Projectile attacks and
 ## their skills are deliberately left to their own projectiles and storm zones.
-func _active_hit_zone_kind() -> String:
+func _sync_hit_zone() -> void:
 	if state == State.DEAD:
-		return ""
+		hit_zone.hide_zone()
+		return
 	if _attack_active and _attack_phase == AttackPhase.ACTIVE:
 		if _active_weapon != null \
 			and _active_weapon.attack_mode == WeaponDef.AttackMode.MELEE_ARC:
-			return "attack_finisher" if _attack_index == 2 else "attack_light"
+			var attack := HitZone.WeaponAttack.FINISHER if _attack_index == 2 \
+				else HitZone.WeaponAttack.LIGHT
+			hit_zone.show_weapon_attack(
+				_active_weapon, attack, _attack_dir
+			)
+			return
 	if _air_slash_active and _air_slash_phase == AttackPhase.ACTIVE:
-		return "air_slash"
+		if _active_weapon != null:
+			hit_zone.show_weapon_attack(
+				_active_weapon,
+				HitZone.WeaponAttack.AIR_SLASH,
+				_air_slash_dir
+			)
+			return
 	if state == State.SKILL and _active_skill != null:
 		match _active_skill.behavior:
 			SkillDef.Behavior.JUMP_SLAM:
-				return "slam" if _skill_phase == SkillPhase.IMPACT else ""
+				if _skill_phase == SkillPhase.IMPACT:
+					hit_zone.show_skill(_active_skill, _skill_dir)
+					return
 			SkillDef.Behavior.DASH, SkillDef.Behavior.RADIAL, \
 			SkillDef.Behavior.OVERHEAD, SkillDef.Behavior.CHARGED_ARC:
-				return "skill" if _skill_phase == SkillPhase.ACTIVE else ""
-	return ""
-
-
-func _configure_hit_zone(kind: String) -> void:
-	var weapon := _active_weapon
-	match kind:
-		"attack_light":
-			if weapon == null:
-				return
-			hit_zone.show_sphere(
-				weapon.light_range,
-				CHEST_HEIGHT,
-				rad_to_deg(acos(LIGHT_MIN_DOT)) * 2.0,
-				_attack_forward(),
-				vertical_hit_band
-			)
-		"attack_finisher":
-			if weapon == null:
-				return
-			hit_zone.show_sphere(
-				weapon.finisher_range,
-				CHEST_HEIGHT,
-				rad_to_deg(acos(FINISHER_MIN_DOT)) * 2.0,
-				_attack_forward(),
-				vertical_hit_band
-			)
-		"air_slash":
-			if weapon == null:
-				return
-			hit_zone.show_cone(
-				weapon.air_slash_range,
-				AIR_SLASH_CHEST_HEIGHT,
-				weapon.air_slash_arc_degrees,
-				_air_slash_dir
-			)
-		"slam":
-			hit_zone.show_box(
-				_active_skill.line_width,
-				SLAM_BOX_HEIGHT,
-				_active_skill.line_length,
-				_active_skill.line_offset,
-				_skill_dir,
-				vertical_hit_band,
-				CHEST_HEIGHT
-			)
-		"skill":
-			match _active_skill.behavior:
-				SkillDef.Behavior.DASH:
-					hit_zone.show_sphere(
-						_active_skill.dash_hit_radius,
-						CHEST_HEIGHT,
-						180.0,
-						_skill_dir,
-						vertical_hit_band
-					)
-				SkillDef.Behavior.RADIAL:
-					hit_zone.show_sphere(
-						_active_skill.radius,
-						CHEST_HEIGHT,
-						360.0,
-						_skill_dir,
-						vertical_hit_band
-					)
-				SkillDef.Behavior.OVERHEAD:
-					hit_zone.show_sphere(
-						_active_skill.range,
-						CHEST_HEIGHT,
-						360.0,
-						_skill_dir,
-						vertical_hit_band
-					)
-				SkillDef.Behavior.CHARGED_ARC:
-					hit_zone.show_sphere(
-						_active_skill.range,
-						CHEST_HEIGHT,
-						_active_skill.arc_degrees,
-						_skill_dir,
-						vertical_hit_band
-					)
+				if _skill_phase == SkillPhase.ACTIVE:
+					hit_zone.show_skill(_active_skill, _skill_dir)
+					return
+	hit_zone.hide_zone()
 
 
 func _on_landed_after_airtime() -> void:
@@ -1223,10 +1147,12 @@ func _process_dash_skill(delta: float) -> void:
 
 
 func _check_dash_hits() -> void:
-	var hits := _enemies_in_radius(_active_skill.dash_hit_radius)
+	var report := hit_zone.query_skill(
+		_active_skill, _skill_dir, _enemy_targets()
+	)
 	var landed := false
 
-	for enemy in hits:
+	for enemy in _line_of_sight_targets(report):
 		var id: int = enemy.get_instance_id()
 		if _skill_hit_ids.has(id):
 			continue
@@ -1364,27 +1290,12 @@ func _enter_slam_impact() -> void:
 
 func _perform_slam_hit() -> void:
 	var skill := _active_skill
-	var params := PhysicsShapeQueryParameters3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(skill.line_width, SLAM_BOX_HEIGHT, skill.line_length)
-	params.shape = box
-	var center := global_position \
-		+ _skill_dir * (skill.line_offset + skill.line_length * 0.5) \
-		+ Vector3.UP * (SLAM_BOX_HEIGHT * 0.5 - 0.5)
-	params.transform = Transform3D(Basis(Vector3.UP, _yaw_for_dir(_skill_dir)), center)
-	params.collision_mask = ENEMY_LAYER
-	params.collide_with_bodies = true
-	params.collide_with_areas = false
+	var report := hit_zone.query_skill(
+		skill, _skill_dir, _enemy_targets()
+	)
 
 	var hit_any := false
-	for hit in get_world_3d().direct_space_state.intersect_shape(params, 32):
-		var enemy = hit.get("collider")
-		if enemy == null or not enemy.has_method("apply_hit"):
-			continue
-		if not _in_vertical_band(enemy):
-			continue
-		if not _has_line_of_sight_to(enemy):
-			continue
+	for enemy in _line_of_sight_targets(report):
 		_apply_skill_hit(enemy, _skill_dir)
 		hit_any = true
 
@@ -1406,14 +1317,21 @@ func _perform_skill_hit() -> void:
 	match skill.behavior:
 		SkillDef.Behavior.RADIAL:
 			var hit_any := false
-			for enemy in _enemies_within(skill.radius):
+			var report := hit_zone.query_skill(
+				skill, _skill_dir, _enemy_targets()
+			)
+			for enemy in _line_of_sight_targets(report):
 				var dir := _flat_dir_to(enemy.global_position)
 				_apply_skill_hit(enemy, dir)
 				hit_any = true
 			if hit_any:
 				_register_hit(skill.hit_kind)
 		SkillDef.Behavior.OVERHEAD:
-			_skill_target = _best_aim_target(_enemies_within(skill.range), skill.aim_assist_radius)
+			var report := hit_zone.query_skill(
+				skill, _skill_dir, _enemy_targets()
+			)
+			var candidates := _line_of_sight_targets(report)
+			_skill_target = _best_aim_target(candidates, skill.aim_assist_radius)
 			if _skill_target != null:
 				var dir := _flat_dir_to(_skill_target.global_position)
 				_apply_skill_hit(_skill_target, dir)
@@ -1421,12 +1339,12 @@ func _perform_skill_hit() -> void:
 					_skill_target.apply_weakness(skill.weakness_duration)
 				_register_hit(skill.hit_kind)
 		SkillDef.Behavior.CHARGED_ARC:
-			var min_dot := cos(deg_to_rad(skill.arc_degrees * 0.5))
 			var hit_any := false
-			for enemy in _enemies_within(skill.range):
+			var report := hit_zone.query_skill(
+				skill, _skill_dir, _enemy_targets()
+			)
+			for enemy in _line_of_sight_targets(report):
 				var dir := _flat_dir_to(enemy.global_position)
-				if _skill_dir.dot(dir) < min_dot:
-					continue
 				_apply_skill_hit(enemy, dir)
 				hit_any = true
 			if hit_any:
@@ -1439,23 +1357,16 @@ func _perform_skill_hit() -> void:
 
 func _perform_air_slash_hit() -> void:
 	var weapon := _active_weapon
-	var chest := global_position + Vector3.UP * AIR_SLASH_CHEST_HEIGHT
-	var aim := _air_slash_dir
-	var min_dot := cos(deg_to_rad(weapon.air_slash_arc_degrees * 0.5))
+	var report := hit_zone.query_weapon_attack(
+		weapon,
+		HitZone.WeaponAttack.AIR_SLASH,
+		_air_slash_dir,
+		_enemy_targets()
+	)
 	var hit_any := false
 
-	for enemy in _raw_enemies_in_radius(weapon.air_slash_range, chest):
-		var point: Vector3 = enemy.get_aim_point()
-		var to_enemy := point - chest
-		var distance := to_enemy.length()
-		if distance > weapon.air_slash_range or distance < 0.001:
-			continue
-		if aim.dot(to_enemy / distance) < min_dot:
-			continue
-		if not _has_line_of_sight_to(enemy):
-			continue
-
-		var push := Vector3(aim.x, 0.0, aim.z)
+	for enemy in _line_of_sight_targets(report):
+		var push := Vector3(_air_slash_dir.x, 0.0, _air_slash_dir.z)
 		if push.length_squared() < 0.001:
 			push = _flat_dir_to(enemy.global_position)
 		enemy.apply_hit(
@@ -1542,6 +1453,7 @@ func _update_attack(delta: float) -> void:
 		AttackPhase.WINDUP:
 			_attack_phase = AttackPhase.ACTIVE
 			_attack_timer = weapon.finisher_active if _attack_index == 2 else weapon.light_active
+			_attack_dir = _attack_forward()
 			_sync_hit_zone()
 			_perform_hit()
 		AttackPhase.ACTIVE:
@@ -1568,11 +1480,12 @@ func _perform_hit() -> void:
 		return
 
 	var weapon := _active_weapon
-	var reach := weapon.finisher_range if _attack_index == 2 else weapon.light_range
-	var enemies := _enemies_in_range(
-		reach,
-		FINISHER_MIN_DOT if _attack_index == 2 else LIGHT_MIN_DOT
+	var attack := HitZone.WeaponAttack.FINISHER if _attack_index == 2 \
+		else HitZone.WeaponAttack.LIGHT
+	var report := hit_zone.query_weapon_attack(
+		weapon, attack, _attack_dir, _enemy_targets()
 	)
+	var enemies := _line_of_sight_targets(report)
 
 	if _attack_index < 2:
 		var nearest := _best_aim_target(enemies)
@@ -1863,51 +1776,22 @@ func _flat_dir_to(point: Vector3) -> Vector3:
 	return dir.normalized()
 
 
-func _enemies_in_range(radius: float, min_dot: float) -> Array:
+## The player's target set. HitZone filters this set for alive bodies and
+## excludes the zone's owner; the attack code still checks line of sight.
+func _enemy_targets() -> Array:
+	return get_tree().get_nodes_in_group("enemies")
+
+
+## Applies the attack code's line-of-sight rule to an ordered HitZone report.
+func _line_of_sight_targets(report: Array[Dictionary]) -> Array:
 	var found: Array = []
-	var forward := _attack_forward()
-	var hits := _shape_query(radius)
-	for hit in hits:
-		var enemy = hit.get("collider")
+	for entry in report:
+		var enemy = entry.get("collider")
 		if enemy == null or not enemy.has_method("apply_hit"):
 			continue
-		if not _in_vertical_band(enemy):
-			continue
-		if not _has_line_of_sight_to(enemy):
-			continue
-		var dir := _flat_dir_to(enemy.global_position)
-		if forward.dot(dir) >= min_dot:
+		if _has_line_of_sight_to(enemy):
 			found.append(enemy)
 	return found
-
-
-func _enemies_in_radius(radius: float) -> Array:
-	var found: Array = []
-	for hit in _shape_query(radius):
-		var enemy = hit.get("collider")
-		if enemy == null or not enemy.has_method("apply_hit"):
-			continue
-		if not _in_vertical_band(enemy):
-			continue
-		if not _has_line_of_sight_to(enemy):
-			continue
-		found.append(enemy)
-	return found
-
-
-## Unfiltered sphere query, used by the air slash which aims in full 3D and
-## therefore does not use the grounded vertical band.
-func _raw_enemies_in_radius(radius: float, center: Vector3) -> Array:
-	var found: Array = []
-	for hit in _shape_query_at(center, radius):
-		var enemy = hit.get("collider")
-		if enemy != null and enemy.has_method("apply_hit"):
-			found.append(enemy)
-	return found
-
-
-func _in_vertical_band(enemy: Node3D) -> bool:
-	return absf(enemy.global_position.y - global_position.y) <= vertical_hit_band
 
 
 ## Player attacks check world geometry at strike time so cover and floors
@@ -1919,16 +1803,6 @@ func _has_line_of_sight_to(enemy: Node3D) -> bool:
 	query.collide_with_bodies = true
 	query.collide_with_areas = false
 	return get_world_3d().direct_space_state.intersect_ray(query).is_empty()
-
-
-## Enemies whose root is inside the radius, not merely touching the query
-## sphere. Radial and arc skills use this so their listed range is the range.
-func _enemies_within(radius: float) -> Array:
-	var found: Array = []
-	for enemy in _enemies_in_radius(radius):
-		if global_position.distance_to(enemy.global_position) <= radius:
-			found.append(enemy)
-	return found
 
 
 ## Picks the in-range enemy closest to the centre reticle. Falls back to the
@@ -1972,23 +1846,6 @@ func _aim_perpendicular(point: Vector3, origin: Vector3, dir: Vector3) -> float:
 	if along <= 0.0:
 		return INF
 	return (to_point - dir * along).length()
-
-
-func _shape_query(radius: float) -> Array:
-	return _shape_query_at(global_position + Vector3.UP * CHEST_HEIGHT, radius)
-
-
-func _shape_query_at(center: Vector3, radius: float) -> Array:
-	var space := get_world_3d().direct_space_state
-	var params := PhysicsShapeQueryParameters3D.new()
-	var sphere := SphereShape3D.new()
-	sphere.radius = radius
-	params.shape = sphere
-	params.transform = Transform3D(Basis(), center)
-	params.collision_mask = ENEMY_LAYER
-	params.collide_with_bodies = true
-	params.collide_with_areas = false
-	return space.intersect_shape(params, 32)
 
 
 func _rotate_visual_toward(dir: Vector3, delta: float) -> void:
@@ -2182,6 +2039,11 @@ func is_airborne() -> bool:
 
 func get_aim_point() -> Vector3:
 	return global_position + Vector3.UP * CHEST_HEIGHT
+
+
+## The vertical slice an attack shape may reach, read by HitZone.
+func get_vertical_hit_band() -> float:
+	return vertical_hit_band
 
 
 func _die() -> void:

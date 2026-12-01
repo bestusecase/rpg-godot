@@ -13,8 +13,6 @@ signal aggro_changed(active: bool)
 enum State { CHASE, WINDUP, ACTIVE, RECOVER, STUN, CARRIED, DEAD, IDLE, RETURN }
 
 const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
-## The small buffer between attack_range and the actual swing reach.
-const REACH_PADDING := 0.45
 
 @export_group("Stats")
 @export var max_health: float = 80.0
@@ -384,7 +382,7 @@ func _tick_chase(delta: float) -> void:
 	var flat_distance := _flat_distance_to_target()
 	var vertical_gap := absf(target.global_position.y - global_position.y)
 	var move_dir := _path_dir_to(target.global_position)
-	var can_reach := flat_distance <= attack_range + REACH_PADDING \
+	var can_reach := flat_distance <= attack_range + HitZone.ENEMY_REACH_PADDING \
 		and vertical_gap <= vertical_hit_band \
 		and _has_line_of_sight()
 
@@ -415,7 +413,7 @@ func _tick_windup(delta: float) -> void:
 	if state_timer <= 0.0:
 		state = State.ACTIVE
 		state_timer = active_time
-		hit_zone.show_half_cylinder(attack_range + REACH_PADDING, vertical_hit_band, _facing_dir())
+		_sync_hit_zone()
 		_strike()
 		_swing_weapon()
 		_set_telegraph(false)
@@ -428,7 +426,7 @@ func _tick_active(delta: float) -> void:
 	if state_timer <= 0.0:
 		state = State.RECOVER
 		state_timer = recovery_time
-		hit_zone.hide_zone()
+		_sync_hit_zone()
 
 
 func _tick_recover(delta: float) -> void:
@@ -464,16 +462,12 @@ func _start_windup() -> void:
 func _strike() -> void:
 	if not _target_is_alive():
 		return
-	var dir := _flat_dir_to_target()
-	var distance := _flat_distance_to_target()
-	var facing := _facing_dir()
-	var vertical_gap := absf(target.global_position.y - global_position.y)
-
-	if distance <= attack_range + REACH_PADDING \
-		and facing.dot(dir) >= 0.0 \
-		and vertical_gap <= vertical_hit_band \
-		and _has_line_of_sight():
-		target.take_damage(damage, global_position)
+	var report := hit_zone.query_enemy_swing(_facing_dir(), [target])
+	if report.is_empty():
+		return
+	if not _has_line_of_sight():
+		return
+	target.take_damage(damage, global_position)
 
 
 func _separation() -> Vector3:
@@ -509,7 +503,10 @@ func _facing_dir() -> Vector3:
 
 
 func _sync_hit_zone() -> void:
-	hit_zone.visible = not _dead and state == State.ACTIVE
+	if _dead or state != State.ACTIVE:
+		hit_zone.hide_zone()
+		return
+	hit_zone.show_enemy_swing(_facing_dir())
 
 
 func _flat_dir_to_target() -> Vector3:
@@ -570,6 +567,16 @@ func get_post_position() -> Vector3:
 func get_aim_point() -> Vector3:
 	var center_height: float = clampf(body_height * 0.5, 0.5, 1.2)
 	return global_position + Vector3.UP * center_height
+
+
+## The vertical slice an attack shape may reach, read by HitZone.
+func get_vertical_hit_band() -> float:
+	return vertical_hit_band
+
+
+## The enemy's listed melee reach, read by HitZone before adding its padding.
+func get_attack_range() -> float:
+	return attack_range
 
 
 func is_aggroed() -> bool:

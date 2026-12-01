@@ -37,6 +37,7 @@ func _run() -> void:
 	await _test_reticle_targeting()
 	await _test_brute_stun_rules()
 	await _test_dash_carry()
+	await _test_dash_forward_only()
 	await _test_dash_down_aim()
 	await _test_dash_brute_exclusion()
 	await _test_repulse()
@@ -51,6 +52,7 @@ func _run() -> void:
 	await _test_dodge_charges()
 	await _test_health_regen()
 	await _test_enemy_attack()
+	await _test_enemy_friendly_fire()
 	await _test_enemy_hit_zones()
 	await _test_jump()
 	await _test_double_jump_reset()
@@ -91,6 +93,7 @@ func _run() -> void:
 	await _test_awareness_leash_return()
 	await _test_vertical_return_to_post()
 	await _test_attack_cover()
+	await _test_enemy_attack_cover()
 	await _test_dash_carry_wall_block()
 	await _test_dash_carry_tier_edge()
 	await _test_enemy_vertical_band()
@@ -266,10 +269,23 @@ func _test_light_hit_zones() -> void:
 	var seen := await _await_hit_zone(player, true, 0.4)
 	_check(seen, "light 1 shows the zone during active frames")
 	if seen:
-		var bounds: AABB = zone.mesh.get_aabb()
+		var weapon: WeaponDef = player.get_active_weapon()
+		var shape: Dictionary = zone.get_shape_description()
 		_check(
-			absf(-bounds.position.z - player.get_active_weapon().light_range) < 0.05,
+			int(shape.get("kind", -1)) == HitZone.ShapeKind.SPHERE_SECTOR,
+			"light zone reports its sphere sector"
+		)
+		_check(
+			is_equal_approx(float(shape.get("radius", 0.0)), weapon.light_range),
 			"light zone reaches 2.4 m forward"
+		)
+		_check(
+			absf(float(shape.get("arc_degrees", 0.0)) - 168.5) < 0.05,
+			"light zone uses the written sector angle"
+		)
+		_check(
+			is_equal_approx(float(shape.get("band", 0.0)), player.vertical_hit_band),
+			"light zone reports its vertical band"
 		)
 	var hidden := await _await_hit_zone(player, false, 0.4)
 	_check(hidden, "light 1 hides the zone after active frames")
@@ -292,10 +308,15 @@ func _test_light_hit_zones() -> void:
 	seen = await _await_hit_zone(player, true, 0.7)
 	_check(seen, "finisher shows the zone during active frames")
 	if seen:
-		var bounds: AABB = zone.mesh.get_aabb()
+		var weapon: WeaponDef = player.get_active_weapon()
+		var shape: Dictionary = zone.get_shape_description()
 		_check(
-			absf(-bounds.position.z - player.get_active_weapon().finisher_range) < 0.05,
+			is_equal_approx(float(shape.get("radius", 0.0)), weapon.finisher_range),
 			"finisher zone reaches 3.2 m forward"
+		)
+		_check(
+			absf(float(shape.get("arc_degrees", 0.0)) - 191.5) < 0.05,
+			"finisher zone uses the written sector angle"
 		)
 	hidden = await _await_hit_zone(player, false, 0.4)
 	_check(hidden, "finisher hides the zone after active frames")
@@ -434,6 +455,30 @@ func _test_dash_carry() -> void:
 	await _press("skill_1")
 	await _wait(0.15)
 	_check(player.global_position.distance_to(before) < 0.5, "dash cannot fire during cooldown")
+
+
+## The intentional behavior change: the dash telegraphs and damages only its
+## forward half. An enemy inside the contact sphere but behind the player must
+## survive.
+func _test_dash_forward_only() -> void:
+	await _reset_all()
+	var front: Node = _enemy("Grunt2")
+	var behind: Node = _enemy("Grunt3")
+	_park_all_except([front, behind])
+	_stage_enemy(front, Vector3(0.0, 0.05, -1.0))
+	_stage_enemy(behind, Vector3(0.0, 0.05, 1.0))
+	player.global_position = Vector3(0.0, 0.05, 0.0)
+	player.velocity = Vector3.ZERO
+	player.camera_yaw.rotation.y = 0.0
+	player.camera_pitch.rotation.x = 0.0
+	player._skill_cooldowns[0] = 0.0
+	await _wait(0.1)
+
+	await _press("skill_1")
+	await _wait(0.7)
+
+	_check(front.health == 55.0, "dash hits the enemy in its forward half")
+	_check(behind.health == 80.0, "dash no longer hits the enemy behind it")
 
 
 func _test_dash_down_aim() -> void:
@@ -641,6 +686,49 @@ func _test_enemy_attack() -> void:
 	player.health = 100.0
 
 
+## The enemy swing asks HitZone for its player target only. A bystander enemy
+## inside the same volume must never take damage.
+func _test_enemy_friendly_fire() -> void:
+	await _reset_all()
+	var attacker: Node = _enemy("Grunt1")
+	var bystander: Node = _enemy("Grunt2")
+	_park_all_except([attacker, bystander])
+	_stage_enemy(attacker, Vector3(0.0, 0.05, -1.4), EnemyScript.State.WINDUP, true)
+	attacker.state_timer = 0.05
+	attacker.attack_cd = 0.0
+	_stage_enemy(bystander, Vector3(0.0, 0.05, -2.2))
+	player.global_position = Vector3(0.0, 0.05, -3.0)
+	player.velocity = Vector3.ZERO
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	await _wait(0.35)
+
+	_check(player.health == 84.0, "the enemy swing damages the player")
+	_check(bystander.health == 80.0, "the enemy swing cannot hit another enemy")
+	attacker.set_physics_process(false)
+	player.health = 100.0
+	await _reset_all()
+
+
+## Cover still blocks the enemy swing even when the player is inside its reach.
+func _test_enemy_attack_cover() -> void:
+	await _reset_all()
+	var grunt: Node = _enemy("Grunt1")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(12.0, 0.05, 21.1), EnemyScript.State.WINDUP, true)
+	grunt.state_timer = 0.05
+	grunt.attack_cd = 0.0
+	player.global_position = Vector3(12.0, 0.05, 18.9)
+	player.velocity = Vector3.ZERO
+	player.health = 100.0
+	player._invuln_timer = 0.0
+	await _wait(0.35)
+
+	_check(player.health == 100.0, "a pillar blocks the enemy swing")
+	grunt.set_physics_process(false)
+	await _reset_all()
+
+
 func _test_enemy_hit_zones() -> void:
 	await _reset_all()
 	var grunt: Node = _enemy("Grunt1")
@@ -656,9 +744,18 @@ func _test_enemy_hit_zones() -> void:
 	_check(seen, "grunt shows its half-cylinder during ACTIVE")
 	var grunt_width := 0.0
 	if seen:
-		grunt_width = zone.mesh.get_aabb().size.x
+		var shape: Dictionary = zone.get_shape_description()
+		grunt_width = float(shape.get("radius", 0.0)) * 2.0
 		var expected: float = 2.0 * (grunt.attack_range + 0.45)
+		_check(
+			int(shape.get("kind", -1)) == HitZone.ShapeKind.HALF_CYLINDER,
+			"grunt zone reports its half-cylinder"
+		)
 		_check(absf(grunt_width - expected) < 0.05, "grunt zone matches its reach (%.2f)" % grunt_width)
+		_check(
+			is_equal_approx(float(shape.get("band", 0.0)), grunt.vertical_hit_band),
+			"grunt zone reports its vertical band"
+		)
 	var hidden := await _await_hit_zone(grunt, false, 1.0)
 	_check(hidden, "grunt hides its zone after ACTIVE")
 	grunt.set_physics_process(false)
@@ -676,7 +773,8 @@ func _test_enemy_hit_zones() -> void:
 	seen = await _await_hit_zone(brute, true, 1.0)
 	_check(seen, "brute shows its half-cylinder during ACTIVE")
 	if seen:
-		var brute_width: float = zone.mesh.get_aabb().size.x
+		var shape: Dictionary = zone.get_shape_description()
+		var brute_width: float = float(shape.get("radius", 0.0)) * 2.0
 		var expected: float = 2.0 * (brute.attack_range + 0.45)
 		_check(absf(brute_width - expected) < 0.05, "brute zone matches its reach (%.2f)" % brute_width)
 		_check(brute_width > grunt_width, "brute zone is wider than the grunt zone")
@@ -798,8 +896,10 @@ func _test_jump_slam() -> void:
 	await _reset_all()
 	var in_line: Node = _enemy("Grunt2")
 	var off_line: Node = _enemy("Grunt3")
+	var beyond: Node = _enemy("Grunt4")
 	_arm_enemy(in_line, Vector3(0.0, 0.05, -2.5), 80.0, false)
 	_arm_enemy(off_line, Vector3(2.5, 0.05, -2.5), 80.0, false)
+	_arm_enemy(beyond, Vector3(0.0, 0.05, -6.2), 80.0, false)
 	await _wait(0.1)
 
 	var start: Vector3 = player.global_position
@@ -810,6 +910,7 @@ func _test_jump_slam() -> void:
 	_check(drift < 0.2, "ground slam keeps x/z planted (drift %.2f)" % drift)
 	_check(in_line.health == 50.0, "ground slam hits the line for 30 (got %.1f)" % in_line.health)
 	_check(off_line.health == 80.0, "ground slam misses the off-line enemy")
+	_check(beyond.health == 80.0, "ground slam misses beyond its corridor")
 	_check(player.is_on_floor(), "ground slam returns to the floor")
 	_check(player._skill_cooldowns[3] > 3.0, "slam cooldown starts on press")
 	var rest_height: float = player.global_position.y
@@ -897,11 +998,19 @@ func _test_skill_hit_zones() -> void:
 	var seen := await _await_hit_zone(player, true, 0.1)
 	_check(seen, "dash shows its zone while travelling")
 	if seen:
-		var bounds: AABB = zone.mesh.get_aabb()
-		_check(absf(bounds.size.x - 2.4) < 0.05, "dash zone is 2.4 m wide")
+		var skill: SkillDef = player.skill_set.skills[0]
+		var shape: Dictionary = zone.get_shape_description()
 		_check(
-			bounds.end.z <= 0.05 and absf(-bounds.position.z - player.skill_set.skills[0].dash_hit_radius) < 0.05,
+			is_equal_approx(float(shape.get("radius", 0.0)), skill.dash_hit_radius),
+			"dash zone is 2.4 m wide"
+		)
+		_check(
+			is_equal_approx(float(shape.get("arc_degrees", 0.0)), 180.0),
 			"dash zone covers only the forward half"
+		)
+		_check(
+			is_equal_approx(float(shape.get("band", 0.0)), player.vertical_hit_band),
+			"dash zone reports its vertical band"
 		)
 	var hidden := await _await_hit_zone(player, false, 0.6)
 	_check(hidden, "dash hides its zone at the endpoint")
@@ -915,10 +1024,20 @@ func _test_skill_hit_zones() -> void:
 	seen = await _await_hit_zone(player, true, 0.6)
 	_check(seen, "repulse shows its zone during active frames")
 	if seen:
-		var bounds: AABB = zone.mesh.get_aabb()
-		_check(absf(bounds.size.x - 6.4) < 0.05, "repulse zone is 6.4 m wide")
-		_check(absf(bounds.size.z - 6.4) < 0.05, "repulse zone is 6.4 m deep")
-		_check(absf(bounds.size.y - 2.4) < 0.05, "repulse zone is clipped to the 2.4 m band")
+		var skill: SkillDef = player.skill_set.skills[1]
+		var shape: Dictionary = zone.get_shape_description()
+		_check(
+			is_equal_approx(float(shape.get("radius", 0.0)), skill.radius),
+			"repulse zone reaches 3.2 m"
+		)
+		_check(
+			is_equal_approx(float(shape.get("arc_degrees", 0.0)), 360.0),
+			"repulse zone is the full circle"
+		)
+		_check(
+			is_equal_approx(float(shape.get("band", 0.0)), player.vertical_hit_band),
+			"repulse zone is clipped to the vertical band"
+		)
 	hidden = await _await_hit_zone(player, false, 0.5)
 	_check(hidden, "repulse hides the zone after active frames")
 
@@ -930,8 +1049,16 @@ func _test_skill_hit_zones() -> void:
 	seen = await _await_hit_zone(player, true, 0.7)
 	_check(seen, "overhead shows its zone during active frames")
 	if seen:
-		var bounds: AABB = zone.mesh.get_aabb()
-		_check(absf(bounds.size.x - 5.6) < 0.05, "overhead zone is the full 2.8 m sphere")
+		var skill: SkillDef = player.skill_set.skills[2]
+		var shape: Dictionary = zone.get_shape_description()
+		_check(
+			is_equal_approx(float(shape.get("radius", 0.0)), skill.range),
+			"overhead zone is the full 2.8 m candidate sphere"
+		)
+		_check(
+			is_equal_approx(float(shape.get("arc_degrees", 0.0)), 360.0),
+			"overhead zone is the full circle"
+		)
 	hidden = await _await_hit_zone(player, false, 0.5)
 	_check(hidden, "overhead hides the zone after active frames")
 
@@ -944,9 +1071,30 @@ func _test_skill_hit_zones() -> void:
 	seen = await _await_hit_zone(player, true, 0.9)
 	_check(seen, "jump slam shows its zone on impact")
 	if seen:
-		var bounds: AABB = zone.mesh.get_aabb()
-		_check(absf(bounds.size.x - 2.4) < 0.05, "slam zone is 2.4 m wide")
-		_check(absf(bounds.size.z - 5.0) < 0.05, "slam zone is 5.0 m long")
+		var skill: SkillDef = player.skill_set.skills[3]
+		var shape: Dictionary = zone.get_shape_description()
+		_check(
+			int(shape.get("kind", -1)) == HitZone.ShapeKind.BOX,
+			"slam zone reports its box"
+		)
+		_check(
+			is_equal_approx(float(shape.get("width", 0.0)), skill.line_width),
+			"slam zone is 2.4 m wide"
+		)
+		_check(
+			is_equal_approx(float(shape.get("length", 0.0)), skill.line_length),
+			"slam zone is 5.0 m long"
+		)
+		_check(
+			is_equal_approx(
+				float(shape.get("height", 0.0)), 3.0
+			),
+			"slam zone reports its full box height"
+		)
+		_check(
+			is_equal_approx(float(shape.get("band", 0.0)), player.vertical_hit_band),
+			"slam zone reports its vertical band"
+		)
 	hidden = await _await_hit_zone(player, false, 0.5)
 	_check(hidden, "jump slam hides the zone after impact")
 	await _wait(0.4)
@@ -960,9 +1108,16 @@ func _test_skill_hit_zones() -> void:
 	seen = await _await_hit_zone(player, true, 0.9)
 	_check(seen, "charged sweep shows its zone after the charge")
 	if seen:
-		var bounds: AABB = zone.mesh.get_aabb()
-		_check(absf(bounds.size.x - 8.0) < 0.1, "charged sweep zone is 8 m wide")
-		_check(absf(-bounds.position.z - 4.0) < 0.1, "charged sweep zone reaches 4 m forward")
+		var skill: SkillDef = player.skill_set.skills[4]
+		var shape: Dictionary = zone.get_shape_description()
+		_check(
+			is_equal_approx(float(shape.get("radius", 0.0)), skill.range),
+			"charged sweep zone reaches 4 m"
+		)
+		_check(
+			is_equal_approx(float(shape.get("arc_degrees", 0.0)), skill.arc_degrees),
+			"charged sweep zone uses its written arc"
+		)
 	hidden = await _await_hit_zone(player, false, 0.5)
 	_check(hidden, "charged sweep hides the zone after active frames")
 
@@ -1488,8 +1643,27 @@ func _test_air_slash_hit_zone() -> void:
 	if seen:
 		var forward: Vector3 = -zone.global_transform.basis.z
 		_check(forward.dot(aim) > 0.99, "air slash zone follows the 3D aim")
-		var bounds: AABB = zone.mesh.get_aabb()
-		_check(bounds.size.y > 2.4, "air slash zone is not clipped to the ground band")
+		var weapon: WeaponDef = player.get_active_weapon()
+		var shape: Dictionary = zone.get_shape_description()
+		_check(
+			int(shape.get("kind", -1)) == HitZone.ShapeKind.CONE,
+			"air slash zone reports its 3D cone"
+		)
+		_check(
+			is_equal_approx(float(shape.get("radius", 0.0)), weapon.air_slash_range),
+			"air slash zone reports its radius"
+		)
+		_check(
+			is_equal_approx(
+				float(shape.get("arc_degrees", 0.0)),
+				weapon.air_slash_arc_degrees
+			),
+			"air slash zone reports its arc"
+		)
+		_check(
+			not shape.has("band"),
+			"air slash zone is not clipped to the ground band"
+		)
 	var hidden := await _await_hit_zone(player, false, 0.4)
 	_check(hidden, "air slash hides the zone after active frames")
 	await _wait(1.0)
@@ -1534,9 +1708,10 @@ func _test_overlapping_hit_zone_owner() -> void:
 	var zone: Node = player.get_node("HitZone")
 	_check(zone.visible, "overlapping attacks keep a hit zone visible")
 	if zone.visible:
-		var bounds: AABB = zone.mesh.get_aabb()
+		var shape: Dictionary = zone.get_shape_description()
 		_check(
-			absf(-bounds.position.z - weapon.light_range) < 0.05,
+			int(shape.get("kind", -1)) == HitZone.ShapeKind.SPHERE_SECTOR
+				and is_equal_approx(float(shape.get("radius", 0.0)), weapon.light_range),
 			"overlap shows the ground light sphere instead of the air slash cone"
 		)
 
@@ -1667,6 +1842,16 @@ func _test_arrow_projectile() -> void:
 	await _press("attack")
 	_check(grunt.health == 80.0, "an arrow at 10 m has not landed immediately (hp=%.1f)" % grunt.health)
 	_check(get_tree().get_nodes_in_group("arrows").size() > 0, "the arrow travels as a visible projectile")
+	var flying_arrow = get_tree().get_first_node_in_group("arrows")
+	var arrow_zone: Node = flying_arrow.get_node_or_null("HitZone")
+	_check(arrow_zone != null, "a flying arrow owns a query-only HitZone")
+	if arrow_zone != null:
+		_check(not arrow_zone.visible, "the arrow's HitZone never draws")
+		var shape: Dictionary = arrow_zone.get_shape_description()
+		_check(
+			int(shape.get("kind", -1)) == HitZone.ShapeKind.PATH,
+			"the arrow's HitZone reports its swept path"
+		)
 	await _wait(0.25)
 	_check(grunt.health == 70.0, "a bow light deals 10 after travel time (hp=%.1f)" % grunt.health)
 
@@ -1961,6 +2146,24 @@ func _test_arrow_storm() -> void:
 	_check(not hud.aim_prompt.visible, "the aiming prompt hides after placement")
 	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "placement creates one world-owned zone")
 	_check(player._skill_cooldowns[2] > 13.0, "storm cooldown starts on placement (%.1f)" % player._skill_cooldowns[2])
+	var storm = get_tree().get_first_node_in_group("arrow_storms")
+	var storm_zone: Node = storm.get_node_or_null("HitZone")
+	_check(storm_zone != null, "the storm owns a HitZone child")
+	if storm_zone != null:
+		_check(storm_zone.visible, "the storm draws its own volume")
+		var shape: Dictionary = storm_zone.get_shape_description()
+		_check(
+			int(shape.get("kind", -1)) == HitZone.ShapeKind.CYLINDER,
+			"the storm reports a cylinder shape"
+		)
+		_check(
+			is_equal_approx(float(shape.get("radius", 0.0)), 5.0),
+			"the storm cylinder keeps its 5 m radius"
+		)
+		_check(
+			is_equal_approx(float(shape.get("height_band", 0.0)), 1.5),
+			"the storm cylinder keeps its 1.5 m height band"
+		)
 	await _wait(0.15)
 	_check(near.health == 73.0, "the first storm tick deals 7 (hp=%.1f)" % near.health)
 	_check(get_tree().get_nodes_in_group("storm_arrows").size() > 0, "cosmetic falling arrows appear")
@@ -2649,6 +2852,11 @@ func _test_storm_persists_through_death() -> void:
 	_check(arena.ended, "player death ends the local run")
 	_check(not get_tree().paused, "player death keeps the shared simulation running")
 	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm survives player death")
+	var storm_zone = get_tree().get_first_node_in_group("arrow_storms").get_node_or_null("HitZone")
+	_check(
+		storm_zone != null and storm_zone.visible,
+		"the storm cylinder stays visible after player death"
+	)
 	Engine.time_scale = 1.0
 	await _wait(0.2)
 	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm keeps existing while the world runs")

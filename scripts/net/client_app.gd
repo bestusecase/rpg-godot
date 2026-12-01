@@ -9,6 +9,7 @@ var client: NetworkClient
 var connect_url := ""
 var rejected := false
 var hud: Hud
+var projectile_presentation: ClientProjectilePresentation
 ## One automatic resume attempt per process, using the ephemeral token from the
 ## last welcome. A second drop ends the process instead of looping.
 var reconnect_attempted := false
@@ -40,6 +41,11 @@ func _ready() -> void:
 	client = NetworkClient.new()
 	client.client_name = _name_from_args()
 	add_child(client)
+	# Draw smooth server-owned arrow tracers. The node never resolves hits; it
+	# only samples the authoritative interpolation and predicted launch model.
+	projectile_presentation = ClientProjectilePresentation.new()
+	projectile_presentation.client = client
+	add_child(projectile_presentation)
 	client.joined.connect(_on_joined)
 	client.rejected.connect(_on_rejected)
 	client.disconnected.connect(_on_disconnected)

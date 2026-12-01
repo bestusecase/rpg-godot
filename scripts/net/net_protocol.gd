@@ -97,6 +97,19 @@ const INPUT_MAX_TICK_AHEAD := 240
 const INPUT_MAX_SEQ_AHEAD := 600
 const INPUT_MAX_BUTTONS := 1023
 const INPUT_LOOK_LIMIT := TAU * 4.0
+## Outcome fields that never belong in an intent command. A client may press
+## attack, but the server alone resolves the arrow, its first hit, and damage.
+const UNTRUSTED_INPUT_KEYS := [
+	"hit",
+	"hit_id",
+	"hit_ids",
+	"damage",
+	"damages",
+	"target",
+	"targets",
+	"killed",
+	"authoritative",
+]
 
 ## Button bits shared by the client command builder and the server-side
 ## PlayerInputState. Sprint is a held modifier; dodge is the same physical
@@ -278,6 +291,12 @@ static func validate_input_command(
 	for key in ["pos", "position", "server_pos", "client_pos"]:
 		if command.has(key):
 			return "untrusted_position"
+	# The same applies to a pre-resolved projectile outcome. The dedicated
+	# server owns travel, cover, the first hit, and damage; an intent command
+	# carrying a hit id, target, or damage value is rejected outright.
+	for key in UNTRUSTED_INPUT_KEYS:
+		if command.has(key):
+			return "untrusted_outcome"
 
 	var tick_value: Variant = command.get("tick", -1)
 	if typeof(tick_value) != TYPE_INT and typeof(tick_value) != TYPE_FLOAT:
@@ -608,10 +627,13 @@ static func actor_event(event: String, record: Dictionary, rejoin := false) -> D
 	return message
 
 
-## Reliable authoritative combat event. `event` is `swing`, `damage`, or
-## `death`. These are additive within protocol 1: a client that does not know
-## the type ignores it, and every field is plain identity/damage data.
-const COMBAT_EVENTS := ["swing", "damage", "death"]
+## Reliable authoritative combat event. `event` is `swing`, `damage`, `death`,
+## or `projectile`. A `projectile` event is the server-owned launch of a bow
+## arrow: it carries the stable actor id, the shooter, the content id, and the
+## spawn position/velocity so clients can start a smooth tracer immediately.
+## These are additive within protocol 1: a client that does not know the type
+## ignores it, and every field is plain identity/damage data.
+const COMBAT_EVENTS := ["swing", "damage", "death", "projectile"]
 
 
 static func combat_event(event: String, fields: Dictionary = {}) -> Dictionary:

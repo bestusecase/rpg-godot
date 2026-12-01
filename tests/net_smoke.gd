@@ -38,6 +38,7 @@ func _run() -> void:
 	_test_prediction_reconciliation()
 	_test_presence_model()
 	_test_character_protocol()
+	_test_reconnect_protocol()
 
 
 func _test_rate_targets() -> void:
@@ -200,6 +201,30 @@ func _test_actor_registry() -> void:
 	var third := registry.register(NetProtocol.ACTOR_KIND_STORM, ArrowStorm.new())
 	_check(third.actor_id == 3, "despawned actor IDs are never reused")
 	_check(registry.last_issued_id() == 3, "the registry reports the last issued ID")
+
+	# Reconnect grace reserves the exact identity for the same logical actor.
+	var released := registry.release_for_reconnect(third.actor_id)
+	_check(released != null, "a disconnect can release an actor for reconnect")
+	_check(
+		registry.has_reconnect_reservation(third.actor_id)
+			and not registry.has_actor(third.actor_id),
+		"a reserved ID is inactive but still owned by its character"
+	)
+	var next := registry.register(NetProtocol.ACTOR_KIND_STORM, ArrowStorm.new())
+	_check(next.actor_id == 4, "a reserved ID is never handed to a different actor")
+	var restored := registry.reattach(
+		third.actor_id, NetProtocol.ACTOR_KIND_STORM, third.node
+	)
+	_check(
+		restored != null and restored.actor_id == third.actor_id,
+		"reattach restores the reserved identity"
+	)
+	_check(
+		not registry.has_reconnect_reservation(third.actor_id),
+		"reattaching consumes the reservation"
+	)
+	registry.unregister(third.actor_id)
+	next.node.free()
 
 	_check(NetProtocol.validate_actor_record({}) != "", "records without actor_id are rejected")
 	var node_named := record.duplicate(true)
@@ -743,6 +768,54 @@ func _test_character_protocol() -> void:
 	_check(cleaned["dodge_charges"] == 64, "dodge charges are clamped to the documented maximum")
 	for transient in ["combo_index", "animation", "input_buffer"]:
 		_check(not cleaned.has(transient), "transient '%s' never crosses the persistence seam" % transient)
+
+
+## Ephemeral reconnect capability and reserved-identity resume (#89). The
+## protocol stays additive within version 1.
+func _test_reconnect_protocol() -> void:
+	_check(NetProtocol.RECONNECT_GRACE_MS == 10_000, "the reconnect grace contract is ten seconds")
+	var token := NetProtocol.generate_reconnect_token()
+	_check(token.length() == 64, "a reconnect token carries 256 bits as hex")
+	_check(
+		NetProtocol.generate_reconnect_token() != token,
+		"each reconnect token is fresh"
+	)
+	var hashed := NetProtocol.hash_reconnect_token(token)
+	_check(hashed.length() == 64 and hashed != token, "only a SHA-256 hash is stored for the token")
+
+	var welcome := NetProtocol.welcome(0, 9, 21, {}, token)
+	_check(welcome["reconnect_token"] == token, "welcome carries the owner's reconnect token")
+	_check(
+		int(welcome["reconnect_grace_ms"]) == NetProtocol.RECONNECT_GRACE_MS,
+		"welcome advertises the grace window"
+	)
+	_check(
+		not NetProtocol.welcome(0, 9, 21).has("reconnect_token"),
+		"a welcome without a session omits the reconnect token"
+	)
+
+	var record := NetProtocol.actor(
+		1, NetProtocol.ACTOR_KIND_PLAYER, "player_default",
+		Vector3.ZERO, Vector3.ZERO, true, "normal", 100.0, 100.0
+	)
+	var rejoin := NetProtocol.actor_event("spawn", record, true)
+	_check(rejoin["event"] == "spawn" and bool(rejoin["rejoin"]), "a rejoin spawn is marked")
+	_check(
+		not NetProtocol.actor_event("spawn", record).has("rejoin"),
+		"an ordinary spawn stays unchanged"
+	)
+
+	var registry := ClientActorRegistry.new(100)
+	registry.apply_event(NetProtocol.actor_event("spawn", record), 1000)
+	registry.apply_event(NetProtocol.actor_event("despawn", record), 1010)
+	registry.apply_event(NetProtocol.actor_event("spawn", record, true), 1020)
+	_check(registry.has_actor(1), "a rejoin spawn restores the reserved actor ID")
+	_check(registry.rejoin_spawns == 1, "a rejoin spawn is counted separately")
+	_check(registry.reuse_violations == 0, "a rejoin spawn is not a reuse violation")
+	registry.apply_event(NetProtocol.actor_event("despawn", record), 1030)
+	registry.apply_event(NetProtocol.actor_event("spawn", record), 1040)
+	_check(registry.reuse_violations == 1, "an unmarked old-ID spawn is still a reuse violation")
+	_check(not registry.has_actor(1), "an unmarked reuse is not resurrected")
 
 
 func _check(condition: bool, message: String) -> void:

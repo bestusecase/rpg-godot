@@ -10,6 +10,9 @@ var connect_url := ""
 var rejected := false
 var hud: Hud
 var projectile_presentation: ClientProjectilePresentation
+## One automatic resume attempt per process, using the ephemeral token from the
+## last welcome. A second drop ends the process instead of looping.
+var reconnect_attempted := false
 
 
 func _ready() -> void:
@@ -154,6 +157,22 @@ func _on_disconnected(code: int, reason: String) -> void:
 		"CLIENT DISCONNECTED ",
 		JSON.stringify({"code": code, "reason": reason})
 	)
+	# A dropped connection can use the single-use reconnect token from the last
+	# welcome while the server's ten-second grace window is open. The token is
+	# never printed; a successful welcome rotates it.
+	if (
+		not rejected
+		and not reconnect_attempted
+		and client != null
+		and client.can_reconnect()
+	):
+		reconnect_attempted = true
+		print(
+			"CLIENT RECONNECTING ",
+			JSON.stringify({"grace_ms": client.reconnect_grace_ms})
+		)
+		if client.reconnect() == OK:
+			return
 	get_tree().quit(1 if rejected else 0)
 
 

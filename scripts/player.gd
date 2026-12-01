@@ -154,6 +154,9 @@ var local_control := true
 ## placeholder or a session that is already detaching. Authority still owns the
 ## body's movement and health.
 var targetable := true
+## True for a detached/reserved body that must not take damage even if a stale
+## reference or a same-frame hit reaches it before it leaves the tree.
+var invulnerable := false
 
 ## Replicated control intent for a server-owned slot. When attached, movement,
 ## look, jump, dodge, sprint, attack, and skill actions come from the sequenced
@@ -2277,7 +2280,7 @@ func _register_hit(kind: String) -> void:
 func take_damage(
 	amount: float, _from_position: Vector3 = Vector3.ZERO, cause: String = "combat"
 ) -> void:
-	if state == State.DEAD or _invuln_timer > 0.0:
+	if state == State.DEAD or _invuln_timer > 0.0 or invulnerable:
 		return
 
 	death_cause = cause if not cause.is_empty() else "combat"

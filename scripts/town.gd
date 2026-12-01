@@ -470,6 +470,17 @@ func get_player_spawn_position(slot_id: int) -> Vector3:
 	return PLAYER_SPAWN + PLAYER_SPAWN_OFFSETS[index]
 
 
+## A reconnect may not resume inside the harbour kill plane or outside the
+## playable footprint. The generic ground probe then rejects water and mid-air
+## points, so an unsafe save falls back to the slot spawn instead.
+func _is_reconnect_position_allowed(position: Vector3, _slot_id: int) -> bool:
+	if position.y <= WATER_KILL_Y + 0.01:
+		return false
+	if position.y > CLIFF_HEIGHT * 4.0:
+		return false
+	return absf(position.x) <= WORLD_SIZE.x and absf(position.z) <= WORLD_SIZE.y
+
+
 func _layout_spawns() -> void:
 	if spawn_local_player:
 		spawn_player_slot(0, PLAYER_SPAWN)

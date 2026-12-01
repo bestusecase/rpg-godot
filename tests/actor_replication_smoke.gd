@@ -93,6 +93,9 @@ func _start_world() -> void:
 	_check(town.content != null, "town resolves validated content")
 	server = GameServer.new()
 	server.simulation = town
+	# Keep the reconnect grace short so this replication scenario can prove the
+	# reserved slot is released and refilled by a fresh actor.
+	server.reconnect_grace_ms = 250
 	add_child(server)
 	var error := server.start({
 		"bind": "127.0.0.1",
@@ -488,7 +491,21 @@ func _test_leave_and_reuse(
 				and server.get_player_count() == 3,
 		DEFAULT_TIMEOUT
 	)
-	_check(server.get_player_count() == 3, "leaving client frees its character slot")
+	_check(server.get_player_count() == 3, "leaving client ends its character session")
+	# The slot and stable actor are reserved for the disconnect grace window.
+	# A fresh client cannot take the slot until that window expires.
+	await _wait_until(
+		func() -> bool: return server.get_reconnect_reservation_count() == 0,
+		DEFAULT_TIMEOUT
+	)
+	_check(
+		server.get_reconnect_reservation_count() == 0,
+		"the reserved character slot is released after the grace window"
+	)
+	_check(
+		town.player_slots.size() == 3,
+		"the disconnected body is gone immediately, before the grace expires"
+	)
 	await _wait_until(
 		func() -> bool:
 			if not _all_have_event(remaining, "despawn", leaving_actor):

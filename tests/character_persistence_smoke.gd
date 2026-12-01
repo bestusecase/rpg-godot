@@ -110,21 +110,87 @@ func _start_world() -> void:
 
 
 func _test_entry_rejections() -> void:
-	# Protocol compatibility wins over everything: the store must not even be
-	# asked, so no token is burned and no character exists.
+	# Compatibility wins over everything: the store must not even be asked, so
+	# no token is burned and no character exists. This is the server half of the
+	# current/too-old/too-new/incompatible-content version matrix.
 	var calls_before := store.enter_calls
-	var bad_protocol := await _connect_client("bad-protocol", {
+	var too_old := await _connect_client("too-old-protocol", {
+		"game_token": store.issue_game_token(ACCOUNT),
+		"character_id": AYLA,
+		"protocol": 0,
+	})
+	_check(
+		too_old != null and too_old.rejection_code == "incompatible_protocol",
+		"a too-old protocol is rejected before character entry"
+	)
+	_check(
+		String(too_old.rejection.get("reason", "")) == "client_too_old"
+			and bool(too_old.rejection.get("update_required", false)),
+		"a too-old client receives the update-required reason matrix"
+	)
+	_check(
+		int(too_old.rejection.get("required_protocol", 0)) == NetProtocol.PROTOCOL_VERSION,
+		"the too-old rejection carries the required protocol"
+	)
+	_check(store.enter_calls == calls_before, "the character store is never asked for a too-old protocol")
+	_check(town.player_slots.is_empty(), "a too-old protocol attaches no character")
+	_drop_client(too_old)
+
+	var too_new := await _connect_client("too-new-protocol", {
 		"game_token": store.issue_game_token(ACCOUNT),
 		"character_id": AYLA,
 		"protocol": NetProtocol.PROTOCOL_VERSION + 1,
 	})
 	_check(
-		bad_protocol != null and bad_protocol.rejection_code == "incompatible_protocol",
-		"an incompatible protocol is rejected before character entry"
+		too_new != null and too_new.rejection_code == "incompatible_protocol",
+		"a too-new protocol is rejected before character entry"
 	)
-	_check(store.enter_calls == calls_before, "the character store is never asked for an incompatible protocol")
-	_check(town.player_slots.is_empty(), "an incompatible protocol attaches no character")
-	_drop_client(bad_protocol)
+	_check(
+		String(too_new.rejection.get("reason", "")) == "client_too_new"
+			and bool(too_new.rejection.get("update_required", false)),
+		"a too-new client receives the update-required reason matrix"
+	)
+	_check(store.enter_calls == calls_before, "the character store is never asked for a too-new protocol")
+	_check(town.player_slots.is_empty(), "a too-new protocol attaches no character")
+	_drop_client(too_new)
+
+	var bad_content := await _connect_client("bad-content", {
+		"game_token": store.issue_game_token(ACCOUNT),
+		"character_id": AYLA,
+		"content_sync": true,
+		"content_schema": 2,
+	})
+	_check(
+		bad_content != null and bad_content.rejection_code == "incompatible_content",
+		"an incompatible content schema is rejected before character entry"
+	)
+	_check(
+		String(bad_content.rejection.get("reason", "")) == "content_schema_mismatch"
+			and bool(bad_content.rejection.get("update_required", false)),
+		"an incompatible content client receives the update-required reason matrix"
+	)
+	_check(
+		int(bad_content.rejection.get("required_content_schema", 0)) == 1,
+		"the content rejection carries the required schema"
+	)
+	_check(store.enter_calls == calls_before, "the character store is never asked for incompatible content")
+	_check(town.player_slots.is_empty(), "incompatible content attaches no character")
+	_drop_client(bad_content)
+
+	var stale_content := await _connect_client("stale-content", {
+		"game_token": store.issue_game_token(ACCOUNT),
+		"character_id": AYLA,
+		"content_sync": false,
+		"content_version": "0.0.0",
+	})
+	_check(
+		stale_content != null and stale_content.rejection_code == "incompatible_content"
+			and String(stale_content.rejection.get("reason", "")) == "content_version_mismatch",
+		"a non-syncing stale content version is rejected before character entry"
+	)
+	_check(store.enter_calls == calls_before, "the character store is never asked for stale content")
+	_check(town.player_slots.is_empty(), "stale content attaches no character")
+	_drop_client(stale_content)
 
 	var missing := await _connect_client("missing-token", {"character_id": AYLA})
 	_check(
@@ -162,7 +228,11 @@ func _test_entry_rejections() -> void:
 		"game_token": store.issue_game_token(ACCOUNT),
 		"character_id": AYLA,
 	})
-	_check(first != null, "the first authenticated character joins")
+	_check(
+		first != null and first.state == NetworkClient.State.JOINED
+			and first.character_id == AYLA,
+		"a compatible current client proceeds to character selection normally"
+	)
 	var second := await _connect_client("online-second", {
 		"game_token": store.issue_game_token(ACCOUNT),
 		"character_id": BRAN,

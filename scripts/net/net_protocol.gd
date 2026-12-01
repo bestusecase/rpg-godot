@@ -388,6 +388,148 @@ static func decode(text: String) -> Dictionary:
 	return {"ok": true, "message": message}
 
 
+## Stable reason code a launcher can use to enter its update-required flow.
+## It is carried beside the specific legacy `code` so protocol-1 clients and
+## old tests keep their existing rejection vocabulary.
+const REASON_CODE_UPDATE_REQUIRED := "update_required"
+const UPDATE_REQUIRED_CODES := [
+	"incompatible_protocol",
+	"incompatible_build",
+	"incompatible_content",
+]
+
+
+## Returns true when a rejection code means the client must update rather than
+## retry or fix local state.
+static func is_update_required(code: String) -> bool:
+	return code in UPDATE_REQUIRED_CODES
+
+
+## Evaluates the complete pre-entry compatibility contract. The returned
+## dictionary always has `ok`; a rejection also carries the stable `code`, a
+## specific `reason`, and the version matrix in `extra`. The server calls this
+## before it allocates a slot, consumes a game token, contacts the character
+## store, or issues any state.
+##
+## `expected_content_schema` is the active pack schema this server speaks. Zero
+## disables the content gate for a server without a validated pack.
+## `server_content_version` is the active pack's opaque version. A client that
+## declares `content_sync` may catch up through the #107 transfer, so only its
+## supported schema is a hard gate. A client that declines sync must already
+## report the active version.
+static func evaluate_hello(
+	message: Dictionary,
+	expected_protocol: int = PROTOCOL_VERSION,
+	expected_build: String = BUILD_VERSION,
+	expected_content_schema: int = 0,
+	server_content_version: String = ""
+) -> Dictionary:
+	if String(message.get("t", "")) != "hello":
+		return _hello_failure("handshake_required", "")
+	var protocol: Variant = message.get("protocol")
+	if typeof(protocol) != TYPE_INT and typeof(protocol) != TYPE_FLOAT:
+		return _hello_failure("bad_hello", "")
+	var client_protocol := int(protocol)
+	if client_protocol != expected_protocol:
+		var protocol_reason := (
+			"client_too_old" if client_protocol < expected_protocol else "client_too_new"
+		)
+		return _hello_failure("incompatible_protocol", protocol_reason, {
+			"update_required": true,
+			"reason_code": REASON_CODE_UPDATE_REQUIRED,
+			"required_protocol": expected_protocol,
+			"allowed_protocol": {"min": expected_protocol, "max": expected_protocol},
+			"server_protocol": expected_protocol,
+			"client_protocol": client_protocol,
+			"required_build": expected_build,
+			"server_build": expected_build,
+			"client_build": str(message.get("build", "")),
+			"required_content_schema": expected_content_schema,
+			"server_content_version": server_content_version,
+		})
+
+	var build: Variant = message.get("build")
+	if typeof(build) != TYPE_STRING or String(build).is_empty():
+		return _hello_failure("bad_hello", "")
+	var client_build := String(build)
+	if client_build != expected_build:
+		return _hello_failure("incompatible_build", "client_build_mismatch", {
+			"update_required": true,
+			"reason_code": REASON_CODE_UPDATE_REQUIRED,
+			"required_protocol": expected_protocol,
+			"allowed_protocol": {"min": expected_protocol, "max": expected_protocol},
+			"server_protocol": expected_protocol,
+			"client_protocol": client_protocol,
+			"required_build": expected_build,
+			"server_build": expected_build,
+			"client_build": client_build,
+			"required_content_schema": expected_content_schema,
+			"server_content_version": server_content_version,
+		})
+
+	if expected_content_schema > 0:
+		var sync_content := bool(message.get("content_sync", false))
+		var schema_value: Variant = message.get("content_schema", null)
+		var client_schema := expected_content_schema
+		var declared_schema := false
+		if typeof(schema_value) == TYPE_INT or typeof(schema_value) == TYPE_FLOAT:
+			client_schema = int(schema_value)
+			declared_schema = true
+		if declared_schema and client_schema != expected_content_schema:
+			return _hello_failure("incompatible_content", "content_schema_mismatch", {
+				"update_required": true,
+				"reason_code": REASON_CODE_UPDATE_REQUIRED,
+				"required_protocol": expected_protocol,
+				"allowed_protocol": {"min": expected_protocol, "max": expected_protocol},
+				"server_protocol": expected_protocol,
+				"client_protocol": client_protocol,
+				"required_build": expected_build,
+				"server_build": expected_build,
+				"client_build": client_build,
+				"required_content_schema": expected_content_schema,
+				"allowed_content_schema": {
+					"min": expected_content_schema,
+					"max": expected_content_schema,
+				},
+				"server_content_schema": expected_content_schema,
+				"client_content_schema": client_schema,
+				"server_content_version": server_content_version,
+				"client_content_version": str(message.get("content_version", "")),
+			})
+		var client_version := str(message.get("content_version", ""))
+		if not sync_content and message.has("content_version") \
+				and not server_content_version.is_empty() \
+				and client_version != server_content_version:
+			return _hello_failure("incompatible_content", "content_version_mismatch", {
+				"update_required": true,
+				"reason_code": REASON_CODE_UPDATE_REQUIRED,
+				"required_protocol": expected_protocol,
+				"allowed_protocol": {"min": expected_protocol, "max": expected_protocol},
+				"server_protocol": expected_protocol,
+				"client_protocol": client_protocol,
+				"required_build": expected_build,
+				"server_build": expected_build,
+				"client_build": client_build,
+				"required_content_schema": expected_content_schema,
+				"allowed_content_schema": {
+					"min": expected_content_schema,
+					"max": expected_content_schema,
+				},
+				"server_content_schema": expected_content_schema,
+				"client_content_schema": client_schema,
+				"server_content_version": server_content_version,
+				"client_content_version": client_version,
+			})
+	return {"ok": true, "code": "", "reason": "", "extra": {}}
+
+
+static func _hello_failure(code: String, reason: String, extra: Dictionary = {}) -> Dictionary:
+	var details := extra.duplicate(true)
+	if not reason.is_empty():
+		details["reason"] = reason
+	return {"ok": false, "code": code, "reason": reason, "extra": details}
+
+
 ## Returns "" when the hello is compatible. The server checks this before it
 ## allocates a character slot or applies any gameplay state.
 static func verify_hello(
@@ -395,19 +537,10 @@ static func verify_hello(
 	expected_protocol: int = PROTOCOL_VERSION,
 	expected_build: String = BUILD_VERSION
 ) -> String:
-	if String(message.get("t", "")) != "hello":
-		return "handshake_required"
-	var protocol: Variant = message.get("protocol")
-	if typeof(protocol) != TYPE_INT and typeof(protocol) != TYPE_FLOAT:
-		return "bad_hello"
-	if int(protocol) != expected_protocol:
-		return "incompatible_protocol"
-	var build: Variant = message.get("build")
-	if typeof(build) != TYPE_STRING or String(build).is_empty():
-		return "bad_hello"
-	if String(build) != expected_build:
-		return "incompatible_build"
-	return ""
+	var result := evaluate_hello(message, expected_protocol, expected_build)
+	if bool(result.get("ok", false)):
+		return ""
+	return String(result.get("code", "bad_hello"))
 
 
 static func welcome(

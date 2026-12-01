@@ -31,6 +31,14 @@ func updateCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	launcherPath := flags.String("launcher-path", "", "launcher file to replace (default: the running executable; tests only)")
 	checkOnly := flags.Bool("check", false, "report whether a newer release exists without installing")
 	withClient := flags.Bool("with-client", false, "also download, verify, and install the matching game client")
+	requiredProtocol := flags.Int(
+		"required-protocol", 0,
+		"server-required protocol for a compatibility update (0 = this launcher's)",
+	)
+	requiredContentSchema := flags.Int(
+		"required-content-schema", 0,
+		"server-required content schema for a compatibility update (0 = this launcher's)",
+	)
 	publicKey := flags.String("public-key", "", "public key file or base64 value (default: embedded trust store; local tests only)")
 	allowTestKey := flags.Bool("allow-test-key", false, "accept the embedded development key (local checks only)")
 	if err := flags.Parse(args); err != nil {
@@ -50,17 +58,19 @@ func updateCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return ExitError
 	}
 	config := update.Config{
-		ReleaseBaseURL: *releaseURL,
-		InstallDir:     *installDir,
-		Executable:     *launcherPath,
-		CurrentVersion: Version,
-		Protocol:       SupportedProtocol,
-		ContentSchema:  SupportedContentSchema,
-		TrustedKeys:    keys,
-		PublicKey:      explicitKey,
-		Progress:       stdout,
-		WithClient:     *withClient,
-		CheckOnly:      *checkOnly,
+		ReleaseBaseURL:        *releaseURL,
+		InstallDir:            *installDir,
+		Executable:            *launcherPath,
+		CurrentVersion:        Version,
+		Protocol:              SupportedProtocol,
+		ContentSchema:         SupportedContentSchema,
+		RequiredProtocol:      *requiredProtocol,
+		RequiredContentSchema: *requiredContentSchema,
+		TrustedKeys:           keys,
+		PublicKey:             explicitKey,
+		Progress:              stdout,
+		WithClient:            *withClient,
+		CheckOnly:             *checkOnly,
 	}
 	if *checkOnly {
 		_, err = update.Check(ctx, config)
@@ -147,14 +157,18 @@ func printUpdateUsage(w io.Writer) {
 	fmt.Fprintf(w, `Usage:
   player-launcher update [--check] [--with-client] \
       [--release-url <url>] [--install-dir <dir>] \
+      [--required-protocol <n>] [--required-content-schema <n>] \
       [--public-key <file|base64>] [--allow-test-key]
 
 Downloads release-manifest.json and its detached ed25519 signature, verifies
 the signature, version, and compatibility, downloads the launcher (%s/%s) and
 optionally the matching client, verifies every size and SHA-256, and only then
 replaces the launcher atomically. The previous build is retained for
-"player-launcher rollback". --public-key and --allow-test-key are for local
-development and tests; a real update uses the embedded trust store.
+"player-launcher rollback". --required-protocol and --required-content-schema
+let a compatibility update install the signed release for the server's contract
+instead of this older launcher's built-in versions. --public-key and
+--allow-test-key are for local development and tests; a real update uses the
+embedded trust store.
 
 The release URL defaults to %s. Plain http is allowed only for loopback test
 servers.

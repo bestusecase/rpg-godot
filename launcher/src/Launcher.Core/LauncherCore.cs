@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.Versioning;
-using System.Text.RegularExpressions;
 using System.Threading;
 using Launcher.Core.Internal;
 using Launcher.Core.Ports;
@@ -172,8 +171,9 @@ namespace Launcher.Core
         // alone rather than made Ready.
         private bool TryInspectCanonicalCheckout(string logPrefix)
         {
-            string path = _facts.RepositoryPath;
-            if (!_facts.PrerequisitesAvailable || !IsUsableFolderPath(path))
+            RepositoryFolderPath path;
+            if (!_facts.PrerequisitesAvailable
+                || !RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out path))
             {
                 return false;
             }
@@ -181,7 +181,7 @@ namespace Launcher.Core
             RepositoryInspection inspection;
             try
             {
-                inspection = _ports.Git.InspectRepository(path);
+                inspection = _ports.Git.InspectRepository(path.Value);
             }
             catch (Exception ex)
             {
@@ -195,7 +195,7 @@ namespace Launcher.Core
             }
             if (!inspection.HasCanonicalOrigin)
             {
-                AppendLog(logPrefix + ": checkout at " + path + " is not the canonical project");
+                AppendLog(logPrefix + ": checkout at " + path.Value + " is not the canonical project");
                 return false;
             }
 
@@ -214,7 +214,7 @@ namespace Launcher.Core
                 return;
             }
 
-            string version = _manifest.EngineVersion;
+            EngineVersion version = _manifest.EngineVersion;
             string versionPath;
             string editorPath;
             try
@@ -232,8 +232,7 @@ namespace Launcher.Core
             if (!_ports.FileSystem.DirectoryExists(versionPath)
                 || !_ports.FileSystem.FileExists(editorPath))
             {
-                if (string.Equals(
-                    _facts.InstalledEngineVersion, version, StringComparison.Ordinal))
+                if (EngineVersionsMatch(_facts.InstalledEngineVersion, version.ToString()))
                 {
                     _facts.EngineInstalled = false;
                     _facts.InstalledEngineVersion = string.Empty;
@@ -283,15 +282,16 @@ namespace Launcher.Core
         public LauncherSnapshot OpenFolder()
         {
             LauncherSnapshot snapshot = BuildSnapshot();
-            string path = _facts.RepositoryPath;
-            if (!snapshot.IsEnabled(LauncherAction.OpenFolder) || !IsUsableFolderPath(path))
+            RepositoryFolderPath path;
+            if (!snapshot.IsEnabled(LauncherAction.OpenFolder)
+                || !RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out path))
             {
                 return snapshot;
             }
 
             try
             {
-                _ports.Shell.OpenFolder(path.Trim());
+                _ports.Shell.OpenFolder(path.Value);
             }
             catch (Exception ex)
             {
@@ -354,9 +354,10 @@ namespace Launcher.Core
                 saved = null;
             }
 
-            if (IsUsableFolderPath(saved))
+            RepositoryFolderPath savedPath;
+            if (RepositoryFolderPath.TryCreate(saved, out savedPath))
             {
-                _facts.RepositoryPath = saved.Trim();
+                _facts.RepositoryPath = savedPath.Value;
                 _folderIsSuggested = false;
             }
             else
@@ -375,12 +376,13 @@ namespace Launcher.Core
         // invalidates a previous checkout: setup must reassess the new path.
         public LauncherSnapshot ChooseRepositoryFolder(string path)
         {
-            if (!IsUsableFolderPath(path))
+            RepositoryFolderPath chosenPath;
+            if (!RepositoryFolderPath.TryCreate(path, out chosenPath))
             {
                 return BuildSnapshot();
             }
 
-            string chosen = path.Trim();
+            string chosen = chosenPath.Value;
             if (!string.Equals(_facts.RepositoryPath, chosen, StringComparison.OrdinalIgnoreCase))
             {
                 _facts.RepositoryPath = chosen;
@@ -416,11 +418,16 @@ namespace Launcher.Core
             IProgress<string> progress,
             CancellationToken cancellationToken)
         {
-            string folder = IsUsableFolderPath(destination) ? destination.Trim() : _facts.RepositoryPath;
-            if (!IsUsableFolderPath(folder))
+            RepositoryFolderPath folderPath;
+            if (!RepositoryFolderPath.TryCreate(destination, out folderPath))
             {
-                return FailSetupStep("clone", "No repository folder is available. Choose a folder first.");
+                if (!RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out folderPath))
+                {
+                    return FailSetupStep(
+                        "clone", "No repository folder is available. Choose a folder first.");
+                }
             }
+            string folder = folderPath.Value;
             if (!CanStartSetup())
             {
                 return BuildSnapshot();
@@ -628,21 +635,8 @@ namespace Launcher.Core
             {
                 folder = null;
             }
-            return IsUsableFolderPath(folder) ? folder.Trim() : string.Empty;
-        }
-
-        private static bool IsUsableFolderPath(string value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                return false;
-            }
-            string path = value.Trim();
-            if (path.Length < 3 || path.IndexOfAny(new[] { '\0', '\r', '\n' }) >= 0)
-            {
-                return false;
-            }
-            return path[1] == ':' || path[0] == '\\' || path[0] == '/';
+            RepositoryFolderPath path;
+            return RepositoryFolderPath.TryCreate(folder, out path) ? path.Value : string.Empty;
         }
 
         // One mapping from a read-only Git inspection to facts, shared by the
@@ -737,14 +731,13 @@ namespace Launcher.Core
 
             _manifest = parsed;
             _facts.ManifestValid = true;
-            _facts.RequiredEngineVersion = parsed.EngineVersion;
+            _facts.RequiredEngineVersion = parsed.EngineVersion.ToString();
             // Recompute against the installed version: re-reading after an
             // update must surface a newly pinned engine as an upgrade, even
             // though the previous manifest's version was installed and matched.
             _facts.EngineMatchesRequired = _facts.EngineInstalled
-                && string.Equals(
-                    _facts.InstalledEngineVersion, parsed.EngineVersion,
-                    StringComparison.Ordinal);
+                && EngineVersionsMatch(
+                    _facts.InstalledEngineVersion, _facts.RequiredEngineVersion);
             AppendLog("manifest: valid schema " + parsed.SchemaVersion +
                 ", engine " + parsed.EngineVersion);
             ReassessIfStable();
@@ -773,7 +766,7 @@ namespace Launcher.Core
             }
 
             BeginEngineInstall();
-            string version = _manifest.EngineVersion;
+            EngineVersion version = _manifest.EngineVersion;
             string tempPath = null;
             string stagingPath = null;
             _progressMessage = "Preparing Godot " + version;
@@ -934,30 +927,36 @@ namespace Launcher.Core
             }
         }
 
-        private static bool IsExpectedEngineVersion(string reported, string expected)
+        private static bool IsExpectedEngineVersion(string reported, EngineVersion expected)
         {
-            if (string.IsNullOrWhiteSpace(reported))
-            {
-                return false;
-            }
-            Match match = Regex.Match(reported, @"\b(\d+)\.(\d+)\.(\d+)\b");
-            if (!match.Success)
-            {
-                return false;
-            }
-            return string.Equals(
-                match.Groups[1].Value + "." + match.Groups[2].Value + "." + match.Groups[3].Value,
-                expected,
-                StringComparison.Ordinal);
+            EngineVersion reportedVersion;
+            return EngineVersion.TryParseToolOutput(reported, out reportedVersion)
+                && reportedVersion.Equals(expected);
         }
 
-        private void AcceptInstalledEngine(string version)
+        // Facts keep their user-visible text (a mismatch can carry the raw
+        // engine banner, which the window still shows). Compare the parsed
+        // versions when both are clean; fall back to the exact text comparison
+        // the launcher used before so display and status never disagree.
+        private static bool EngineVersionsMatch(string required, string installed)
+        {
+            EngineVersion requiredVersion;
+            EngineVersion installedVersion;
+            if (EngineVersion.TryParse(required, out requiredVersion)
+                && EngineVersion.TryParse(installed, out installedVersion))
+            {
+                return requiredVersion.Equals(installedVersion);
+            }
+            return string.Equals(required, installed, StringComparison.Ordinal);
+        }
+
+        private void AcceptInstalledEngine(EngineVersion version)
         {
             _facts.ManifestValid = true;
-            _facts.RequiredEngineVersion = version;
+            _facts.RequiredEngineVersion = version.ToString();
             _facts.EngineInstalled = true;
             _facts.EngineMatchesRequired = true;
-            _facts.InstalledEngineVersion = version;
+            _facts.InstalledEngineVersion = version.ToString();
         }
 
         private LauncherSnapshot CancelEngineInstall()
@@ -1017,8 +1016,8 @@ namespace Launcher.Core
                 return snapshot;
             }
 
-            string path = _facts.RepositoryPath;
-            if (!IsUsableFolderPath(path))
+            RepositoryFolderPath path;
+            if (!RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out path))
             {
                 return FailSetupStep("update", "No repository folder is available. Choose a folder first.");
             }
@@ -1026,7 +1025,7 @@ namespace Launcher.Core
             RepositoryInspection inspection;
             try
             {
-                inspection = _ports.Git.InspectRepository(path);
+                inspection = _ports.Git.InspectRepository(path.Value);
             }
             catch (Exception ex)
             {
@@ -1052,13 +1051,13 @@ namespace Launcher.Core
 
             Enter(LauncherState.CheckingForUpdates);
             _progressMessage = "Fetching main from origin...";
-            AppendLog("update: start -> " + path);
+            AppendLog("update: start -> " + path.Value);
 
             UpdateOutcome outcome;
             try
             {
                 outcome = _ports.Git.FastForward(
-                    path,
+                    path.Value,
                     new ProgressForwarder(this, progress, "update"),
                     cancellationToken);
             }
@@ -1085,7 +1084,7 @@ namespace Launcher.Core
             // counts, and cleanliness immediately after a successful update.
             try
             {
-                RepositoryInspection after = _ports.Git.InspectRepository(path);
+                RepositoryInspection after = _ports.Git.InspectRepository(path.Value);
                 if (after != null && after.IsRepository)
                 {
                     ApplyInspectionFacts(after);
@@ -1108,17 +1107,15 @@ namespace Launcher.Core
             }
 
             _progressMessage = outcome.Message;
-            if (!string.Equals(
-                _facts.RequiredEngineVersion, _facts.InstalledEngineVersion,
-                StringComparison.Ordinal))
+            bool engineUpgradeRequired = !EngineVersionsMatch(
+                _facts.RequiredEngineVersion, _facts.InstalledEngineVersion);
+            if (engineUpgradeRequired)
             {
                 _progressMessage = "Updated main. Godot " + _facts.RequiredEngineVersion +
                     " must be installed before Play is available again.";
             }
             AppendLog("update: " + outcome.Message);
-            if (!string.Equals(
-                _facts.RequiredEngineVersion, _facts.InstalledEngineVersion,
-                StringComparison.Ordinal))
+            if (engineUpgradeRequired)
             {
                 AppendLog("update: engine upgrade required -> " + _facts.RequiredEngineVersion +
                     " (installed " + Display(_facts.InstalledEngineVersion) + ")");
@@ -1181,9 +1178,8 @@ namespace Launcher.Core
                     actionLabel + " needs a validated engine manifest. Run Setup first.");
             }
             if (!_facts.ManifestValid || !_facts.EngineInstalled || !_facts.EngineMatchesRequired
-                || !string.Equals(
-                    _facts.InstalledEngineVersion, _manifest.EngineVersion,
-                    StringComparison.Ordinal))
+                || !EngineVersionsMatch(
+                    _facts.InstalledEngineVersion, _manifest.EngineVersion.ToString()))
             {
                 return FailSetupStep(step,
                     actionLabel + " needs the verified engine " + _manifest.EngineVersion +
@@ -1197,9 +1193,12 @@ namespace Launcher.Core
             try
             {
                 // The manifest's executables live in the per-version install
-                // folder, not beside the installer's working directory.
-                string versionPath = _ports.FileSystem.EngineInstallPath(
+                // folder, not beside the installer's working directory. The
+                // folder name comes from a parsed version, never raw text.
+                EngineVersion installedVersion = EngineVersion.Parse(
                     _facts.InstalledEngineVersion);
+                string versionPath = _ports.FileSystem.EngineInstallPath(
+                    installedVersion);
                 executable = _ports.FileSystem.EngineExecutablePath(
                     versionPath, executableName);
             }

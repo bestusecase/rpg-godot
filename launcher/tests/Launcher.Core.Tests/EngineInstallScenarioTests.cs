@@ -90,7 +90,7 @@ namespace Launcher.Core.Tests
             Assert.Contains(EditorExe, ports.FileSystem.LastExtractedEntries);
             Assert.Contains(ConsoleExe, ports.FileSystem.LastExtractedEntries);
             Assert.Equal(ports.FileSystem.NextStagingPath, ports.FileSystem.LastCommitStaging);
-            Assert.Equal(ports.FileSystem.EngineInstallPath("4.7.2"), ports.FileSystem.LastCommitVersion);
+            Assert.Equal(ports.FileSystem.EngineInstallPath(PinnedEngine), ports.FileSystem.LastCommitVersion);
             Assert.Contains("delete-file", Operations(ports));
             Assert.Contains("delete-dir", Operations(ports));
             Assert.Contains("engine-install", string.Join(" ", ports.FileSystem.LogLines).ToLowerInvariant());
@@ -340,7 +340,7 @@ namespace Launcher.Core.Tests
         public void CachedEngineVersion_IsVerifiedAndReusedWithoutDownloadingOrOverwriting()
         {
             TestPorts ports = ConfiguredPorts();
-            string versionPath = ports.FileSystem.EngineInstallPath("4.7.2");
+            string versionPath = ports.FileSystem.EngineInstallPath(PinnedEngine);
             ports.FileSystem.ExistingDirectories.Add(versionPath);
             ports.FileSystem.ExistingFiles.Add(
                 ports.FileSystem.EngineExecutablePath(versionPath, EditorExe));
@@ -362,7 +362,7 @@ namespace Launcher.Core.Tests
         public void CorruptCachedEngine_IsDiscardedAndReinstalledWithoutManualCleanup()
         {
             TestPorts ports = ConfiguredPorts();
-            string versionPath = ports.FileSystem.EngineInstallPath("4.7.2");
+            string versionPath = ports.FileSystem.EngineInstallPath(PinnedEngine);
             ports.FileSystem.ExistingDirectories.Add(versionPath);
             ports.FileSystem.ExistingFiles.Add(
                 ports.FileSystem.EngineExecutablePath(versionPath, EditorExe));
@@ -389,7 +389,7 @@ namespace Launcher.Core.Tests
         public void PartialCachedEngineWithoutExecutable_IsDiscardedAndReinstalled()
         {
             TestPorts ports = ConfiguredPorts();
-            string versionPath = ports.FileSystem.EngineInstallPath("4.7.2");
+            string versionPath = ports.FileSystem.EngineInstallPath(PinnedEngine);
             ports.FileSystem.ExistingDirectories.Add(versionPath);
             LauncherCore core = CreateCore(ports);
             core.ReadEngineManifest();

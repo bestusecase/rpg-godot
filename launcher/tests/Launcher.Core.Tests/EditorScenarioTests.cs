@@ -19,7 +19,7 @@ namespace Launcher.Core.Tests
 
             // A verified cached engine keeps these scenarios offline: setup
             // reuses it instead of downloading a second time.
-            string enginePath = ports.FileSystem.EngineInstallPath("4.7.2");
+            string enginePath = ports.FileSystem.EngineInstallPath(PinnedEngine);
             ports.FileSystem.ExistingDirectories.Add(enginePath);
             ports.FileSystem.ExistingFiles.Add(
                 ports.FileSystem.EngineExecutablePath("4.7.2", EditorExe));
@@ -44,7 +44,7 @@ namespace Launcher.Core.Tests
 
             GameLaunchRequest request = ports.Processes.LastLaunchRequest;
             string editor = ports.FileSystem.EngineExecutablePath(
-                ports.FileSystem.EngineInstallPath("4.7.2"), EditorExe);
+                ports.FileSystem.EngineInstallPath(PinnedEngine), EditorExe);
             Assert.Equal(editor, request.ExecutablePath);
             Assert.Equal("--path \"" + RepositoryPath + "\" --editor", request.Arguments);
             Assert.Equal(RepositoryPath, request.WorkingDirectory);

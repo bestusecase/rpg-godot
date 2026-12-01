@@ -9,7 +9,7 @@ namespace Launcher.Core
     {
         internal EngineManifest(
             int schemaVersion,
-            string engineVersion,
+            EngineVersion engineVersion,
             string url,
             string sha256,
             long byteSize,
@@ -27,7 +27,7 @@ namespace Launcher.Core
         }
 
         public int SchemaVersion { get; private set; }
-        public string EngineVersion { get; private set; }
+        public EngineVersion EngineVersion { get; private set; }
         public string Url { get; private set; }
         public string Sha256 { get; private set; }
         public long ByteSize { get; private set; }

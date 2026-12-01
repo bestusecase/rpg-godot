@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using Launcher.Core;
 using Launcher.Core.Ports;
 
 namespace Launcher.App
@@ -259,9 +260,13 @@ namespace Launcher.App
             return Path.Combine(directory, name);
         }
 
-        public string EngineInstallPath(string version)
+        public string EngineInstallPath(EngineVersion version)
         {
-            return Path.Combine(EngineCacheRoot(), version);
+            if (version == null)
+            {
+                throw new ArgumentNullException("version");
+            }
+            return Path.Combine(EngineCacheRoot(), version.ToString());
         }
 
         public string EngineExecutablePath(string versionOrStagingPath, string executableName)

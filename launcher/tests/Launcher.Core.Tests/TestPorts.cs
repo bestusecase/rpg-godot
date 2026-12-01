@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using Launcher.Core;
 using Launcher.Core.Ports;
 
 namespace Launcher.Core.Tests
@@ -291,9 +292,11 @@ namespace Launcher.Core.Tests
             return GameLogPathValue;
         }
 
-        public string EngineInstallPath(string version)
+        public string EngineInstallPath(EngineVersion version)
         {
-            return System.IO.Path.Combine(@"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\engines", version);
+            return System.IO.Path.Combine(
+                @"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\engines",
+                version.ToString());
         }
 
         public string EngineExecutablePath(string versionOrStagingPath, string executableName)

@@ -40,7 +40,7 @@ namespace Launcher.Core.Tests
             return core;
         }
 
-        private static void AddVerifiedEngine(TestPorts ports, string version)
+        private static void AddVerifiedEngine(TestPorts ports, EngineVersion version)
         {
             string versionPath = ports.FileSystem.EngineInstallPath(version);
             ports.FileSystem.ExistingDirectories.Add(versionPath);
@@ -52,7 +52,7 @@ namespace Launcher.Core.Tests
         public void ColdStart_RehydratesSavedCheckoutManifestAndVerifiedEngine()
         {
             TestPorts ports = ConfiguredPorts();
-            AddVerifiedEngine(ports, "4.7.2");
+            AddVerifiedEngine(ports, EngineVersion.Parse("4.7.2"));
             LauncherCore core = CreateCore(ports);
             Assert.Equal(LauncherState.SetupNeeded, core.Snapshot.State);
 

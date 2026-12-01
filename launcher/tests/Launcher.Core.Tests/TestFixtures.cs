@@ -26,6 +26,9 @@ namespace Launcher.Core.Tests
         public const string MainScene = "res://scenes/town.tscn";
         public const string EngineVersionOutput = "4.7.2.stable.official.[96d4f267e]";
 
+        // The pinned engine as the core sees it after parsing the manifest.
+        public static readonly EngineVersion PinnedEngine = EngineVersion.Parse("4.7.2");
+
         public static string Manifest(
             int schema = 1,
             string version = "4.7.2",

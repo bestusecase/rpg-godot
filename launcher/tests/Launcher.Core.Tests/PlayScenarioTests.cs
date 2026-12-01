@@ -41,7 +41,7 @@ namespace Launcher.Core.Tests
 
             GameLaunchRequest request = ports.Processes.LastLaunchRequest;
             string console = ports.FileSystem.EngineExecutablePath(
-                ports.FileSystem.EngineInstallPath("4.7.2"), ConsoleExe);
+                ports.FileSystem.EngineInstallPath(PinnedEngine), ConsoleExe);
             Assert.Equal(console, request.ExecutablePath);
             Assert.Equal("--path \"" + RepositoryPath + "\" " + MainScene, request.Arguments);
             Assert.Equal(RepositoryPath, request.WorkingDirectory);
@@ -59,7 +59,7 @@ namespace Launcher.Core.Tests
         public void PlayAfterSetup_WorksWithoutAnyNetworkOrCloneAndWritesToAPerLaunchLog()
         {
             TestPorts ports = ConfiguredPorts();
-            string enginePath = ports.FileSystem.EngineInstallPath("4.7.2");
+            string enginePath = ports.FileSystem.EngineInstallPath(PinnedEngine);
             ports.FileSystem.ExistingDirectories.Add(enginePath);
             // Setup's cache probe uses the version key; Play uses the resolved
             // install folder, so both point at verified executables here.

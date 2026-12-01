@@ -101,10 +101,15 @@ size were taken from the official Godot 4.7.2 win64 artifact published by
 `ReadEngineManifest()` validates the schema (a newer schema fails with an
 explicit "download a newer launcher" message), HTTPS URL and allowed host
 (`github.com`), version shape, checksum shape, byte size, and safe `.exe` file
-names. `InstallEngine(progress, token)` downloads to a temporary file, checks
-size and SHA-256 **before extracting anything**, extracts only the two declared
-entries into a staging folder, verifies the executable's `--version` output,
-and atomically publishes it into `%LOCALAPPDATA%\RPG.Godot.Launcher\engines\<version>`.
+names. The pinned version and the chosen checkout folder are validated value
+objects (`EngineVersion`, `RepositoryFolderPath`) once at the seam: the per-version
+cache folder is derived only from a parsed `EngineVersion`, so separators,
+traversal, and relative text can never become an install path. Manifest JSON and
+display strings are unchanged. `InstallEngine(progress, token)` downloads to a
+temporary file, checks size and SHA-256 **before extracting anything**, extracts
+only the two declared entries into a staging folder, verifies the executable's
+`--version` output, and atomically publishes it into
+`%LOCALAPPDATA%\RPG.Godot.Launcher\engines\<version>`.
 Existing versions are verified and reused rather than overwritten. A corrupt or
 partial cache at the expected version path is discarded and reinstalled, and
 temporary files, staging folders, and failed installs are discarded so retry

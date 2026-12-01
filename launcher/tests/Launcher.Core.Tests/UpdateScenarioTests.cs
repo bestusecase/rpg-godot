@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using Launcher.Core.Ports;
 using Xunit;
+using static Launcher.Core.Tests.TestFixtures;
 
 namespace Launcher.Core.Tests
 {
@@ -12,26 +13,6 @@ namespace Launcher.Core.Tests
     // operation was reached. No WinForms layout or private methods are involved.
     public sealed class UpdateScenarioTests
     {
-        private const string RepositoryPath = @"C:\Projects\rpg-godot";
-        private const string LogPath =
-            @"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\launcher.log";
-        private const string ValidUrl =
-            "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_win64.exe.zip";
-        private const string ValidSha =
-            "731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953";
-        private const long ValidSize = 86013866;
-        private const string EditorExe = "Godot_v4.7.2-stable_win64.exe";
-        private const string ConsoleExe = "Godot_v4.7.2-stable_win64_console.exe";
-
-        private static string Manifest(string version)
-        {
-            return string.Format(
-                "{{\"schemaVersion\":1,\"engineVersion\":\"{0}\",\"download\":" +
-                "{{\"url\":\"{1}\",\"sha256\":\"{2}\",\"byteSize\":{3}}}," +
-                "\"executables\":{{\"editor\":\"{4}\",\"console\":\"{5}\"}}}}",
-                version, ValidUrl, ValidSha, ValidSize, EditorExe, ConsoleExe);
-        }
-
         private static RepositoryInspection CleanMain()
         {
             return RepositoryInspection.Existing(
@@ -44,8 +25,8 @@ namespace Launcher.Core.Tests
             ports.Git.Discovery = new GitDiscoveryResult(
                 GitDiscoverySource.Path, @"C:\Tools\git.exe", "git version 2.46.0", false);
             ports.Git.Inspection = inspection;
-            ports.FileSystem.LogFilePath = LogPath;
-            ports.FileSystem.ManifestText = Manifest("4.7.2");
+            ports.FileSystem.LogFilePath = LauncherLogPath;
+            ports.FileSystem.ManifestText = Manifest(version: "4.7.2");
             return ports;
         }
 
@@ -62,11 +43,6 @@ namespace Launcher.Core.Tests
             facts.BehindBy = 1;
             core.ApplyFacts(facts);
             return core;
-        }
-
-        private static string LogText(TestPorts ports)
-        {
-            return string.Join(" ", ports.FileSystem.LogLines);
         }
 
         private static void AssertNoDestructiveGitOperation(TestPorts ports)
@@ -231,7 +207,7 @@ namespace Launcher.Core.Tests
             Assert.NotNull(failed.Failure);
             Assert.Equal("update", failed.Failure.Step);
             Assert.Contains("git fetch failed", failed.Failure.Message);
-            Assert.Contains(LogPath, failed.Failure.Message);
+            Assert.Contains(LauncherLogPath, failed.Failure.Message);
             Assert.Contains("update:", LogText(ports));
 
             LauncherSnapshot retried = core.Retry();
@@ -283,7 +259,7 @@ namespace Launcher.Core.Tests
             {
                 // The updated checkout now pins Godot 4.8.0 while 4.7.2 remains
                 // installed. The launcher must not launch the old runtime.
-                ports.FileSystem.ManifestText = Manifest("4.8.0");
+                ports.FileSystem.ManifestText = Manifest(version: "4.8.0");
             };
             LauncherCore core = ReadyCore(ports);
 
@@ -311,7 +287,7 @@ namespace Launcher.Core.Tests
             ports.Git.NextUpdateOutcome = UpdateOutcome.Updated("Fast-forwarded main from origin.");
             ports.Git.DuringFastForward = delegate
             {
-                ports.FileSystem.ManifestText = Manifest("4.8.0");
+                ports.FileSystem.ManifestText = Manifest(version: "4.8.0");
             };
             ports.Processes.EngineVersionOutput = "4.8.0.stable.official.[96d4f267e]";
             string newEnginePath = ports.FileSystem.EngineInstallPath("4.8.0");

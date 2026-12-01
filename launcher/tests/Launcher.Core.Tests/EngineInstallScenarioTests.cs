@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using Launcher.Core.Ports;
 using Xunit;
+using static Launcher.Core.Tests.TestFixtures;
 
 namespace Launcher.Core.Tests
 {
@@ -14,45 +15,6 @@ namespace Launcher.Core.Tests
     // private methods are involved.
     public sealed class EngineInstallScenarioTests
     {
-        private const string ValidUrl =
-            "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_win64.exe.zip";
-        private const string ValidSha =
-            "731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953";
-        private const long ValidSize = 86013866;
-        private const string EditorExe = "Godot_v4.7.2-stable_win64.exe";
-        private const string ConsoleExe = "Godot_v4.7.2-stable_win64_console.exe";
-        private const string RepositoryPath = @"C:\Projects\rpg-godot";
-        private const string LogPath = @"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\launcher.log";
-
-        private static string Manifest(
-            int schema = 1,
-            string version = "4.7.2",
-            string url = ValidUrl,
-            string sha = ValidSha,
-            long size = ValidSize,
-            string editor = EditorExe,
-            string consoleExe = ConsoleExe)
-        {
-            return string.Format(
-                "{{\"schemaVersion\":{0},\"engineVersion\":\"{1}\",\"download\":" +
-                "{{\"url\":\"{2}\",\"sha256\":\"{3}\",\"byteSize\":{4}}}," +
-                "\"executables\":{{\"editor\":\"{5}\",\"console\":\"{6}\"}}}}",
-                schema, version, url, sha, size, editor, consoleExe);
-        }
-
-        private static TestPorts ConfiguredPorts()
-        {
-            TestPorts ports = new TestPorts();
-            ports.Git.Discovery = new GitDiscoveryResult(
-                GitDiscoverySource.Path, @"C:\Tools\git.exe", "git version 2.46.0", false);
-            ports.FileSystem.LogFilePath = LogPath;
-            ports.FileSystem.ManifestText = Manifest();
-            ports.FileSystem.DownloadedLength = ValidSize;
-            ports.FileSystem.ComputedSha256 = ValidSha;
-            ports.Processes.EngineVersionOutput = "4.7.2.stable.official.[96d4f267e]";
-            return ports;
-        }
-
         private static LauncherCore CreateCore(TestPorts ports)
         {
             LauncherCore core = new LauncherCore(ports.ToPorts(), "0.0.0-test");
@@ -147,7 +109,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Failed, failed.State);
             Assert.Equal("manifest", failed.Failure.Step);
             Assert.Contains("missing", failed.Failure.Message.ToLowerInvariant());
-            Assert.Contains(LogPath, failed.Failure.Message);
+            Assert.Contains(LauncherLogPath, failed.Failure.Message);
             Assert.False(failed.IsEnabled(LauncherAction.Play));
             Assert.True(failed.IsEnabled(LauncherAction.Setup));
             Assert.Contains("Retry", failed.Reason);
@@ -238,7 +200,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Failed, failed.State);
             Assert.Equal("engine-install", failed.Failure.Step);
             Assert.Contains("checksum", failed.Failure.Message.ToLowerInvariant());
-            Assert.Contains(LogPath, failed.Failure.Message);
+            Assert.Contains(LauncherLogPath, failed.Failure.Message);
             Assert.False(failed.IsEnabled(LauncherAction.Play));
             Assert.True(failed.IsEnabled(LauncherAction.Setup));
             Assert.Equal(1, ports.Http.DownloadCalls);
@@ -279,7 +241,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Failed, failed.State);
             Assert.Equal("engine-install", failed.Failure.Step);
             Assert.Contains("HTTP 503", failed.Failure.Message);
-            Assert.Contains(LogPath, failed.Failure.Message);
+            Assert.Contains(LauncherLogPath, failed.Failure.Message);
             Assert.Equal(0, CountOperations(ports, "extract"));
             Assert.DoesNotContain("commit", Operations(ports));
             Assert.Contains(ports.FileSystem.NextTemporaryFile, string.Join("|", ports.FileSystem.DeletedFiles));

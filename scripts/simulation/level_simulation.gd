@@ -42,6 +42,11 @@ const REQUIRED_ENEMY_TUNABLES_IDS: Array[String] = [
 	SUMMONER_TUNABLES_ID,
 ]
 const SUMMON_SIDE_OFFSET := 1.2
+## A reconnect may not place a character on top of a teammate.
+const RECONNECT_MIN_PLAYER_SEPARATION := 1.2
+## Vertical probe used to prove a saved reconnect position still has ground.
+const RECONNECT_GROUND_PROBE_UP := 2.0
+const RECONNECT_GROUND_PROBE_DOWN := 6.0
 
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
@@ -186,6 +191,42 @@ func _layout_spawns() -> void:
 ## their own spawn layout; the fallback keeps a bare simulation spawnable.
 func get_player_spawn_position(slot_id: int) -> Vector3:
 	return Vector3(float(slot_id) * 1.5, 2.0, 0.0)
+
+
+## Validates a saved position before a reconnect reattaches the same actor.
+## The point must be finite, allowed by the level, clear of every other player,
+## and above standable ground. Water, out-of-bounds, or mid-air positions fail
+## and the caller falls back to the authoritative slot spawn.
+func is_safe_reconnect_position(position: Vector3, slot_id := -1) -> bool:
+	if not position.is_finite():
+		return false
+	if not _is_reconnect_position_allowed(position, slot_id):
+		return false
+	for body in players:
+		if not is_instance_valid(body) or body.player_slot == slot_id:
+			continue
+		var delta := body.global_position - position
+		if Vector2(delta.x, delta.z).length() < RECONNECT_MIN_PLAYER_SEPARATION:
+			return false
+	var world := get_world_3d()
+	if world == null:
+		return false
+	var space := world.direct_space_state
+	if space == null:
+		return false
+	var query := PhysicsRayQueryParameters3D.create(
+		position + Vector3.UP * RECONNECT_GROUND_PROBE_UP,
+		position - Vector3.UP * RECONNECT_GROUND_PROBE_DOWN
+	)
+	query.collision_mask = 1
+	var hit := space.intersect_ray(query)
+	return not hit.is_empty()
+
+
+## Level hook for hazards and world bounds. The town rejects the harbour kill
+## plane and everything outside its land footprint.
+func _is_reconnect_position_allowed(_position: Vector3, _slot_id: int) -> bool:
+	return true
 
 
 ## Creates one player slot. `local_control` only decides whether that body owns

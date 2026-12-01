@@ -127,6 +127,9 @@ func _start_world() -> void:
 	server = GameServer.new()
 	server.simulation = town
 	server.character_store = store
+	# This scenario proves death and rejoining, not the ten-second reconnect
+	# grace. Shorten it so a death-menu disconnect releases the lease promptly.
+	server.reconnect_grace_ms = 250
 	add_child(server)
 	var error := server.start({
 		"bind": "127.0.0.1",

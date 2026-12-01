@@ -138,6 +138,13 @@ jobs:
           grep -q "DEATH FLOW SMOKE: PASS" death-flow-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" death-flow-smoke.log
 
+      - name: Reconnect grace smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/reconnect_grace_smoke.tscn 2>&1 | tee reconnect-grace-smoke.log
+          grep -q "RECONNECT GRACE SMOKE: PASS" reconnect-grace-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" reconnect-grace-smoke.log
+
       - name: Loadout smoke scenario
         run: |
           set -o pipefail
@@ -205,6 +212,8 @@ jobs:
             wss-harness.log
             actor-replication-smoke.log
             loadout-smoke.log
+            death-flow-smoke.log
+            reconnect-grace-smoke.log
             linux-server-start.log
             build/wss-harness/*.log
           if-no-files-found: ignore

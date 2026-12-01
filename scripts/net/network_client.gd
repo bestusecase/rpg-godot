@@ -85,6 +85,12 @@ var game_token := ""
 ## Selected character. Zero asks the auth service to use the account's saved
 ## selection.
 var character_id := 0
+## Ephemeral, single-use reconnect capability. It is received in `welcome` and
+## sent only in a reconnect hello, never in a URL, argv, or log line. A fresh
+## `welcome` rotates it.
+var reconnect_token := ""
+## Grace advertised by the server for the current token, in milliseconds.
+var reconnect_grace_ms := 0
 ## Identity returned by the server after a successful authenticated entry.
 var character: Dictionary = {}
 ## Temporary per-player death state. `death_event` is the last reliable menu
@@ -111,6 +117,8 @@ var _synthetic_look := Vector2.ZERO
 var _synthetic_buttons := 0
 var _last_buttons := 0
 var _client_tick := 0
+var _last_url := ""
+var _last_options: Dictionary = {}
 
 
 func _ready() -> void:
@@ -121,18 +129,23 @@ func _ready() -> void:
 ## `protocol`, `build`, `send_hello`, `auto_input`, `name`,
 ## `handshake_timeout`, `interpolation_delay_ms`, `predict_local_movement`,
 ## `input_delay_ms`, `duplicate_inputs`, `reorder_inputs`, `command_source`
-## (a Callable returning `{move, look, buttons}`), and the scripted
+## (a Callable returning `{move, look, buttons}`), `reconnect_token` for a
+## single-use resume, and the scripted
 ## `synthetic_move`/`synthetic_look`/`synthetic_sprint` helpers.
 func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	if _peer != null:
 		return ERR_ALREADY_IN_USE
 	url = target_url
+	_last_url = target_url
+	_last_options = options.duplicate(true)
 	protocol_override = int(options.get("protocol", NetProtocol.PROTOCOL_VERSION))
 	build_override = str(options.get("build", NetProtocol.BUILD_VERSION))
 	send_hello = bool(options.get("send_hello", true))
 	auto_input = bool(options.get("auto_input", true))
 	client_name = str(options.get("name", client_name))
 	game_token = str(options.get("game_token", game_token))
+	reconnect_token = str(options.get("reconnect_token", ""))
+	reconnect_grace_ms = int(options.get("reconnect_grace_ms", 0))
 	character_id = int(options.get("character_id", character_id))
 	character = {}
 	death_event = {}
@@ -171,6 +184,10 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	combat.reset()
 	_last_buttons = 0
 	_tracker = NetProtocol.SnapshotTracker.new()
+	latest_snapshot = {}
+	latest_snapshot_seq = -1
+	snapshots_applied = 0
+	snapshots_dropped = 0
 	latest_world_state = {}
 	latest_world_state_seq = -1
 
@@ -205,6 +222,25 @@ func close(code: int = NetProtocol.CLOSE_NORMAL, reason: String = "client closed
 	_closing = true
 	if _peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		_peer.close(code, reason)
+
+
+## True while the client holds an unused token from a closed session.
+func can_reconnect() -> bool:
+	return state == State.CLOSED and not reconnect_token.is_empty() and _peer == null
+
+
+## Reopens the last URL with the single-use reconnect token. The server
+## reattaches the same actor if the disconnect grace window is still open.
+## The token is never logged; a successful welcome rotates it.
+func reconnect() -> Error:
+	if not can_reconnect():
+		return ERR_UNAVAILABLE
+	var options := _last_options.duplicate(true)
+	options.erase("game_token")
+	options["reconnect_token"] = reconnect_token
+	options["send_hello"] = true
+	game_token = ""
+	return connect_to(_last_url, options)
 
 
 ## Sends one input immediately, bypassing the 30 Hz accumulator. Scripted
@@ -293,6 +329,10 @@ func _send_hello() -> void:
 	# require a token ignore these fields, and offline clients omit them.
 	if not game_token.is_empty():
 		hello["game_token"] = game_token
+	# A reconnect token supersedes game-token entry on the server. It is a
+	# short-lived single-use capability bound to the dropped session.
+	if not reconnect_token.is_empty():
+		hello["reconnect_token"] = reconnect_token
 	if character_id > 0:
 		hello["character_id"] = character_id
 	_peer.send_text(NetProtocol.encode(hello))
@@ -344,6 +384,10 @@ func _handle_welcome(message: Dictionary) -> void:
 		_fail_handshake("incompatible_build", "server welcome has a different build")
 		return
 	welcome = message
+	# Rotate the ephemeral capability on every welcome. The old token is
+	# consumed by the server and can never be replayed.
+	reconnect_token = str(message.get("reconnect_token", ""))
+	reconnect_grace_ms = int(message.get("reconnect_grace_ms", 0))
 	var identity: Variant = message.get("character", {})
 	if typeof(identity) == TYPE_DICTIONARY:
 		character = (identity as Dictionary).duplicate(true)
@@ -760,6 +804,7 @@ func describe() -> Dictionary:
 		"missing_removals": actor_registry.missing_removals,
 		"stale_snapshots": actor_registry.stale_snapshots,
 		"reuse_violations": actor_registry.reuse_violations,
+		"rejoin_spawns": actor_registry.rejoin_spawns,
 		"inputs_sent": inputs_sent,
 		"inputs_queued": inputs_queued,
 		"teammates": presence.teammates(actor_registry).size(),
@@ -772,4 +817,6 @@ func describe() -> Dictionary:
 		"rejection": rejection_code,
 		"character_id": character_id,
 		"character_name": str(character.get("name", "")),
+		"has_reconnect_token": not reconnect_token.is_empty(),
+		"reconnect_grace_ms": reconnect_grace_ms,
 	}

@@ -54,6 +54,10 @@ func _parse_args() -> Dictionary:
 			config["handshake_timeout"] = float(
 				argument.substr("--handshake-timeout=".length())
 			)
+		elif argument.begins_with("--reconnect-grace-ms="):
+			config["reconnect_grace_ms"] = int(
+				argument.substr("--reconnect-grace-ms=".length())
+			)
 		elif argument.begins_with("--auth-url="):
 			config["auth_url"] = argument.substr("--auth-url=".length())
 		elif argument.begins_with("--server-id="):

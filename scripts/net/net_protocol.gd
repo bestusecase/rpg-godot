@@ -129,6 +129,30 @@ const HEARTBEAT_SECONDS := 10.0
 ## How long the server keeps a closed connection alive to flush its rejection.
 const CLOSE_FLUSH_MS := 150
 
+## Disconnect grace. A dropped character's admission slot and stable actor ID
+## stay reserved for this long so a single-use reconnect token can reattach the
+## same actor before the character is removed and its slot is released.
+const RECONNECT_GRACE_MS := 10_000
+## Entropy for the opaque reconnect token. Only the SHA-256 hash is retained by
+## the server; the plaintext token is sent once in `welcome` and never logged or
+## persisted.
+const RECONNECT_TOKEN_BYTES := 32
+
+
+## Creates a fresh opaque reconnect token. Callers must send it only to the
+## owning connection and keep only its hash.
+static func generate_reconnect_token() -> String:
+	return Crypto.new().generate_random_bytes(RECONNECT_TOKEN_BYTES).hex_encode()
+
+
+## Stable hash used to store and validate a reconnect token without keeping the
+## plaintext capability in server memory.
+static func hash_reconnect_token(token: String) -> String:
+	var context := HashingContext.new()
+	context.start(HashingContext.HASH_SHA256)
+	context.update(token.to_utf8_buffer())
+	return context.finish().hex_encode()
+
 
 static func rates() -> Dictionary:
 	return {
@@ -338,7 +362,9 @@ static func welcome(
 	slot_id: int,
 	connection_id: int,
 	actor_id: int = -1,
-	character: Dictionary = {}
+	character: Dictionary = {},
+	reconnect_token: String = "",
+	grace_ms: int = RECONNECT_GRACE_MS
 ) -> Dictionary:
 	var message := {
 		"t": "welcome",
@@ -351,6 +377,12 @@ static func welcome(
 	}
 	if actor_id >= 0:
 		message["actor_id"] = actor_id
+	if not reconnect_token.is_empty():
+		# Ephemeral, single-use capability for a dropped connection. It is sent
+		# only to its owner, only inside the encrypted reliable channel, and the
+		# server keeps only its hash. Additive within protocol 1.
+		message["reconnect_token"] = reconnect_token
+		message["reconnect_grace_ms"] = maxi(0, grace_ms)
 	if not character.is_empty():
 		# Additive identity metadata for the authenticated character. Gameplay
 		# state travels separately from the store and is never trusted from a
@@ -561,14 +593,19 @@ static func world_state(
 
 ## Reliable actor lifecycle event. `event` is `spawn`, `death`, or `despawn`.
 ## The record is included for every event so the receiver can update or remove
-## the actor without consulting a snapshot.
-static func actor_event(event: String, record: Dictionary) -> Dictionary:
-	return {
+## the actor without consulting a snapshot. A `spawn` with `rejoin: true` is a
+## reserved actor identity resuming after a reconnect: the id was previously
+## despawned but is not a reuse, because it belongs to the same character.
+static func actor_event(event: String, record: Dictionary, rejoin := false) -> Dictionary:
+	var message := {
 		"t": "actor_event",
 		"ch": CHANNEL_RELIABLE,
 		"event": event,
 		"actor": record,
 	}
+	if rejoin:
+		message["rejoin"] = true
+	return message
 
 
 ## Reliable authoritative combat event. `event` is `swing`, `damage`, or

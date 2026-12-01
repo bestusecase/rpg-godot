@@ -8,7 +8,7 @@ interpolated snapshots. Issue #82 adds sequenced movement/look/button
 commands, server movement authority, client prediction with smooth
 reconciliation, and HUD presence for the local character and teammates.
 Authenticated character entry and durable state persistence land in issue #95;
-reconnect grace remains follow-up work.
+issue #89 adds the disconnect grace window and single-use ephemeral reconnect.
 
 ## Modes
 
@@ -57,6 +57,7 @@ position and applies only validated intent.
 | `--tls-cert=PATH` | none | PEM certificate. Requires `--tls-key`. |
 | `--tls-key=PATH` | none | PEM private key. Requires `--tls-cert`. |
 | `--handshake-timeout=SECONDS` | `5.0` | Deadline for TLS, WebSocket upgrade, hello, and character entry together. |
+| `--reconnect-grace-ms=MILLISECONDS` | `10000` | How long a dropped character's slot and stable actor stay reserved. Test/ops override; the product contract is ten seconds. |
 | `--auth-url=URL` | none | Loopback auth/portal base URL. Enables authenticated entry and persistence. |
 | `--server-id=ID` | `godot:<port>` | Operator-readable identity stored with the online character lease. |
 | `--require-auth` | off | Refuse to start without `--auth-url`. |
@@ -78,7 +79,15 @@ loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
     "game_token":"<single-use game handoff token>","character_id":7}
    ```
    `character_id` may be omitted or `0`, which asks the auth service to use the
-   account's saved selection.
+   account's saved selection. A client resuming a dropped session sends the
+   single-use capability issued in its previous `welcome` instead:
+   ```json
+   {"t":"hello","protocol":1,"build":"0.1.0","name":"player",
+    "reconnect_token":"<opaque 32-byte capability>","character_id":7}
+   ```
+   A reconnect token takes precedence over game-token entry. An unknown,
+   expired, or already-consumed token is rejected with
+   `invalid_reconnect_token` before any slot or body exists.
 3. Server validates the protocol and build **before** allocating a character
    slot, contacting the character store, or applying any gameplay state. An
    incompatible protocol therefore never consumes the single-use game token.
@@ -93,11 +102,14 @@ loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
    {"t":"welcome","ch":"reliable","protocol":1,"build":"0.1.0",
     "slot":0,"connection":7,"actor_id":14,
     "character":{"id":7,"name":"Ayla","body_color":"#aabbcc"},
+    "reconnect_token":"<opaque 32-byte capability>","reconnect_grace_ms":10000,
     "rates":{"simulation":60,"input":30,"snapshot":20}}
    ```
    `slot` and `connection` remain routing/UI metadata. `actor_id` is the
-   stable replicated identity; it is never reused for the server lifetime.
-   `character` is additive; offline entries omit it.
+   stable replicated identity; it is never reused for the server lifetime
+   except through the reserved-identity reconnect path described below.
+   `character`, `reconnect_token`, and `reconnect_grace_ms` are additive;
+   offline entries omit `character`.
 7. An incompatible client receives a `reject` with `code` one of
    `incompatible_protocol`, `incompatible_build`, `bad_hello`,
    `handshake_required`, or `handshake_timeout`, then the server closes.
@@ -108,7 +120,8 @@ loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
    `reject` with `code: "character_online"`. The policy is **reject**, not
    replace: the connected character keeps its slot and state. A crashed server
    leaves a short lease (two minutes) that expires, after which the account may
-   enter again. A clean disconnect releases the lease immediately.
+   enter again. A disconnect keeps the lease for the ten-second reconnect grace;
+   if no reconnect arrives, the final state is saved and the lease is released.
 
 The client is closed if the full TLS/WebSocket/hello/entry exchange exceeds the
 server deadline. The harness sets a one-second deadline for the timeout probe;
@@ -191,10 +204,67 @@ an expired lease; save renews it; leave deletes it.
 
 ### Protocol compatibility
 
-The wire protocol stays at version 1. The hello gains optional `game_token` and
-`character_id`; `welcome` gains an optional `character` identity object; the two
-new message types are additive. Offline harnesses and protocol-1 clients that do
-not send the optional fields behave exactly as before.
+The wire protocol stays at version 1. The hello gains optional `game_token`,
+`character_id`, and `reconnect_token`; `welcome` gains an optional `character`
+identity object plus optional `reconnect_token` / `reconnect_grace_ms`;
+`actor_event` spawn gains an optional `rejoin:true` marker. Offline harnesses and
+protocol-1 clients that do not send or read the optional fields behave exactly
+as before.
+
+## Disconnect grace and ephemeral reconnect
+
+A dropped character leaves the world immediately. Before the body is removed,
+the server clears `targetable` and latches `invulnerable`, then detaches it from
+the simulation, unregisters its actor, broadcasts one reliable `actor_event`
+despawn, and sends one `player_left` lifecycle event. The offline body therefore
+cannot be acquired by enemy targeting, cannot take a same-frame hit, and never
+appears in a snapshot or world state.
+
+The admission slot, stable `actor_id`, durable state, and online lease are then
+reserved for exactly ten seconds (`NetProtocol.RECONNECT_GRACE_MS`). The
+reservation counts toward the four-character capacity, so no new player can take
+the reserved slot while it is held. The final durable state is saved at
+disconnect, but the lease remains held so another session cannot claim the
+account during the window.
+
+`welcome` issues an opaque 32-byte reconnect token to that client only. The
+server stores only its SHA-256 hash; the plaintext token is never logged,
+persisted, included in diagnostics, or sent to any other client. It is
+single-use, short-lived, and bound to the dropped connection's account,
+character, and session.
+
+A reconnect hello carrying that token is validated before the capacity gate and
+before the game-token path. On success the server:
+
+1. consumes the token and rotates it in the new `welcome`,
+2. restores the same admission slot and the same stable `actor_id`,
+3. validates the saved position (finite, inside the level, above standable
+   ground, and clear of every other player) and falls back to the authoritative
+   town spawn when it is not safe,
+4. restores health, weapon, cooldowns, and dodge timers from the captured
+   durable state,
+5. sends the reconnecting client a fresh reliable `world_state`, and
+6. broadcasts one `actor_event` `spawn` with `"rejoin":true` and one
+   `player_joined` lifecycle event to the other clients.
+
+A rejoin spawn is the only case where an actor ID at or below the client's
+never-reuse high-water mark may return; the client counts it as
+`rejoin_spawns`, not a `reuse_violations` error. The other clients therefore see
+exactly one leave and one rejoin, no duplicate actor, and no snapshot sequence
+gap or duplicate: the despawn is reliable and precedes the next snapshot, and
+the rejoin spawn precedes the first snapshot that contains the restored actor.
+
+If no reconnect arrives, the reservation expires on a physics tick. The server
+forgets the reserved identity, saves and releases the online lease, and frees
+the slot. A fresh entry then receives a new stable actor ID; the retired ID is
+never reused. An expired token is rejected with `invalid_reconnect_token`.
+
+The in-process reconnect scenario proves the whole contract, including the
+ten-second expiry and the unsafe-position fallback:
+
+```sh
+godot --headless --path . res://tests/reconnect_grace_smoke.tscn
+```
 
 ## Channels
 
@@ -230,8 +300,11 @@ semantics.
 `GameServer` owns an `ActorRegistry` for its whole lifetime. Every replicated
 player, enemy, arrow projectile, and arrow storm receives a positive integer
 `actor_id`. IDs are assigned monotonically and are never reused, including
-after despawn, world reset, disconnect, or a later rejoin. The only identity on
-the wire is `actor_id`; node paths, node names, and instance IDs stay
+after despawn, world reset, disconnect, or a later fresh rejoin. The one
+exception is the reserved-identity reconnect: a character that returns inside
+its ten-second grace window restores its own previously issued ID through
+`ActorRegistry.reattach`; the ID is never handed to a different actor. The only
+identity on the wire is `actor_id`; node paths, node names, and instance IDs stay
 server-local. `slot` and `connection` remain routing/UI metadata for players.
 
 An actor record carries:
@@ -302,7 +375,10 @@ Spawn, death, and despawn are reliable `actor_event` messages:
 
 The existing `lifecycle` `player_joined`/`player_left` messages remain for
 compatibility and now also carry the player's `actor_id`. Join/leave remain the
-session-level events; `actor_event` is the replicated-actor-level event.
+session-level events; `actor_event` is the replicated-actor-level event. A
+token-authenticated reconnect sends one `player_joined` and one `spawn` event
+with `"rejoin":true`, restoring the same `actor_id` after the matching
+`player_left` + `despawn` from the drop.
 
 ## Authoritative melee, damage, and death
 
@@ -546,6 +622,7 @@ protocol-age anomalies instead of trusting malformed data:
 | `missing_removals` | A snapshot removed an actor without a despawn event. |
 | `stale_snapshots` | A snapshot at or below the last applied sequence was ignored. |
 | `reuse_violations` | An ID at or below the monotonic high-water mark appeared outside the active set. Never-reuse detection never forgets old IDs. |
+| `rejoin_spawns` | A reserved identity legitimately resumed with a `rejoin:true` spawn after its despawn. |
 | `invalid_records` | A malformed actor record or event was ignored. |
 
 `ClientActorRegistry.apply_snapshot()` also enforces the sequence guard itself,
@@ -571,8 +648,10 @@ local HUD never lags its own input.
 
 | Limit | Value | Enforcement |
 | --- | --- | --- |
-| Active characters | 4 | Session counted before spawn; fifth gets `server_full`. |
+| Active characters | 4 | Sessions plus reconnect reservations counted before spawn; the fifth gets `server_full`. |
 | Online characters per account | 1 | Auth database primary key plus service check; second entry gets `character_online`. |
+| Disconnect grace | 10 s | Slot, actor ID, durable state, and lease reserved; a token-authenticated resume restores them, expiry releases them. |
+| Reconnect token | 32 bytes, single use | Only the SHA-256 hash is stored; sent once in `welcome`, never logged or persisted. |
 | Message size | 16 KiB | WebSocket inbound buffer closes with code 1009; the parser also checks. |
 | Handshake deadline | 5 s default | Pending connection is rejected and closed. |
 | Input rate | 30 Hz | Token bucket (45-message burst, 30/s refill); excess gets `input_rate`. |
@@ -592,18 +671,20 @@ closes or is rejected. Removal is a reliable `actor_event` despawn plus the
 legacy `player_left` lifecycle event. It never stops when the last player
 leaves: `GameServer` keeps ticking the town with zero players until the process
 is terminated. The process harness proves this by reconnecting after every
-client disconnects. A disconnected player's `actor_id` is retired forever.
+client disconnects.
 
-A clean disconnect saves the character, releases the online lease, and frees its
-slot immediately. There is still no reconnect grace: a dropped client must
-obtain a fresh game token from the launcher, and the previous lease must be
-released or expired before the account can enter again. A server process that
-dies without releasing a lease leaves at most the two-minute lease window; after
-that the next entry replaces it.
+A disconnect saves the character and enters a ten-second reconnect grace: the
+body leaves the world immediately, while the admission slot, stable actor ID,
+durable state, and online lease stay reserved for a token-authenticated resume
+(see [Disconnect grace and ephemeral reconnect](#disconnect-grace-and-ephemeral-reconnect)).
+If no reconnect arrives, the server saves again, releases the lease, retires the
+actor ID, and frees the slot. A server process that dies without releasing a
+lease leaves at most the two-minute lease window; after that the next entry
+replaces it.
 
 Offline/development servers without `--auth-url` keep the pre-#95 lifecycle:
-they create an unpersisted character per accepted handshake and retire its
-actor ID on disconnect.
+they create an unpersisted character per accepted handshake and reserve its
+actor ID and slot for the same reconnect window.
 
 ## Local TLS certificate
 
@@ -641,7 +722,9 @@ then runs real client processes for each scenario:
 - four simultaneous characters,
 - fifth connection receiving `server_full`,
 - sustained 30 Hz input for five seconds,
-- server survival after all clients disconnect and a successful rejoin,
+- server survival after all clients disconnect,
+- every disconnect-grace reservation expiring before a fresh entry,
+- a successful rejoin after the grace releases the slots,
 - the real `--client --connect=wss://...` mode joining the server.
 
 Every scenario prints named `PASS`/`FAIL` lines. The script prints
@@ -672,10 +755,19 @@ local actor, and position/impossible-movement commands are rejected:
 godot --headless --path . res://tests/movement_authority_smoke.tscn
 ```
 
+The disconnect-grace acceptance test starts the real server and two real
+clients, drops one, reattaches the same actor with the single-use token, proves
+the unsafe-position fallback and the ten-second expiry, and checks that the
+other client sees exactly one leave and one rejoin:
+
+```sh
+godot --headless --path . res://tests/reconnect_grace_smoke.tscn
+```
+
 ## Out of scope
 
 - Party/social features beyond the teammate presence roster.
-- Reconnect grace, session refresh inside a running game, and the dead archive.
+- Session refresh inside a running game and the dead archive.
 - Permanent character death, dead-character archiving, and automatic respawn
   without the temporary death menu.
 - Public Caddy configuration, VPS deployment, systemd, and monitoring.

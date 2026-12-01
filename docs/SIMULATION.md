@@ -62,8 +62,16 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
   player slot. The first player who damages an enemy claims it; a brief
   line-of-sight interruption is held, and only after more than three seconds
   without sight does the enemy retarget another visible player or return to its
-  post. Detaching a player sets the flag false before the body leaves, so a
-  disconnected body is never a live target.
+  post. Detaching a player sets `targetable = false` and latches `invulnerable`
+  before the body leaves the tree, so a disconnected body is never a live target
+  and a same-frame hit cannot damage it. The reconnect grace then keeps the
+  admission slot and stable actor ID reserved without a body in the world.
+- `is_safe_reconnect_position(position, slot)` validates a saved reconnect
+  position before a character reattaches. It requires a finite point, a level
+  hazard/bounds check, at least `RECONNECT_MIN_PLAYER_SEPARATION` from every
+  other player, and standable ground under the point. Levels override the
+  hazard hook; the town rejects the harbour kill plane and anything outside the
+  playable footprint.
 
 
 ## Headless zero-player workflow

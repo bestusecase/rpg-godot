@@ -74,6 +74,7 @@ SERVER_LOG="$LOG_DIR/server.log"
   --tls-cert="$TMP_DIR/test-cert.pem" \
   --tls-key="$TMP_DIR/test-key.pem" \
   --handshake-timeout=1.0 \
+  --reconnect-grace-ms=500 \
   >"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 
@@ -238,6 +239,23 @@ if kill -0 "$SERVER_PID" 2>/dev/null; then
   pass "server_alive_after_disconnects"
 else
   fail "server_alive_after_disconnects"
+fi
+
+# Every disconnected character keeps its slot for the ten-second reconnect
+# grace. Wait for every reservation logged so far to expire before proving a
+# fresh entry can take a released slot.
+RESERVED="$(grep -c '"reserved":true' "$SERVER_LOG" || true)"
+EXPIRE_DEADLINE=$((SECONDS + 16))
+EXPIRES=0
+while (( SECONDS < EXPIRE_DEADLINE )); do
+  EXPIRES="$(grep -c '^SERVER RECONNECT EXPIRE ' "$SERVER_LOG" || true)"
+  (( EXPIRES >= RESERVED )) && break
+  sleep 0.1
+done
+if (( EXPIRES >= RESERVED )); then
+  pass "disconnect_grace_reservations_expire"
+else
+  fail "disconnect_grace_reservations_expire (expired $EXPIRES of $RESERVED)"
 fi
 
 run_probe "rejoin_after_all_disconnect" --probe=reconnect || true

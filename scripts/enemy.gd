@@ -541,7 +541,7 @@ func restore_health(value: float) -> void:
 	if _dead or max_health <= 0.0:
 		return
 	health = clampf(value, 0.001, max_health)
-	_update_health_bar()
+	_presentation.update_health_bar()
 
 
 func is_stunned() -> bool:

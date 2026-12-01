@@ -511,6 +511,116 @@ func TestUnknownStateKeysAreNotPersisted(t *testing.T) {
 	}
 }
 
+func TestDieArchivesExactlyOnceAndFreesTheLease(t *testing.T) {
+	f := newFixture(t)
+	account := f.account(t, "permadeath@example.com")
+	session := f.session(t, account, "permadeath")
+	character := f.character(t, account, "Ayla", "#aabbcc", defaultState())
+	entered := f.enter(t, account, session, character)
+
+	archived, err := f.service.Die(context.Background(), entered.Token, character)
+	if err != nil {
+		t.Fatalf("Die() error = %v", err)
+	}
+	if archived.Name != "Ayla" {
+		t.Fatalf("archived name = %q, want Ayla", archived.Name)
+	}
+	if !archived.DiedAt.Equal(baseTime) {
+		t.Fatalf("archived death time = %v, want %v", archived.DiedAt, baseTime)
+	}
+
+	var living int
+	if err := f.db.QueryRow(
+		`SELECT COUNT(*) FROM living_characters WHERE id = ?`, character,
+	).Scan(&living); err != nil {
+		t.Fatalf("count living character: %v", err)
+	}
+	if living != 0 {
+		t.Fatalf("living character rows = %d, want 0", living)
+	}
+	assertNoLease(t, f, account)
+
+	var (
+		name   string
+		diedAt string
+	)
+	if err := f.db.QueryRow(
+		`SELECT name, died_at FROM dead_characters WHERE character_id = ?`, character,
+	).Scan(&name, &diedAt); err != nil {
+		t.Fatalf("read dead archive: %v", err)
+	}
+	if name != "Ayla" || diedAt != stamp(baseTime) {
+		t.Fatalf("dead archive row = %q %q", name, diedAt)
+	}
+
+	// A retried death after the first commit must not add a second row, even
+	// though the run token is already consumed.
+	retried, err := f.service.Die(context.Background(), entered.Token, character)
+	if err != nil {
+		t.Fatalf("retried Die() error = %v", err)
+	}
+	if retried.Name != archived.Name || !retried.DiedAt.Equal(archived.DiedAt) {
+		t.Fatalf("retried archive = %+v, want %+v", retried, archived)
+	}
+	var archivedRows int
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM dead_characters`).Scan(&archivedRows); err != nil {
+		t.Fatalf("count dead archive: %v", err)
+	}
+	if archivedRows != 1 {
+		t.Fatalf("dead archive rows = %d, want exactly 1", archivedRows)
+	}
+
+	// The account can create a replacement because the slot is free.
+	var used int
+	if err := f.db.QueryRow(
+		`SELECT COUNT(*) FROM living_characters WHERE account_id = ?`, account,
+	).Scan(&used); err != nil {
+		t.Fatalf("count account characters: %v", err)
+	}
+	if used != 0 {
+		t.Fatalf("account living characters = %d, want 0", used)
+	}
+}
+
+func TestDieRejectsAnUnknownRunTokenAndLivingCharacter(t *testing.T) {
+	f := newFixture(t)
+	account := f.account(t, "notdead@example.com")
+	session := f.session(t, account, "notdead")
+	character := f.character(t, account, "Bran", "#112233", defaultState())
+	entered := f.enter(t, account, session, character)
+
+	if _, err := f.service.Die(
+		context.Background(), "not-a-run-token", character,
+	); !errors.Is(err, gamesession.ErrInvalidRunToken) {
+		t.Fatalf("unknown token error = %v, want ErrInvalidRunToken", err)
+	}
+	var living int
+	if err := f.db.QueryRow(
+		`SELECT COUNT(*) FROM living_characters WHERE id = ?`, character,
+	).Scan(&living); err != nil {
+		t.Fatalf("count living character: %v", err)
+	}
+	if living != 1 {
+		t.Fatalf("living character rows = %d, want 1", living)
+	}
+
+	// A valid run token cannot archive a different character.
+	if _, err := f.service.Die(
+		context.Background(), entered.Token, character+1000,
+	); err != nil {
+		t.Fatalf("Die() with a mismatched id error = %v", err)
+	}
+	var archivedID int64
+	if err := f.db.QueryRow(
+		`SELECT character_id FROM dead_characters`,
+	).Scan(&archivedID); err != nil {
+		t.Fatalf("read archived character: %v", err)
+	}
+	if archivedID != character {
+		t.Fatalf("archived character = %d, want the attached character %d", archivedID, character)
+	}
+}
+
 func defaultState() gamesession.State {
 	return gamesession.State{
 		Health:           100,

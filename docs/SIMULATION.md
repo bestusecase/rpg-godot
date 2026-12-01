@@ -50,9 +50,10 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
   while the corpse finishes its short visual tween.
 - Player death removes the body from the active player slots and run logic. Local
   play leaves the corpse node in the scene for the presentation layer until
-  reset. A dedicated co-op server treats the death as temporary: it removes the
-  dead actor for every client, keeps the session/character alive, and owns the
-  respawn or replacement placement (see [`NETWORKING.md`](NETWORKING.md)).
+  reset. A dedicated co-op server treats the death as permanent: it removes the
+  dead actor for every client, archives the character in one auth transaction,
+  and returns only that player to the character menu while the town keeps
+  simulating (see [`NETWORKING.md`](NETWORKING.md)).
 - On a dedicated server, `GameServer` assigns every player, enemy, arrow, and
   storm a stable `actor_id` and replicates them in world state, reliable actor
   events, and snapshots. The simulation itself never depends on network IDs;
@@ -102,9 +103,8 @@ sim.reset()          # replaces actors in place; no HUD or camera required
 - Clearing every enemy sets `run_outcome = "clear"` and emits `run_ended`.
 - The last living player dying sets `run_outcome = "death"` and emits
   `run_ended`. A co-op world keeps running while another slot is alive. A
-  dedicated server disables the last-death run outcome so every death is
-  temporary and the town keeps simulating; only the dying client gets the
-  death menu.
+  dedicated server disables the last-death run outcome so a permanent death
+  never stops the town; only the dying client gets the death menu.
 - Death or clear during an in-flight hitstop cancels that hitstop; the visible
   world keeps running at normal speed.
 - The world keeps ticking after both outcomes. Only the client overlays change.

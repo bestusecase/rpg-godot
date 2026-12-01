@@ -730,11 +730,13 @@ func _test_character_protocol() -> void:
 
 	var death := NetProtocol.player_death(3, 21, 0, "harbour", {
 		"id": 7, "name": "Ayla", "body_color": "#aabbcc",
-	})
-	_check(death["t"] == "player_death", "temporary death menus use their own message type")
-	_check(death["ch"] == NetProtocol.CHANNEL_RELIABLE, "temporary death menus are reliable")
+	}, false, false, true)
+	_check(death["t"] == "player_death", "permanent death menus use their own message type")
+	_check(death["ch"] == NetProtocol.CHANNEL_RELIABLE, "permanent death menus are reliable")
 	_check(death["death_id"] == 3 and death["cause"] == "harbour", "the death menu carries id and cause")
-	_check(death["can_respawn"] and death["can_switch"], "the death menu offers respawn and switch")
+	_check(not death["can_respawn"], "the permanent death menu offers no respawn")
+	_check(not death["can_switch"], "the permanent death menu sends the player to the character menu")
+	_check(death["archived"], "the death menu reports the archive transaction")
 	_check(
 		NetProtocol.player_death(4, 21, 0, "not_a_cause")["cause"] == "combat",
 		"an unknown death cause falls back to combat"

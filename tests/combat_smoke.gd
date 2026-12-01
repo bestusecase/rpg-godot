@@ -3382,14 +3382,7 @@ func _reset_all() -> void:
 	_park_all_except([])
 	for enemy in get_tree().get_nodes_in_group("enemies"):
 		enemy.set_physics_process(false)
-		enemy.health = enemy.max_health
-		enemy.state = EnemyScript.State.IDLE
-		enemy.state_timer = 0.0
-		enemy.attack_cd = 999.0
-		enemy.knockback = Vector3.ZERO
-		enemy.velocity = Vector3.ZERO
-		enemy.clear_weakness()
-		enemy.reset_awareness()
+		enemy.stage_at_post(enemy.global_position, EnemyScript.State.IDLE)
 
 	player.global_position = Vector3(0.0, 0.05, 0.0)
 	player.velocity = Vector3.ZERO
@@ -3415,30 +3408,13 @@ func _stage_enemy(
 	move_speed: float = 3.6
 ) -> void:
 	enemy.set_physics_process(false)
-	enemy.global_position = pos
-	enemy.set_post(pos)
-	enemy.health = enemy.max_health
-	enemy.state = state
-	enemy.state_timer = 0.0
-	enemy.attack_cd = 999.0
-	enemy.knockback = Vector3.ZERO
-	enemy.velocity = Vector3.ZERO
+	enemy.stage_at_post(pos, state)
 	enemy.move_speed = move_speed
-	enemy.clear_weakness()
-	enemy.reset_awareness()
 	enemy.set_physics_process(simulate)
 
 
 func _arm_enemy(enemy: Node, pos: Vector3, health: float = -1.0, simulate: bool = false) -> void:
-	enemy.global_position = pos
-	enemy.set_post(pos)
-	enemy.health = enemy.max_health if health < 0.0 else health
-	enemy.state = EnemyScript.State.CHASE
-	enemy.state_timer = 0.0
-	enemy.attack_cd = 999.0
-	enemy.knockback = Vector3.ZERO
-	enemy.velocity = Vector3.ZERO
-	enemy.clear_weakness()
+	enemy.stage_at_post(pos, EnemyScript.State.CHASE, health)
 	enemy.set_physics_process(simulate)
 
 

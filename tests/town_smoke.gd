@@ -201,7 +201,10 @@ func _test_archer_behavior() -> void:
 		archer.state == EnemyScript.State.WINDUP,
 		"archer stops and winds up before loosing (state=%d)" % archer.state
 	)
-	_check(archer._body_mat.emission_enabled, "archer telegraph glow is visible during the draw")
+	_check(
+		archer.get_enemy_snapshot().telegraph_visible,
+		"archer telegraph glow is visible during the draw"
+	)
 	var arrows_before := _count_enemy_arrows(archer)
 	await _wait(0.8)
 	var arrows_after := _count_enemy_arrows(archer)
@@ -371,9 +374,8 @@ func _test_summoner_flow() -> void:
 	summoner.velocity = Vector3.ZERO
 	player.global_position = Vector3(8.0, 0.05, 20.0)
 	summoner.state = EnemyScript.State.CHASE
-	summoner._lost_sight_time = 0.0
-	summoner.attack_cd = 0.0
-	summoner._orb_timer = 0.0
+	summoner.reset_awareness()
+	summoner.force_attack_ready()
 	var orbs_before: int = summoner.projectiles_fired
 	await _wait(0.9)
 	_check(

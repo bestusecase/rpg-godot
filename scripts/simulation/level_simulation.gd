@@ -563,7 +563,7 @@ func spawn_enemy(
 func request_summon(summoner: EnemyCharacter) -> EnemyCharacter:
 	if summoner == null or not is_instance_valid(summoner) or not summoner.is_alive():
 		return null
-	if summoner._living_minion_count() >= summoner.max_summons:
+	if summoner.living_minion_count() >= summoner.max_summons:
 		return null
 	_summon_serial += 1
 	var node_name := "%sMinion%d" % [summoner.name, _summon_serial]

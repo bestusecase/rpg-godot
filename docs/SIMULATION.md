@@ -39,6 +39,10 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
 - Player death removes the body from the active player slots and run logic, but
   leaves the corpse node in the scene for the presentation layer until reset or
   the future character menu.
+- On a dedicated server, `GameServer` assigns every player, enemy, arrow, and
+  storm a stable `actor_id` and replicates them in world state, reliable actor
+  events, and snapshots. The simulation itself never depends on network IDs;
+  see [`NETWORKING.md`](NETWORKING.md).
 
 ## Headless zero-player workflow
 

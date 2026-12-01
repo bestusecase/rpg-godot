@@ -1685,7 +1685,7 @@ func _fire_basic_arrow() -> void:
 	var kind := "arrow"
 	var knockback := weapon.finisher_knockback if heavy else weapon.light_knockback
 	var stun := weapon.finisher_stun if heavy else weapon.light_stun
-	_spawn_arrow(damage, stun, knockback, kind, false)
+	_spawn_arrow(damage, stun, knockback, kind, false, weapon.id)
 	_play_bow_shot(heavy)
 
 
@@ -1695,7 +1695,8 @@ func _fire_skill_arrow(skill: SkillDef) -> void:
 		skill.stun_time,
 		skill.knockback_speed,
 		skill.hit_kind,
-		skill.pierce
+		skill.pierce,
+		skill.id
 	)
 
 
@@ -1704,9 +1705,11 @@ func _spawn_arrow(
 	stun_time: float,
 	knockback_speed: float,
 	kind: String,
-	pierce: bool
+	pierce: bool,
+	content_id: StringName = &""
 ) -> void:
 	var arrow = ArrowProjectileScript.new()
+	arrow.content_id = content_id
 	arrow.direction = _arrow_aim_direction()
 	arrow.speed = _active_weapon.projectile_speed
 	arrow.damage = damage

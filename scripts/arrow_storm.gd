@@ -11,6 +11,8 @@ var tick_damage := 7.0
 var height_band := 1.5
 var hit_kind := "storm"
 var attacker: Node
+## Stable content ID of the skill that placed this storm.
+var content_id: StringName = &""
 
 var _duration_left := duration
 var _tick_timer := 0.0
@@ -23,6 +25,7 @@ var _ring: MeshInstance3D
 
 
 func configure(skill: SkillDef) -> void:
+	content_id = skill.id
 	radius = skill.storm_radius
 	duration = skill.storm_duration
 	tick_interval = skill.storm_tick_interval

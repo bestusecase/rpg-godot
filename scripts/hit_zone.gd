@@ -217,8 +217,15 @@ func _weapon_attack_shape(
 	if weapon == null:
 		return {"kind": ShapeKind.NONE}
 	var forward := _flat_direction(direction)
+	var pitched := _is_pitched(direction)
 	match attack:
 		WeaponAttack.LIGHT:
+			if pitched:
+				return _aimed_sector_shape(
+					weapon.light_range,
+					rad_to_deg(acos(LIGHT_MIN_DOT)) * 2.0,
+					direction
+				)
 			return {
 				"kind": ShapeKind.SPHERE_SECTOR,
 				"radius": weapon.light_range,
@@ -228,6 +235,12 @@ func _weapon_attack_shape(
 				"direction": forward,
 			}
 		WeaponAttack.FINISHER:
+			if pitched:
+				return _aimed_sector_shape(
+					weapon.finisher_range,
+					rad_to_deg(acos(FINISHER_MIN_DOT)) * 2.0,
+					direction
+				)
 			return {
 				"kind": ShapeKind.SPHERE_SECTOR,
 				"radius": weapon.finisher_range,
@@ -252,8 +265,13 @@ func _skill_shape(skill: SkillDef, direction: Vector3) -> Dictionary:
 		return {"kind": ShapeKind.NONE}
 	var forward := _flat_direction(direction)
 	var band := _host_vertical_band()
+	var pitched := _is_pitched(direction)
 	match skill.behavior:
 		SkillDef.Behavior.DASH:
+			if pitched:
+				return _aimed_sector_shape(
+					skill.dash_hit_radius, FULL_ARC_DEGREES, direction
+				)
 			return {
 				"kind": ShapeKind.SPHERE_SECTOR,
 				"radius": skill.dash_hit_radius,
@@ -263,14 +281,26 @@ func _skill_shape(skill: SkillDef, direction: Vector3) -> Dictionary:
 				"direction": forward,
 			}
 		SkillDef.Behavior.RADIAL:
+			if pitched:
+				return _aimed_sector_shape(
+					skill.radius, FULL_ARC_DEGREES, direction
+				)
 			return _sphere_skill_shape(
 				skill.radius, FULL_ARC_DEGREES, forward, band
 			)
 		SkillDef.Behavior.OVERHEAD:
+			if pitched:
+				return _aimed_sector_shape(
+					skill.range, FULL_ARC_DEGREES, direction
+				)
 			return _sphere_skill_shape(
 				skill.range, FULL_ARC_DEGREES, forward, band
 			)
 		SkillDef.Behavior.CHARGED_ARC:
+			if pitched:
+				return _aimed_sector_shape(
+					skill.range, skill.arc_degrees, direction
+				)
 			return _sphere_skill_shape(
 				skill.range, skill.arc_degrees, forward, band
 			)
@@ -299,6 +329,29 @@ func _sphere_skill_shape(
 		"band": vertical_band,
 		"direction": direction,
 	}
+
+
+## True 3D sector used when the player aims above or below the horizon. The
+## cone shares the horizontal arc/range but rotates with camera pitch, so a
+## rooftop player can strike an enemy below without turning every attack into a
+## free radial sweep.
+func _aimed_sector_shape(
+	radius: float, arc_degrees: float, direction: Vector3,
+	center_height: float = CHEST_HEIGHT
+) -> Dictionary:
+	return {
+		"kind": ShapeKind.CONE,
+		"radius": radius,
+		"center_height": center_height,
+		"arc_degrees": arc_degrees,
+		"direction": _normalized(direction),
+	}
+
+
+## Level aim keeps the original band-clipped sphere sector; only an actually
+## pitched camera swaps to the true 3D sector.
+func _is_pitched(direction: Vector3) -> bool:
+	return absf(_normalized(direction).y) > 0.001
 
 
 ## The old radial, overhead, and charged-arc hit tests required the target root
@@ -467,7 +520,7 @@ func _query_shape(
 		ShapeKind.SPHERE_SECTOR:
 			return _query_sphere_sector(shape, target_ids, root_reach)
 		ShapeKind.CONE:
-			return _query_cone(shape, target_ids)
+			return _query_cone(shape, target_ids, root_reach)
 		ShapeKind.BOX:
 			return _query_box(shape, target_ids)
 		ShapeKind.HALF_CYLINDER:
@@ -507,7 +560,9 @@ func _query_sphere_sector(
 	return report
 
 
-func _query_cone(shape: Dictionary, target_ids: Dictionary) -> Array[Dictionary]:
+func _query_cone(
+	shape: Dictionary, target_ids: Dictionary, root_reach: bool = false
+) -> Array[Dictionary]:
 	var owner_position := _owner_position()
 	var center := owner_position + Vector3.UP * float(shape.get("center_height", AIR_SLASH_HEIGHT))
 	var radius: float = shape.get("radius", 0.0)
@@ -520,6 +575,8 @@ func _query_cone(shape: Dictionary, target_ids: Dictionary) -> Array[Dictionary]
 	for intersection in intersections:
 		var collider = intersection.get("collider")
 		if not _is_valid_target(collider, target_ids):
+			continue
+		if root_reach and (collider as Node3D).global_position.distance_to(owner_position) > radius + 0.0001:
 			continue
 		var point := _hit_point(collider)
 		var to_target := point - center

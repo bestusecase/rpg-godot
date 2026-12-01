@@ -1106,7 +1106,14 @@ func _start_skill(slot: int, skill: SkillDef) -> void:
 	state = State.SKILL
 	_active_skill_slot = slot
 	_active_skill = skill
-	_skill_dir = _dash_aim_direction() if skill.behavior == SkillDef.Behavior.DASH else _flat_camera_forward()
+	match skill.behavior:
+		SkillDef.Behavior.DASH:
+			_skill_dir = _dash_aim_direction()
+		SkillDef.Behavior.JUMP_SLAM:
+			# The slam corridor is a ground line; keep it horizontal.
+			_skill_dir = _flat_camera_forward()
+		_:
+			_skill_dir = _camera_forward_3d()
 	_skill_target = null
 	_skill_hit_ids.clear()
 	_skill_carried.clear()
@@ -1222,11 +1229,8 @@ func _process_timed_skill(delta: float) -> void:
 	if _skill_timer <= 0.0:
 		match _skill_phase:
 			SkillPhase.WINDUP, SkillPhase.CHARGE:
-				if _skill_phase == SkillPhase.CHARGE:
-					if _active_skill.behavior == SkillDef.Behavior.PIERCE_SHOT:
-						_skill_dir = _camera_forward_3d()
-					else:
-						_skill_dir = _flat_camera_forward()
+				# Lock the live 3D aim at the active frame for every aimed skill.
+				_skill_dir = _camera_forward_3d()
 				_skill_phase = SkillPhase.ACTIVE
 				_skill_timer = _active_skill.active_time
 				visual.rotation.y = _yaw_for_dir(_skill_dir)
@@ -1641,7 +1645,10 @@ func _update_attack(delta: float) -> void:
 		AttackPhase.WINDUP:
 			_attack_phase = AttackPhase.ACTIVE
 			_attack_timer = weapon.finisher_active if _attack_index == 2 else weapon.light_active
-			_attack_dir = _attack_forward()
+			# Lock the live 3D camera aim for the active frames. A level camera
+			# keeps the original horizontal arc; a pitched camera lets the same
+			# attack reach enemies above or below.
+			_attack_dir = _camera_forward_3d()
 			_sync_hit_zone()
 			_perform_hit()
 		AttackPhase.ACTIVE:

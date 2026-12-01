@@ -76,6 +76,7 @@ func _run() -> void:
 	await _test_dash_carry_slight_up()
 	await _test_dash_carry_dive()
 	await _test_vertical_hit_bands()
+	await _test_aim_below_from_ledge()
 	await _test_air_slash()
 	await _test_air_slash_hit_zone()
 	await _test_overlapping_hit_zone_owner()
@@ -1977,12 +1978,12 @@ func _test_dash_carry_dive() -> void:
 func _test_vertical_hit_bands() -> void:
 	await _reset_all()
 	var high: Node = _enemy("Grunt2")
-	_stage_enemy(high, Vector3(0.0, 2.05, -1.4))
+	_stage_enemy(high, Vector3(0.0, 2.05, -1.0))
 	_aim_at(high)
 	await _wait(0.05)
 	await _press("attack")
 	await _wait(0.35)
-	_check(high.health == 80.0, "grounded light cannot hit an enemy a tier above")
+	_check(high.health == 68.0, "grounded light aimed up hits an enemy above (hp=%.1f)" % high.health)
 	_check(not player.is_on_floor() or player.global_position.y < 0.2, "grounded attack stays on the floor")
 
 	await _reset_all()
@@ -1995,6 +1996,70 @@ func _test_vertical_hit_bands() -> void:
 	await _wait(0.4)
 	_check(high.health == 68.0, "air slash reaches the enemy above (hp=%.1f)" % high.health)
 	await _wait(0.8)
+
+
+func _test_aim_below_from_ledge() -> void:
+	await _reset_all()
+	var platform := StaticBody3D.new()
+	platform.collision_layer = 1
+	platform.collision_mask = 0
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(2.0, 0.3, 2.0)
+	shape.shape = box
+	platform.add_child(shape)
+	arena.add_child(platform)
+	platform.global_position = Vector3(0.0, 1.0, 0.5)
+
+	var grunt: Node = _enemy("Grunt2")
+	_park_all_except([grunt])
+	_stage_enemy(grunt, Vector3(0.0, 0.05, -1.2))
+	player.global_position = Vector3(0.0, 1.15, 0.0)
+	player.velocity = Vector3.ZERO
+	await _wait(0.2)
+	_check(player.is_on_floor(), "the test player stands on the ledge")
+	_aim_at(grunt)
+	await _wait(0.05)
+
+	Input.action_press("attack")
+	await get_tree().physics_frame
+	Input.action_release("attack")
+	var zone: Node = player.get_node("HitZone")
+	var seen := await _await_hit_zone(player, true, 0.5)
+	_check(seen, "a downward attack shows its volume")
+	if seen:
+		var pitched: Dictionary = zone.get_shape_description()
+		_check(
+			int(pitched.get("kind", -1)) == HitZone.ShapeKind.CONE,
+			"pitched light uses the true 3D sector"
+		)
+		var direction: Vector3 = pitched.get("direction", Vector3.FORWARD)
+		_check(
+			direction.y < -0.1,
+			"the attack volume points down at the enemy below"
+		)
+	await _wait(0.35)
+	_check(
+		grunt.health == 68.0,
+		"a light aimed down hits an enemy below the ledge (hp=%.1f)" % grunt.health
+	)
+	await _wait_until_attack_idle()
+
+	# A greatsword skill uses the same pitched aim.
+	_stage_enemy(grunt, Vector3(0.0, 0.05, -1.2))
+	player._skill_cooldowns[4] = 0.0
+	_aim_at(grunt)
+	await _wait(0.05)
+	await _press("skill_5")
+	await _wait(0.95)
+	_check(
+		grunt.health == 35.0,
+		"the charged sweep aimed down hits the enemy below (hp=%.1f)" % grunt.health
+	)
+
+	platform.queue_free()
+	await _wait(0.1)
+	await _reset_all()
 
 
 func _test_air_slash() -> void:

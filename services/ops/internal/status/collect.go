@@ -32,6 +32,7 @@ func Collect(ctx context.Context, opts Options) (Report, int) {
 	report := Report{
 		SchemaVersion: CurrentSchemaVersion,
 		GeneratedAt:   generatedAt,
+		Liveness:      "ok",
 		Services:      map[string]ServiceReport{},
 		Errors:        []string{},
 	}
@@ -74,6 +75,9 @@ func Collect(ctx context.Context, opts Options) (Report, int) {
 	report.Worker = workerReport(report.Deploy, opts.Status.WorkerStaleBudget(), generatedAt)
 	if report.Worker.Status == "stale" || report.Worker.Status == "unknown" {
 		appendError(&report, report.Worker.Error)
+	}
+	if report.Deploy.LastError != "" {
+		appendError(&report, "data-deploy last error: "+report.Deploy.LastError)
 	}
 
 	if report.Database.Status != "ok" && report.Database.Status != "not_configured" {
@@ -127,7 +131,38 @@ func Collect(ctx context.Context, opts Options) (Report, int) {
 		report.Overall = OverallFailed
 		report.ExitCode = ExitUnknownPlayers
 	}
+	report.Readiness = readinessReport(report)
 	return report, report.ExitCode
+}
+
+func readinessReport(report Report) ReadinessReport {
+	checks := map[string]string{
+		"service":     "ok",
+		"auth":        readinessSurface(report.Auth.Status),
+		"game_server": readinessSurface(report.GameServer.Status),
+		"database":    readinessSurface(report.Database.Status),
+		"worker":      readinessSurface(report.Worker.Status),
+	}
+	status := "ok"
+	if report.ConnectedPlayersKnown == false {
+		status = "failed"
+	} else if len(report.Errors) > 0 {
+		status = "degraded"
+	}
+	return ReadinessReport{Status: status, Checks: checks}
+}
+
+func readinessSurface(status string) string {
+	switch status {
+	case "", "not_configured":
+		return "not_configured"
+	case "ok":
+		return "ok"
+	case "stale":
+		return "stale"
+	default:
+		return "error"
+	}
 }
 
 func appendError(report *Report, message string) {

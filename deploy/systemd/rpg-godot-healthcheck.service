@@ -11,6 +11,7 @@ Type=oneshot
 User=rpg-godot
 Group=rpg-godot
 EnvironmentFile=-/etc/rpg-godot/ops.env
+EnvironmentFile=-/etc/rpg-godot/alert.env
 ExecStart=/usr/local/bin/rpg-godot-healthcheck
 # A nonzero exit means at least one probed surface is degraded or the
 # connected-player count is unknown. The unit result is visible in systemctl
@@ -28,6 +29,7 @@ ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+ReadWritePaths=/var/lib/rpg-godot
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 LockPersonality=yes

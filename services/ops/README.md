@@ -12,6 +12,11 @@ or its admin document does not contain a player count, the report prints
 `"connected_players": null`, `"connected_players_known": false`, and exits with
 code `2`. It never substitutes zero for unknown.
 
+The report also distinguishes `liveness` (the ops probe ran) from `readiness`
+(auth, game, database, and worker are usable). `readiness.checks` names each
+surface. A degraded or unknown readiness always exits non-zero; it is never
+rendered as healthy.
+
 ## Commands
 
 ```sh
@@ -23,6 +28,13 @@ ops status --json
 
 # Resolve health, database, and deploy settings from one file.
 ops status --config /etc/rpg-godot/ops.json --json
+
+# Raise/recover deduplicated email alerts (systemd OnFailure and operators).
+ops alert crash rpg-godot-auth --json
+ops alert recover rpg-godot-auth --json
+
+# Health timer mode: probe, alert on degradation, recover when healthy again.
+ops status --config /etc/rpg-godot/ops.json --notify --json
 
 # Local process control. The CLI forks the configured command, records its PID,
 # and signals that PID. No game RPC or HTTP endpoint can start a service.
@@ -184,17 +196,37 @@ Any mismatch is listed with both values, for example
 `characters: manifest 17, restored 16`. A wrong key, a corrupt container, or a
 failed scratch restore exits `1` and invokes the alert hook.
 
-### Failure alert hook
+### Failure alerts, dedupe, and recovery
 
-Every failed backup or restore drill calls a minimal notifier. It always writes
-one JSON line to stderr (journald under systemd) and can additionally POST the
-same document to `deployment.backup.alert_webhook_url` (or the
-`RPG_BACKUP_ALERT_WEBHOOK` environment variable, for secret URLs) and/or run
-`deployment.backup.alert_command` with the JSON event on stdin. The event
-carries the event name, message, timestamp, destination, and backup object
-name. It never carries the key, S3 credentials, or database rows. A later
-monitoring issue (#117) can wrap this notifier without changing backup
-behaviour.
+Every failed backup, restore drill, code deploy, auth request, or service exit
+writes one redacted JSON event to stderr (journald under systemd) and sends
+email through the shared provider. `ops alert crash <service>` is the systemd
+`OnFailure` entry point; `ops status --notify` is the health-timer entry point.
+The optional `deployment.backup.alert_webhook_url` (or
+`RPG_BACKUP_ALERT_WEBHOOK`) and `deployment.backup.alert_command` still receive
+the same document.
+
+The event carries the event name, service, message, timestamp, and non-secret
+context such as destination, operation, or stage. It never carries the backup
+key, S3/SMTP credentials, passwords, session/game/reconnect tokens, join codes,
+cookies, or database rows.
+
+Set `RPG_ALERT_EMAIL`, `RPG_SMTP_*`, and
+`RPG_ALERT_STATE_FILE=/var/lib/rpg-godot/alerts.json` in
+`/etc/rpg-godot/alert.env`. Auth and ops point at the same state file. A
+repeated unresolved fingerprint inside `RPG_ALERT_DEDUPE_WINDOW` (default
+`15m`) increments a count without sending another email. A healthy health probe
+sends one recovery message for auth/game/worker crashes and auth errors; a
+successful backup or deploy clears its own failure lane. Without
+`RPG_ALERT_EMAIL`, alerts remain in journald and no email is sent.
+
+## Structured logs
+
+Ops, backup, and deploy emit JSON Lines with `time`, `level`, `service`,
+`event`, and optional diagnostic fields. The deploy journal is still the
+append-only on-disk audit trail. Secrets are redacted before serialization;
+key IDs, object names, and fingerprints stay visible. Set `RPG_LOG_LEVEL` to
+`debug`, `info`, `warn`, or `error`.
 
 ## Configuration
 

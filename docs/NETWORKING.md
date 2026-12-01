@@ -1182,10 +1182,16 @@ separate from the game WebSocket protocol:
   command.
 - The payload is the same `describe()` document printed in the `SERVER READY`
   line: build, protocol, server identity, connected sessions (`players`),
-  capacity, connections, content version, town restoration, autosave
-  telemetry, and metrics. It contains no account, session, run, reconnect, or
-  join-code secret; any local user who can reach the loopback port can read the
-  same diagnostics that already appear in the server log.
+  capacity, connections, `health` (`liveness`, `readiness`, and per-check
+  `checks`), content version, town restoration, autosave telemetry, and
+  metrics. It contains no account, session, run, reconnect, or join-code
+  secret; any local user who can reach the loopback port can read the same
+  diagnostics that already appear in the server log.
+- Every lifecycle transition also emits a JSON-line record with
+  `time`/`level`/`service`/`event` fields. The legacy `SERVER READY` and
+  `SERVER JOIN` markers remain for the launcher and WSS harness. Injected
+  passwords, tokens, join codes, cookies, and Authorization values are replaced
+  with `[REDACTED]` before either record is written.
 
 The connected-player count is `players` = live character sessions on this
 process. It is the only authoritative count. The ops CLI reports it directly

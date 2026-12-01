@@ -41,6 +41,7 @@ func _run() -> void:
 	_test_reconnect_protocol()
 	_test_town_protocol()
 	_test_content_protocol()
+	_test_structured_logging()
 
 
 func _test_rate_targets() -> void:
@@ -976,6 +977,37 @@ func _test_content_protocol() -> void:
 	_check(
 		decoded["message"]["fingerprint"] == "abc123",
 		"the content fingerprint survives the wire"
+	)
+
+
+func _test_structured_logging() -> void:
+	var line := StructuredLog.format_line("rpg-godot-server", "server_ready", {
+		"players": 0,
+		"session_token": "SESSION-SECRET",
+		"game_token": "GAME-SECRET",
+		"reconnect_token": "RECONNECT-SECRET",
+		"join_code": "JOIN-SECRET",
+		"authorization": "Bearer HEADER-SECRET",
+		"cookie": "COOKIE-SECRET",
+		"message": "password=PASSWORD-SECRET token=URL-SECRET",
+		"nested": {"api_key": "API-SECRET", "safe": "visible"},
+	})
+	var decoded: Variant = JSON.parse_string(line)
+	_check(typeof(decoded) == TYPE_DICTIONARY, "structured logs are one JSON object")
+	if typeof(decoded) != TYPE_DICTIONARY:
+		return
+	var record: Dictionary = decoded
+	_check(record.get("service", "") == "rpg-godot-server", "structured log names the service")
+	_check(record.get("event", "") == "server_ready", "structured log names the event")
+	_check(record.has("timestamp") and record.has("level"), "structured log carries time and level")
+	for secret in [
+		"SESSION-SECRET", "GAME-SECRET", "RECONNECT-SECRET", "JOIN-SECRET",
+		"HEADER-SECRET", "COOKIE-SECRET", "PASSWORD-SECRET", "URL-SECRET", "API-SECRET",
+	]:
+		_check(not line.contains(secret), "structured log redacts %s" % secret)
+	_check(
+		str(record.get("nested", {}).get("safe", "")) == "visible",
+		"structured log keeps non-secret nested fields"
 	)
 
 

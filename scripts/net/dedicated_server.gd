@@ -32,11 +32,19 @@ func _ready() -> void:
 		)
 	elif require_auth:
 		printerr("SERVER CONFIG FAIL: --require-auth needs --auth-url")
+		StructuredLog.event("rpg-godot-server", "server_config_failed", {
+			"reason": "--require-auth needs --auth-url",
+		}, "error")
 		get_tree().quit(2)
 		return
+	config["auth_url"] = auth_url
+	config["require_auth"] = require_auth
 	var error := game_server.start(config)
 	if error != OK:
 		printerr("SERVER START FAIL: ", error_string(error))
+		StructuredLog.event("rpg-godot-server", "server_start_failed", {
+			"error": error_string(error),
+		}, "error")
 		get_tree().quit(2)
 		return
 	if not str(config.get("content_state", "")).is_empty():
@@ -53,6 +61,12 @@ func _ready() -> void:
 			"content_state": str(config.get("content_state", "")),
 		})
 	)
+	StructuredLog.event("rpg-godot-server", "server_world", {
+		"players": town.players.size(),
+		"enemies": town.enemies_alive,
+		"spawn_local_player": town.spawn_local_player,
+		"content_state": str(config.get("content_state", "")),
+	})
 
 
 func _process(_delta: float) -> void:

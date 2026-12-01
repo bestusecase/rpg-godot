@@ -198,6 +198,8 @@ var _snapshot_accumulator := 0.0
 var _snapshot_seq := 0
 var _running := false
 var _actual_port := 0
+var _auth_configured := false
+var _require_auth := false
 var _metrics := {
 	"connections": 0,
 	"joins": 0,
@@ -294,6 +296,9 @@ func start(config: Dictionary = {}) -> Error:
 		return ERR_ALREADY_IN_USE
 	if simulation == null:
 		printerr("SERVER CONFIG FAIL: no authoritative simulation assigned")
+		StructuredLog.event("rpg-godot-server", "server_config_failed", {
+			"reason": "no authoritative simulation assigned",
+		}, "error")
 		return ERR_UNCONFIGURED
 
 	# A dedicated server treats every player death as temporary: the town and
@@ -309,6 +314,8 @@ func start(config: Dictionary = {}) -> Error:
 	tls_key_path = str(config.get("tls_key", tls_key_path))
 	admin_bind_address = str(config.get("admin_bind", admin_bind_address))
 	admin_port = int(config.get("admin_port", admin_port))
+	_auth_configured = not str(config.get("auth_url", "")).is_empty()
+	_require_auth = bool(config.get("require_auth", false))
 	reconnect_grace_ms = maxi(
 		0, int(config.get("reconnect_grace_ms", reconnect_grace_ms))
 	)
@@ -330,6 +337,9 @@ func start(config: Dictionary = {}) -> Error:
 	var tls_error := _configure_tls()
 	if not tls_error.is_empty():
 		printerr("SERVER CONFIG FAIL: ", tls_error)
+		StructuredLog.event("rpg-godot-server", "server_config_failed", {
+			"reason": tls_error,
+		}, "error")
 		return ERR_CANT_OPEN
 
 	_tcp = TCPServer.new()
@@ -339,6 +349,12 @@ func start(config: Dictionary = {}) -> Error:
 			"SERVER CONFIG FAIL: could not listen on %s:%d (%s)"
 			% [bind_address, port, error_string(listen_error)]
 		)
+		StructuredLog.event("rpg-godot-server", "server_config_failed", {
+			"reason": "listen failed",
+			"bind": bind_address,
+			"port": port,
+			"error": error_string(listen_error),
+		}, "error")
 		return listen_error
 
 	_actual_port = _tcp.get_local_port()
@@ -348,6 +364,10 @@ func start(config: Dictionary = {}) -> Error:
 				"SERVER CONFIG FAIL: admin listener %q must be loopback"
 				% admin_bind_address
 			)
+			StructuredLog.event("rpg-godot-server", "server_config_failed", {
+				"reason": "admin listener is not loopback",
+				"bind": admin_bind_address,
+			}, "error")
 			_tcp.stop()
 			_tcp = null
 			return ERR_INVALID_PARAMETER
@@ -357,6 +377,12 @@ func start(config: Dictionary = {}) -> Error:
 				"SERVER CONFIG FAIL: could not listen on admin %s:%d (%s)"
 				% [admin_bind_address, admin_port, error_string(admin_error)]
 			)
+			StructuredLog.event("rpg-godot-server", "server_config_failed", {
+				"reason": "admin listen failed",
+				"bind": admin_bind_address,
+				"port": admin_port,
+				"error": error_string(admin_error),
+			}, "error")
 			_tcp.stop()
 			_tcp = null
 			return admin_error
@@ -384,10 +410,15 @@ func start(config: Dictionary = {}) -> Error:
 	content_sync.configure(simulation.content_applier, simulation.content_manifest_path)
 	if content_sync.active_version.is_empty():
 		printerr("SERVER CONTENT FAIL: no active content pack")
+		StructuredLog.event("rpg-godot-server", "content_failed", {
+			"reason": "no active content pack",
+		}, "error")
 	else:
 		print("SERVER CONTENT ACTIVE ", JSON.stringify(content_sync.advertisement()))
+		StructuredLog.event("rpg-godot-server", "content_active", content_sync.advertisement())
 	var ready_info := describe()
 	print("SERVER READY ", JSON.stringify(ready_info))
+	StructuredLog.event("rpg-godot-server", "server_ready", ready_info)
 	server_ready.emit(ready_info)
 	return OK
 
@@ -790,6 +821,7 @@ func _resume_character(
 		"character_id": connection.character_id,
 	}
 	print("SERVER RECONNECT ", JSON.stringify(info))
+	StructuredLog.event("rpg-godot-server", "player_reconnect", info)
 	_metrics["reconnect_resumes"] = int(_metrics["reconnect_resumes"]) + 1
 	client_joined.emit(info)
 	_broadcast_lifecycle(
@@ -962,6 +994,7 @@ func _accept_session(
 		"character_id": connection.character_id,
 	}
 	print("SERVER JOIN ", JSON.stringify(info))
+	StructuredLog.event("rpg-godot-server", "player_join", info)
 	client_joined.emit(info)
 	_broadcast_lifecycle(
 		"player_joined", connection.id, slot, _sessions.size(), connection.actor_id
@@ -2738,6 +2771,7 @@ func _detach_character(connection: Connection, allow_grace := true) -> void:
 		"reserved": reserved,
 	}
 	print("SERVER LEAVE ", JSON.stringify(info))
+	StructuredLog.event("rpg-godot-server", "player_leave", info)
 	client_left.emit(info)
 	_metrics["leaves"] = int(_metrics["leaves"]) + 1
 	_broadcast_lifecycle(
@@ -2936,6 +2970,33 @@ func _autosave_description() -> Dictionary:
 	}
 
 
+## Internal liveness/readiness. Liveness only says the process is ticking.
+## Readiness fails closed when the simulation, durable town timeline, content,
+## or required auth dependency is not usable.
+func _health_description() -> Dictionary:
+	var checks := {
+		"simulation": "ok" if simulation != null else "error",
+		"town_restored": "ok" if _town_loaded else "pending",
+		"content": str(_content_description().get("status", "unavailable")),
+		"auth": (
+			"ok" if _auth_configured
+			else ("not_configured" if not _require_auth else "error")
+		),
+	}
+	var readiness := "ok"
+	if not _running:
+		readiness = "failed"
+	else:
+		for value in checks.values():
+			if value != "ok" and value != "not_configured":
+				readiness = "degraded"
+	return {
+		"liveness": "ok" if _running else "error",
+		"readiness": readiness,
+		"checks": checks,
+	}
+
+
 ## Stable diagnostics for the ready line and tests. Used by CI and operations.
 func describe() -> Dictionary:
 	return {
@@ -2945,6 +3006,7 @@ func describe() -> Dictionary:
 		"started_at_ms": _started_at_ms,
 		"uptime_ms": maxi(0, _now_ms() - _started_at_ms) if _started_at_ms > 0 else 0,
 		"admin": _admin.describe(),
+		"health": _health_description(),
 		"content": _content_description(),
 		"autosave": _autosave_description(),
 		"tls": _tls_options != null,

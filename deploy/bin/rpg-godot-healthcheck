@@ -6,6 +6,8 @@
 # state document, and content/autosave freshness. It exits 2 when the connected
 # player count is unknown, 1 when a surface is degraded, and 0 when healthy.
 # This wrapper only resolves the config and binary; it never invents a status.
+# --notify turns one health snapshot into deduplicated email alerts and sends a
+# recovery message after the stack has been healthy again.
 
 set -eu
 
@@ -22,4 +24,4 @@ if [ ! -x "$ops_bin" ]; then
 	exit 3
 fi
 
-exec "$ops_bin" status --config "$config" --json
+exec "$ops_bin" status --config "$config" --notify --json

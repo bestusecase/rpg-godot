@@ -172,6 +172,15 @@ func TestCollectFailsClosedWhenPlayersMissing(t *testing.T) {
 	if report.Overall != OverallFailed {
 		t.Fatalf("overall = %q", report.Overall)
 	}
+	if report.Liveness != "ok" {
+		t.Fatalf("liveness = %q, want ok", report.Liveness)
+	}
+	if report.Readiness.Status != "failed" {
+		t.Fatalf("readiness = %q, want failed", report.Readiness.Status)
+	}
+	if report.Readiness.Checks["game_server"] != "error" {
+		t.Fatalf("game readiness = %q, want error", report.Readiness.Checks["game_server"])
+	}
 }
 
 func TestCollectReportsZeroPlayersAsKnown(t *testing.T) {
@@ -249,5 +258,36 @@ func TestParseSQLiteTime(t *testing.T) {
 	}
 	if parsed := parseSQLiteTime("not a time"); parsed != nil {
 		t.Fatalf("parsed invalid time as %v", parsed)
+	}
+}
+
+func TestGameReadinessDegradedFailsClosed(t *testing.T) {
+	address, stop := startFakeAdmin(t, map[string]any{
+		"players": 0,
+		"health": map[string]any{
+			"liveness":  "ok",
+			"readiness": "degraded",
+			"checks":    map[string]string{"content": "unavailable"},
+		},
+	})
+	defer stop()
+
+	report, code := Collect(context.Background(), Options{
+		Status: config.Status{
+			AuthURL:         "http://127.0.0.1:1",
+			GameAdmin:       address,
+			AuthTimeout:     "200ms",
+			GameTimeout:     "1s",
+			DatabaseTimeout: "200ms",
+		},
+	})
+	if code != ExitDegraded {
+		t.Fatalf("exit = %d, want %d", code, ExitDegraded)
+	}
+	if report.GameServer.Status != "degraded" {
+		t.Fatalf("game status = %q, want degraded", report.GameServer.Status)
+	}
+	if report.Readiness.Checks["game_server"] != "error" {
+		t.Fatalf("readiness = %+v", report.Readiness)
 	}
 }

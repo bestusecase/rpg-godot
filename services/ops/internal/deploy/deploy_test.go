@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestusecase/rpg-godot/services/ops/internal/alert"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/backup"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/config"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/status"
@@ -113,6 +114,32 @@ func (f *fakeHealth) snapshotCalls() []Expectation {
 	return append([]Expectation(nil), f.calls...)
 }
 
+type recordingAlerter struct {
+	mu         sync.Mutex
+	raised     []alert.Event
+	recoveries []string
+}
+
+func (r *recordingAlerter) Raise(_ context.Context, event alert.Event) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.raised = append(r.raised, event)
+	return true, nil
+}
+
+func (r *recordingAlerter) Recover(_ context.Context, fingerprint, _ string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.recoveries = append(r.recoveries, fingerprint)
+	return true, nil
+}
+
+func (r *recordingAlerter) snapshot() ([]alert.Event, []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]alert.Event(nil), r.raised...), append([]string(nil), r.recoveries...)
+}
+
 type fakeOffsiteBackup struct {
 	mu     sync.Mutex
 	calls  int
@@ -184,6 +211,7 @@ type deployFixture struct {
 	probe      *gameProbe
 	journal    *Journal
 	backup     *backup.Manager
+	alerter    *recordingAlerter
 }
 
 func newFixture(t *testing.T) *deployFixture {
@@ -263,6 +291,7 @@ func newFixture(t *testing.T) *deployFixture {
 		probe:      &gameProbe{reports: []status.GameReport{emptyGame(0, 1)}},
 		journal:    journal,
 		backup:     manager,
+		alerter:    &recordingAlerter{},
 	}
 	return fixture
 }
@@ -285,6 +314,7 @@ func (f *deployFixture) options(confirm bool) Options {
 		Health:       f.health,
 		Journal:      f.journal,
 		Backup:       f.backup,
+		Alerter:      f.alerter,
 		Game:         f.probe.probe,
 		Now:          func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) },
 		Operation:    "op-test",
@@ -997,4 +1027,51 @@ func equalStrings(first, second []string) bool {
 		}
 	}
 	return true
+}
+
+func TestFailedDeployRaisesEmailAlert(t *testing.T) {
+	fixture := newFixture(t)
+	options := fixture.options(true)
+	options.Backup = &fakeOffsiteBackup{err: errors.New("upload unavailable")}
+
+	instance, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := instance.Run(context.Background())
+	if report.Status != StatusFailed {
+		t.Fatalf("report = %+v", report)
+	}
+
+	raised, recoveries := fixture.alerter.snapshot()
+	if len(raised) != 1 {
+		t.Fatalf("raised = %+v", raised)
+	}
+	if raised[0].Event != "deploy_failed" || raised[0].Fingerprint != "rpg-godot-deploy/deploy_failed" {
+		t.Fatalf("event = %+v", raised[0])
+	}
+	if len(recoveries) != 0 {
+		t.Fatalf("recoveries = %v", recoveries)
+	}
+}
+
+func TestDeploySuccessSendsRecovery(t *testing.T) {
+	fixture := newFixture(t)
+
+	instance, err := New(fixture.options(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := instance.Run(context.Background())
+	if report.Status != StatusDeployed {
+		t.Fatalf("report = %+v", report)
+	}
+
+	raised, recoveries := fixture.alerter.snapshot()
+	if len(raised) != 0 {
+		t.Fatalf("unexpected alerts = %+v", raised)
+	}
+	if len(recoveries) != 1 || recoveries[0] != "rpg-godot-deploy/deploy_failed" {
+		t.Fatalf("recoveries = %v", recoveries)
+	}
 }

@@ -16,6 +16,24 @@ func WriteText(writer io.Writer, report Report) {
 	fmt.Fprintf(writer, "schema: %d\n", report.SchemaVersion)
 	fmt.Fprintf(writer, "generated: %s\n", report.GeneratedAt.Format(time.RFC3339))
 	fmt.Fprintf(writer, "overall: %s\n", report.Overall)
+	fmt.Fprintf(writer, "liveness: %s\n", report.Liveness)
+	fmt.Fprintf(writer, "readiness: %s", report.Readiness.Status)
+	if len(report.Readiness.Checks) > 0 {
+		keys := make([]string, 0, len(report.Readiness.Checks))
+		for key := range report.Readiness.Checks {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		fmt.Fprint(writer, " (")
+		for index, key := range keys {
+			if index > 0 {
+				fmt.Fprint(writer, ", ")
+			}
+			fmt.Fprintf(writer, "%s=%s", key, report.Readiness.Checks[key])
+		}
+		fmt.Fprint(writer, ")")
+	}
+	fmt.Fprintln(writer)
 	if report.ConnectedPlayersKnown && report.ConnectedPlayers != nil {
 		fmt.Fprintf(writer, "connected players: %d", *report.ConnectedPlayers)
 		if report.GameServer.MaxPlayers != nil {

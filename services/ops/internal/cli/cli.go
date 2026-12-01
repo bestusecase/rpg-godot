@@ -8,14 +8,26 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/bestusecase/rpg-godot/services/observability/alert"
+	"github.com/bestusecase/rpg-godot/services/observability/email"
+	"github.com/bestusecase/rpg-godot/services/observability/logging"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/backup"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/config"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/control"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/deploy"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/status"
+)
+
+// Environment names for operational email alerts.
+const (
+	EnvAlertEmail     = "RPG_ALERT_EMAIL"
+	EnvAlertStateFile = "RPG_ALERT_STATE_FILE"
+	EnvAlertWindow    = "RPG_ALERT_DEDUPE_WINDOW"
 )
 
 // Run executes one command and returns the process exit code. It never calls
@@ -26,6 +38,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		command = args[0]
 		args = args[1:]
 	}
+	logger := logging.New("rpg-godot-ops", stderr, logging.LevelFromEnv())
+	alerts := newAlertManager(logger)
 
 	flags := flag.NewFlagSet("ops", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -67,6 +81,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		backupKeep    = flags.Int("backup-retention-days", 0, "backup retention in days (default 30)")
 		backupFrom    = flags.String("backup-from", "", "named or local backup for restore-drill")
 		backupAlert   = flags.String("backup-alert-webhook", "", "backup failure alert webhook URL")
+		notify        = flags.Bool("notify", false, "raise/recover email alerts while collecting status")
 	)
 	flags.Usage = func() { writeUsage(stderr) }
 
@@ -143,6 +158,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			Status:   cfg.Status,
 			Services: cfg.Services,
 		})
+		if *notify {
+			notifyStatus(ctx, report, code, alerts, logger)
+		}
+		logger.Info("status_collected",
+			"overall", report.Overall,
+			"exit_code", code,
+			"connected_players_known", report.ConnectedPlayersKnown,
+		)
 		if *jsonOutput {
 			if err := writeJSON(stdout, report); err != nil {
 				fmt.Fprintf(stderr, "ops: encode status: %v\n", err)
@@ -165,12 +188,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			expectedBuild:   *expectBuild,
 			expectedProto:   *expectProto,
 			expectedContent: *expectContent,
-		}, stdout, stderr)
+		}, alerts, logger, stdout, stderr)
 	case "backup":
 		return runBackup(ctx, positional, cfg, backupFlags{
 			json: *jsonOutput,
 			from: *backupFrom,
-		}, stdout, stderr)
+		}, alerts, logger, stdout, stderr)
+	case "alert":
+		return runAlert(ctx, positional, alerts, *jsonOutput, stdout, stderr)
 	case "rollback":
 		if len(positional) > 1 {
 			fmt.Fprintf(stderr, "ops rollback: unexpected argument %q\n", positional[1])
@@ -272,6 +297,8 @@ func runBackup(
 	positional []string,
 	cfg config.Config,
 	flags backupFlags,
+	alerts *alert.Manager,
+	logger *slog.Logger,
 	stdout, stderr io.Writer,
 ) int {
 	target := "create"
@@ -292,7 +319,7 @@ func runBackup(
 		return status.ExitUsage
 	}
 
-	manager, err := newBackupManager(cfg, stderr)
+	manager, err := newBackupManager(cfg, stderr, alerts)
 	if err != nil {
 		fmt.Fprintf(stderr, "ops backup: %v\n", err)
 		return status.ExitUsage
@@ -307,6 +334,16 @@ func runBackup(
 	default:
 		report = manager.Create(runCtx)
 	}
+	logger.Info("backup_finished",
+		"operation", report.Operation,
+		"status", report.Status,
+		"exit_code", report.ExitCode,
+		"destination", report.Destination,
+	)
+	if report.ExitCode == 0 && alerts != nil {
+		fingerprint := "rpg-godot-backup/" + report.Operation + "_failed"
+		_, _ = alerts.Recover(runCtx, fingerprint, "backup completed successfully")
+	}
 	if err := writeBackupReport(stdout, report, flags.json); err != nil {
 		fmt.Fprintf(stderr, "ops backup: %v\n", err)
 		return status.ExitUsage
@@ -314,7 +351,11 @@ func runBackup(
 	return report.ExitCode
 }
 
-func newBackupManager(cfg config.Config, logWriter io.Writer) (*backup.Manager, error) {
+func newBackupManager(
+	cfg config.Config,
+	logWriter io.Writer,
+	alerts *alert.Manager,
+) (*backup.Manager, error) {
 	settings := cfg.Deployment.Backup
 	return backup.New(backup.Options{
 		DatabasePath: cfg.Status.DatabasePath,
@@ -333,6 +374,7 @@ func newBackupManager(cfg config.Config, logWriter io.Writer) (*backup.Manager, 
 		AlertWebhookURL: settings.AlertWebhookURL,
 		AlertCommand:    settings.AlertCommand,
 		LogWriter:       logWriter,
+		EmailAlerter:    alerts,
 	})
 }
 
@@ -381,6 +423,8 @@ func runDeploy(
 	positional []string,
 	cfg config.Config,
 	flags deployFlags,
+	alerts *alert.Manager,
+	logger *slog.Logger,
 	stdout, stderr io.Writer,
 ) int {
 	if len(positional) == 0 {
@@ -396,9 +440,9 @@ func runDeploy(
 
 	switch target {
 	case "code":
-		return runDeployCode(ctx, cfg, flags, stdout, stderr)
+		return runDeployCode(ctx, cfg, flags, alerts, logger, stdout, stderr)
 	case "recover":
-		return runDeployRecover(ctx, cfg, flags, stdout, stderr)
+		return runDeployRecover(ctx, cfg, flags, alerts, logger, stdout, stderr)
 	case "status":
 		return runDeployStatus(cfg, flags.json, stdout, stderr)
 	default:
@@ -411,6 +455,8 @@ func runDeployCode(
 	ctx context.Context,
 	cfg config.Config,
 	flags deployFlags,
+	alerts *alert.Manager,
+	logger *slog.Logger,
 	stdout, stderr io.Writer,
 ) int {
 	release, err := deploy.LoadRelease(
@@ -435,7 +481,7 @@ func runDeployCode(
 
 	var backupManager deploy.OffsiteBackup
 	if flags.confirm {
-		manager, managerErr := newBackupManager(cfg, stderr)
+		manager, managerErr := newBackupManager(cfg, stderr, alerts)
 		if managerErr != nil {
 			fmt.Fprintf(stderr, "ops deploy code: %v\n", managerErr)
 			return status.ExitUsage
@@ -449,6 +495,7 @@ func runDeployCode(
 		Release:    release,
 		Confirm:    flags.confirm,
 		Backup:     backupManager,
+		Alerter:    alerts,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "ops deploy code: %v\n", err)
@@ -457,6 +504,12 @@ func runDeployCode(
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Deployment.DeployBudget())
 	defer cancel()
 	report := instance.Run(runCtx)
+	logger.Info("deploy_finished",
+		"operation", report.Operation,
+		"status", report.Status,
+		"stage", report.Stage,
+		"exit_code", report.ExitCode,
+	)
 	if err := writeDeployReport(stdout, report, flags.json); err != nil {
 		fmt.Fprintf(stderr, "ops deploy code: %v\n", err)
 		return status.ExitUsage
@@ -468,12 +521,15 @@ func runDeployRecover(
 	ctx context.Context,
 	cfg config.Config,
 	flags deployFlags,
+	alerts *alert.Manager,
+	logger *slog.Logger,
 	stdout, stderr io.Writer,
 ) int {
 	instance, err := deploy.New(deploy.Options{
 		Status:     cfg.Status,
 		Deployment: cfg.Deployment,
 		Confirm:    flags.confirm,
+		Alerter:    alerts,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "ops deploy recover: %v\n", err)
@@ -482,6 +538,12 @@ func runDeployRecover(
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Deployment.DeployBudget())
 	defer cancel()
 	report := instance.Recover(runCtx)
+	logger.Info("deploy_recover_finished",
+		"operation", report.Operation,
+		"status", report.Status,
+		"stage", report.Stage,
+		"exit_code", report.ExitCode,
+	)
 	if err := writeDeployReport(stdout, report, flags.json); err != nil {
 		fmt.Fprintf(stderr, "ops deploy recover: %v\n", err)
 		return status.ExitUsage
@@ -575,6 +637,187 @@ func deref(value *int) int {
 	return *value
 }
 
+func newAlertManager(logger *slog.Logger) *alert.Manager {
+	provider, err := email.FromEnv()
+	if err != nil {
+		logger.Warn("alert_config_invalid", "error", err)
+		return nil
+	}
+	recipient := firstNonEmpty(os.Getenv(EnvAlertEmail), os.Getenv("RPG_OPS_ALERT_EMAIL"))
+	statePath := firstNonEmpty(os.Getenv(EnvAlertStateFile), os.Getenv("RPG_OPS_ALERT_STATE_FILE"))
+	if statePath == "" && recipient != "" {
+		statePath = config.DefaultAlertStateFile
+	}
+	window := alert.DefaultDedupeWindow
+	if raw := strings.TrimSpace(os.Getenv(EnvAlertWindow)); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			logger.Warn("alert_config_invalid", "error", "parse "+EnvAlertWindow+": "+err.Error())
+			return nil
+		}
+		window = parsed
+	}
+	manager, err := alert.New(alert.Options{
+		Service:      "rpg-godot-ops",
+		Recipient:    recipient,
+		From:         firstNonEmpty(os.Getenv(email.EnvSMTPFrom), recipient),
+		Provider:     provider,
+		Logger:       logger,
+		StatePath:    statePath,
+		DedupeWindow: window,
+	})
+	if err != nil {
+		logger.Warn("alert_config_invalid", "error", err)
+		return nil
+	}
+	return manager
+}
+
+// notifyStatus turns one health snapshot into deduplicated alerts. Every
+// healthy probe recovers the crash/auth-error lanes so a crash loop produces
+// one failure message and one recovery message, not one pair per restart.
+func notifyStatus(
+	ctx context.Context,
+	report status.Report,
+	code int,
+	alerts *alert.Manager,
+	logger *slog.Logger,
+) {
+	if alerts == nil {
+		return
+	}
+	if code == status.ExitOK {
+		recoveries := []string{}
+		if report.Auth.Status == "ok" {
+			recoveries = append(recoveries,
+				"rpg-godot-auth/crash",
+				"rpg-godot-auth/auth_error",
+				"rpg-godot-auth/panic",
+			)
+		}
+		if report.GameServer.Status == "ok" {
+			recoveries = append(recoveries, "rpg-godot-server/crash")
+		}
+		if report.Worker.Status == "ok" {
+			recoveries = append(recoveries, "rpg-godot-deploy/crash")
+		}
+		recoveries = append(recoveries, "rpg-godot-ops/health_degraded")
+		for _, fingerprint := range recoveries {
+			_, _ = alerts.Recover(ctx, fingerprint, "healthcheck is healthy")
+		}
+		return
+	}
+
+	message := strings.Join(report.Errors, "; ")
+	if strings.TrimSpace(message) == "" {
+		message = "healthcheck is " + report.Overall
+	}
+	_, err := alerts.Raise(ctx, alert.Event{
+		Event:       "health_degraded",
+		Service:     "rpg-godot-ops",
+		Severity:    "error",
+		Message:     message,
+		Fingerprint: "rpg-godot-ops/health_degraded",
+		Data: map[string]string{
+			"overall":   report.Overall,
+			"exit_code": fmt.Sprint(code),
+		},
+	})
+	if err != nil {
+		logger.Warn("alert_raise_failed", "error", err)
+	}
+}
+
+func runAlert(
+	ctx context.Context,
+	positional []string,
+	alerts *alert.Manager,
+	jsonOutput bool,
+	stdout, stderr io.Writer,
+) int {
+	if len(positional) < 2 {
+		fmt.Fprintln(stderr, "ops alert: want `alert crash <service>` or `alert recover <service> [event]`")
+		return status.ExitUsage
+	}
+	action := positional[0]
+	service := positional[1]
+	eventName := "crash"
+	if action == "recover" && len(positional) >= 3 {
+		eventName = positional[2]
+	}
+	if len(positional) > 3 {
+		fmt.Fprintf(stderr, "ops alert: unexpected argument %q\n", positional[3])
+		return status.ExitUsage
+	}
+	if alerts == nil {
+		fmt.Fprintln(stderr, "ops alert: alerting is not configured")
+		return status.ExitControlFailed
+	}
+
+	fingerprint := alert.Fingerprint(service, eventName)
+	var (
+		changed bool
+		err     error
+	)
+	switch action {
+	case "crash":
+		changed, err = alerts.Raise(ctx, alert.Event{
+			Event:       eventName,
+			Service:     service,
+			Severity:    "error",
+			Message:     "unit " + service + " entered a failed state",
+			Fingerprint: fingerprint,
+			Data:        map[string]string{"source": "systemd OnFailure"},
+		})
+	case "recover":
+		changed, err = alerts.Recover(ctx, fingerprint, "unit "+service+" is healthy again")
+	default:
+		fmt.Fprintf(stderr, "ops alert: unknown action %q (want crash or recover)\n", action)
+		return status.ExitUsage
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "ops alert: %v\n", err)
+		return status.ExitControlFailed
+	}
+
+	if jsonOutput {
+		if err := writeJSON(stdout, struct {
+			Status      string `json:"status"`
+			Action      string `json:"action"`
+			Service     string `json:"service"`
+			Event       string `json:"event"`
+			Fingerprint string `json:"fingerprint"`
+			Changed     bool   `json:"changed"`
+		}{
+			Status:      "ok",
+			Action:      action,
+			Service:     service,
+			Event:       eventName,
+			Fingerprint: fingerprint,
+			Changed:     changed,
+		}); err != nil {
+			fmt.Fprintf(stderr, "ops alert: %v\n", err)
+			return status.ExitUsage
+		}
+		return status.ExitOK
+	}
+	if changed {
+		fmt.Fprintf(stdout, "%s: %s %s\n", action, service, eventName)
+	} else {
+		fmt.Fprintf(stdout, "%s: %s %s (suppressed or already covered)\n", action, service, eventName)
+	}
+	return status.ExitOK
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func writeJSON(writer io.Writer, value any) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetIndent("", "  ")
@@ -624,6 +867,8 @@ Commands:
   deploy code            Empty-server code deploy (requires --yes)
   deploy recover         Roll an interrupted code deploy back (requires --yes)
   deploy status          Show the latest deploy journal operation
+  alert crash <service>  Raise one deduplicated crash email (systemd OnFailure)
+  alert recover <service> [event]  Clear an active alert and email recovery
   help                   Print this help
   version                Print the build version
 
@@ -666,6 +911,7 @@ Status flags:
   --deploy-binary <path>       data-deploy executable for rollback
   --worker-stale-after <dur>   data-deploy poll freshness budget (default 2m)
   --autosave-stale-after <dur> character autosave freshness budget (default 45s)
+  --notify                     raise/recover email alerts while collecting status
 
 Exit codes:
   0  healthy

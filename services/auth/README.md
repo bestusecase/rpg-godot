@@ -18,6 +18,7 @@ death with the public dead archive (#97). The `email`, `clock`, and
 services/auth/
 ├── cmd/portal/                 # entry point, env/flags, graceful shutdown
 ├── internal/account/           # accounts, sessions, login, game handoff tokens
+├── internal/alerts/            # auth error + panic email alerts
 ├── internal/api/               # public account/session HTTP handlers
 ├── internal/config/            # online/offline config and validation
 ├── internal/database/          # SQLite open, WAL, migrations, schema checks
@@ -26,7 +27,7 @@ services/auth/
 ├── internal/portal/            # HTTPS server lifecycle
 ├── internal/password/          # PBKDF2-HMAC-SHA256 encoded hashes
 ├── internal/ratelimit/         # fixed-window limits behind the clock seam
-├── internal/email/             # Provider interface + recording fake
+├── internal/email/             # shared Provider, SMTP transport, recording fake
 ├── internal/gamesession/       # Authenticated entry, online lease, durable state
 ├── internal/releases/          # read-only signed release manifest/artifact handler
 └── internal/clock/             # Clock interface + fake/real
@@ -121,8 +122,24 @@ When healthy it returns HTTP 200:
 }
 ```
 
-The handler pings SQLite and compares the applied version in
-`schema_migrations` with the newest embedded migration. It returns HTTP 503 and
+`GET /health` and `GET /health/ready` are readiness probes. They include an
+explicit `readiness` object with per-dependency `checks`:
+
+```json
+{
+  "status": "ok",
+  "liveness": "ok",
+  "readiness": {"status": "ok", "checks": {"service": "ok", "database": "ok", "schema": "ok"}},
+  "service": {"name": "auth-portal", "version": "dev", "status": "ok"},
+  "database": {"status": "ok"},
+  "schema": {"status": "ok", "current_version": 8, "latest_version": 8}
+}
+```
+
+`GET /health/live` returns 200 without touching the database, so a liveness
+probe cannot fail because SQLite is slow or locked. The handler pings SQLite
+and compares the applied version in `schema_migrations` with the newest
+embedded migration. The readiness endpoint returns HTTP 503 and
 `"status": "degraded"` when:
 
 - the database cannot be pinged (`database.status` is `"error"`), or
@@ -132,6 +149,37 @@ The handler pings SQLite and compares the applied version in
 
 The response deliberately contains no file paths or driver errors; diagnostics
 go to the structured server log.
+
+Readiness is fail-closed: ops treats any non-`ok` readiness, a degraded auth
+service, or an unreadable database as a non-zero health result.
+
+## Logs and alerts
+
+Auth writes JSON Lines to stderr with `time`, `level`, `service: "rpg-godot-auth"`,
+`event`, and optional diagnostics. The shared redacting logger removes
+passwords, verification/reset tokens, session/game/reconnect/run tokens, join
+codes, API keys, Authorization headers, cookies, URL credentials, and
+`password=`-style assignments. Request bodies are never logged.
+
+Unexpected API failures and recovered HTTP panics raise one deduplicated email
+through `internal/alerts`. Set `/etc/rpg-godot/alert.env`:
+
+```sh
+RPG_ALERT_EMAIL=ops@example.test
+RPG_ALERT_STATE_FILE=/var/lib/rpg-godot/alerts.json
+RPG_ALERT_DEDUPE_WINDOW=15m
+RPG_SMTP_ADDR=smtp.example.test:587
+RPG_SMTP_USERNAME=...
+RPG_SMTP_PASSWORD=...
+RPG_SMTP_FROM=alerts@example.test
+RPG_SMTP_TLS=starttls
+```
+
+The same SMTP transport serves verification/reset mail and operational alerts.
+Without `RPG_SMTP_ADDR`, transactional mail stays in the documented delayed
+state and operational alerts remain journald-only. The ops health timer owns
+recovery messages so a crash loop produces one alert and one recovery after the
+service is stable, not one pair per restart.
 
 ## Account API
 
@@ -171,8 +219,8 @@ every valid request, including duplicates, so the expensive work is comparable.
 
 `delivery` is `"sent"` or `"delayed"`. `"delayed"` means the account operation
 succeeded but the email provider failed; the account and token still exist and
-the player can retry with resend. Until a production email transport is wired,
-the portal uses `email.Unconfigured`, so all registrations report delayed email.
+the player can retry with resend. Without `RPG_SMTP_ADDR`, the portal uses
+`email.Unconfigured`, so all registrations report delayed email.
 
 ### Verify
 

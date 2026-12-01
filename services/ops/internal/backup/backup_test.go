@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	shared "github.com/bestusecase/rpg-godot/services/observability/alert"
+	"github.com/bestusecase/rpg-godot/services/observability/email"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/alert"
 )
 
@@ -437,5 +440,48 @@ func TestReportJSONNeverContainsKey(t *testing.T) {
 	}
 	if strings.Contains(string(raw), key) {
 		t.Fatalf("report leaked the key: %s", raw)
+	}
+}
+
+func TestFailedBackupSendsEmailAlert(t *testing.T) {
+	fake := email.NewFake()
+	emailManager, err := shared.New(shared.Options{
+		Service:      "rpg-godot-backup",
+		Recipient:    "ops@example.test",
+		Provider:     fake,
+		DedupeWindow: 10 * time.Minute,
+		Now:          fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	var log bytes.Buffer
+	manager, err := New(Options{
+		DatabasePath:  filepath.Join(dir, "missing", "auth.db"),
+		WorkDir:       filepath.Join(dir, "work"),
+		Destination:   "local",
+		LocalDir:      filepath.Join(dir, "offsite"),
+		Key:           []byte(generateTestKey(t)),
+		RetentionDays: 30,
+		EmailAlerter:  emailManager,
+		LogWriter:     &log,
+		Now:           fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := manager.Create(t.Context())
+	if report.Status != StatusFailed {
+		t.Fatalf("status = %q", report.Status)
+	}
+	if got := len(fake.Messages()); got != 1 {
+		t.Fatalf("email count = %d", got)
+	}
+	if !strings.Contains(fake.Messages()[0].Subject, "backup_failed") {
+		t.Fatalf("subject = %q", fake.Messages()[0].Subject)
+	}
+	if !strings.Contains(log.String(), `"event":"backup_failed"`) {
+		t.Fatalf("journald event missing: %q", log.String())
 	}
 }

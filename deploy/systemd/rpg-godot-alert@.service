@@ -1,0 +1,34 @@
+[Unit]
+Description=RPG Godot failure alert for %i
+Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=rpg-godot
+Group=rpg-godot
+EnvironmentFile=-/etc/rpg-godot/ops.env
+EnvironmentFile=-/etc/rpg-godot/alert.env
+# OnFailure passes %N, so %i is the failed unit name without its .service
+# suffix. The shared alert manager dedupes a crash loop and the healthcheck
+# timer sends the recovery message once the unit is healthy again.
+ExecStart=/usr/local/bin/ops alert crash %i --json
+TimeoutStartSec=30s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rpg-godot-alert
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/rpg-godot
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bestusecase/rpg-godot/services/ops/internal/alert"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/backup"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/config"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/status"
@@ -73,6 +74,12 @@ type OffsiteBackup interface {
 	BackupSnapshot(ctx context.Context, snapshot, operation string, now time.Time) (backup.Report, error)
 }
 
+// Alerter is the shared email/dedupe/recovery sink for a failed deploy.
+type Alerter interface {
+	Raise(ctx context.Context, event alert.Event) (bool, error)
+	Recover(ctx context.Context, fingerprint, message string) (bool, error)
+}
+
 // Options configures one deploy.
 type Options struct {
 	Status     config.Status
@@ -99,6 +106,10 @@ type Options struct {
 	// Game and Auth are injectable probes for tests.
 	Game func(ctx context.Context) status.GameReport
 	Auth func(ctx context.Context) status.AuthReport
+
+	// Alerter sends one deduplicated email for a failed or rolled-back deploy
+	// and one recovery message after a later successful deploy.
+	Alerter Alerter
 
 	Now          func() time.Time
 	Operation    string
@@ -137,6 +148,12 @@ func New(opts Options) (*Deployer, error) {
 
 // Run executes the state machine and returns a stable report.
 func (d *Deployer) Run(ctx context.Context) Report {
+	report := d.run(ctx)
+	d.notify(ctx, report)
+	return report
+}
+
+func (d *Deployer) run(ctx context.Context) Report {
 	started := d.now().UTC()
 	operation := d.opts.Operation
 	if operation == "" {
@@ -448,6 +465,37 @@ func (d *Deployer) Run(ctx context.Context) Report {
 		return finish(StatusFailed, ExitFailed)
 	}
 	return finish(StatusDeployed, ExitDeployed)
+}
+
+func (d *Deployer) notify(ctx context.Context, report Report) {
+	if d.opts.Alerter == nil {
+		return
+	}
+	switch {
+	case report.Status == StatusDeployed,
+		report.Status == StatusRolledBack && report.ExitCode == ExitDeployed:
+		_, _ = d.opts.Alerter.Recover(
+			ctx, "rpg-godot-deploy/deploy_failed", "code deploy succeeded",
+		)
+	case report.Status == StatusFailed,
+		report.Status == StatusRolledBack:
+		message := strings.Join(report.Errors, "; ")
+		if strings.TrimSpace(message) == "" {
+			message = "code deploy failed at stage " + report.Stage
+		}
+		_, _ = d.opts.Alerter.Raise(ctx, alert.Event{
+			Event:       "deploy_failed",
+			Service:     "rpg-godot-deploy",
+			Severity:    "error",
+			Message:     message,
+			Fingerprint: "rpg-godot-deploy/deploy_failed",
+			Data: map[string]string{
+				"operation": report.Operation,
+				"stage":     report.Stage,
+				"status":    report.Status,
+			},
+		})
+	}
 }
 
 // rollbackAndReport restores the previous build and snapshot, then returns the

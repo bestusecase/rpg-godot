@@ -132,6 +132,7 @@ install_file "$SCRIPT_DIR/env/server.env.example" "/etc/rpg-godot/server.env" 06
 install_file "$SCRIPT_DIR/env/deploy.env.example" "/etc/rpg-godot/deploy.env" 0640 root rpg-godot
 install_file "$SCRIPT_DIR/env/ops.env.example" "/etc/rpg-godot/ops.env" 0644 root rpg-godot
 install_file "$SCRIPT_DIR/env/backup.env.example" "/etc/rpg-godot/backup.env" 0640 root rpg-godot
+install_file "$SCRIPT_DIR/env/alert.env.example" "/etc/rpg-godot/alert.env" 0640 root rpg-godot
 install_file "$SCRIPT_DIR/ops/ops.json.example" "/etc/rpg-godot/ops.json" 0644 root rpg-godot
 
 install -D -m 0755 -o root -g root "$SCRIPT_DIR/bin/rpg-godot-healthcheck" \
@@ -176,7 +177,8 @@ cat <<'EOF'
 
 Installed. Before starting, an operator must:
   1. Replace the AUTH_JOIN_CODE placeholder and review every value in
-     /etc/rpg-godot/auth.env, server.env, deploy.env, backup.env, and ops.json.
+     /etc/rpg-godot/auth.env, server.env, deploy.env, backup.env,
+     alert.env, and ops.json.
   2. Generate /etc/rpg-godot/backup.key (32 bytes, root:rpg-godot 0640), keep a
      second copy off the VPS, then configure the S3-compatible backup
      destination in /etc/rpg-godot/ops.json and its credentials in

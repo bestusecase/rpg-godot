@@ -16,14 +16,16 @@ intentionally not described by the manifest.
 | --- | --- |
 | `content/manifest.json` | Checked-in content pack description. |
 | `scripts/content/content_manifest.gd` | JSON reader and structural validator. |
-| `scripts/content/content_registry.gd` | Resource loader, range/reference validator, and stable-ID lookup. |
+| `scripts/content/content_registry.gd` | Resource loader, range/reference validator, stable-ID lookup, and saved-loadout resolver. |
 | `scripts/content/content_pack_store.gd` | Isolated candidate staging, atomic activation, and rollback. |
 | `scripts/content/validate_content_cli.gd` | Headless pass/fail entry point for CI or a deploy worker. |
+| `scripts/player_loadout.gd` | Stable-ID-only save/load seam for equipped weapon references. |
 | `scripts/player_tunables.gd` | Player health, movement, jump, camera, dodge, and combo fields. |
 | `scripts/enemy_tunables.gd` | Enemy stats, awareness timings, and archetype fields. |
 | `resources/tunables/` | Checked-in player and enemy tuning resources. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
+| `tests/loadout_smoke.gd` | Runtime weapon loadout and saved-equipment reference suite. |
 
 `ContentRegistry.load_and_validate(path)` returns a `Result` with an `errors`
 array and a `failure` classification. The `registry` field stays `null` unless
@@ -111,6 +113,65 @@ each enemy from the `grunt` or `brute` stable ID. Both the server and a client
 loading the same pack therefore apply the same values; no actor scene carries
 its own stat overrides.
 
+## Runtime weapon loadout
+
+`LevelSimulation.spawn_player_slot` arms every player slot before the body's
+`_ready` runs. It resolves the ordered `PlayerCharacter.DEFAULT_WEAPON_IDS`
+(`greatsword`, `bow`) and `PlayerCharacter.DEFAULT_ACTIVE_WEAPON_ID` through the
+active `ContentRegistry`, then calls
+`PlayerCharacter.apply_content_loadout(registry)`. A pack that lacks either
+weapon, its skill set, or any of its five skills is still a valid content pack
+and can be activated, but this `LevelSimulation` refuses to spawn actors from it.
+
+The spawned body records the stable weapon IDs in `weapon_ids` and reads every
+weapon and skill value from those resources: the combo profile, air mode, five
+`SkillDef` slots, cooldowns, damage, shapes, and timings all come from the
+registry-owned `WeaponDef`, `WeaponSkillSet`, and `SkillDef` instances.
+`get_active_weapon_id()`, `get_weapon_ids()`, and
+`get_active_skill_set_id()` expose the current selection as stable IDs.
+
+`PlayerCharacter` keeps a preload fallback for standalone editor or isolated
+test bodies that are not spawned through `LevelSimulation`. It is a
+compatibility shim only: the gameplay spawn path never uses it. Issue #104
+retires that fallback once every call site resolves through the registry.
+
+## Saved equipment references
+
+`PlayerLoadout` is the save/load seam for the equipped weapon. The persistence
+ticket stores one stable content ID:
+
+```json
+{
+  "equipped_weapon_id": "greatsword"
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `equipped_weapon_id` | Registered `weapon` stable ID. It must resolve against the player's candidate weapon list. |
+
+The serialized dictionary never contains `res://` paths, resource paths,
+`Resource` objects, engine instance IDs, display names, weapon lists, or derived
+skill-set IDs. The weapon list and its swap order stay content-defined:
+`PlayerCharacter.capture_loadout()` records only the equipped ID, and
+`PlayerCharacter.restore_loadout(loadout, registry)` resolves it against the
+body's existing weapons or the default loadout for a fresh body.
+
+`ContentRegistry.resolve_weapon_loadout(weapon_ids, equipped_weapon_id)` returns
+a `WeaponLoadout` with the resolved `weapons`, validated `weapon_ids`, and
+`active_index`. IDs are validated verbatim against the shared stable-ID grammar;
+they are never trimmed. Unknown IDs, padded or path-like IDs, wrong types,
+duplicates, an empty list, or an equipped ID outside the list produce `errors`
+and clear the resolved weapons. Restore is therefore all-or-nothing: a corrupt
+or dangling reference leaves the player's existing weapons, equipped selection,
+and skill set unchanged.
+
+The loadout smoke test captures a swapped bow loadout, proves the serialized
+form contains only the stable equipped ID, restores it onto fresh and live
+players, clears per-player skill-set overrides in favour of the validated set,
+rejects unknown/padded/wrong-type/corrupt references, and resolves the same ID
+through two independently loaded registries.
+
 ## Stable ID rules
 
 - IDs are lower-case ASCII: `[a-z][a-z0-9_]*`, at most 64 characters.
@@ -130,6 +191,9 @@ its own stat overrides.
   values, non-negative damage/timings, and a unit-range body colour.
 - References always use IDs, never object paths, resource instance IDs, or
   display names.
+- Saved equipment references use the shared stable-ID grammar. IDs are checked
+  verbatim, so leading or trailing whitespace and path-like strings are
+  rejected instead of being trimmed into a match.
 
 ## Validation rules
 
@@ -152,6 +216,13 @@ The manifest reader rejects:
 - references that do not resolve, or that point at the wrong type;
 - weapon entries without a resolvable `weapon_skill_set`.
 
+The saved-equipment seam rejects, without partially applying them:
+
+- unknown weapon IDs, including skill and skill-set IDs that are not in the
+  candidate weapon list;
+- empty, padded, path-like, object, or non-string values masquerading as IDs;
+- an equipped weapon ID that is absent from the candidate weapon list.
+
 After the manifest structure passes, the registry:
 
 1. Loads every resource under `res://`.
@@ -172,6 +243,12 @@ After the manifest structure passes, the registry:
 12. Checks enemy tunables for positive stats, attack, awareness, and body
     values, non-negative damage and timing fields, and a unit-range body
     colour.
+
+`LevelSimulation` additionally requires the default starting loadout to resolve
+before it spawns actors. This is a simulation spawn requirement, not a registry
+or `ContentPackStore` activation rule: a pack without a playable greatsword/bow
+set still validates and can be activated, but a `LevelSimulation` reports
+`content_error` and spawns nothing.
 
 Any failure leaves `Result.registry` null. The active registry is never
 mutated, so an invalid pack cannot change live content.
@@ -302,8 +379,8 @@ the same content version only if their resource data and schema are identical.
    and list the five skills in slot order under both `references` arrays.
 3. Keep all IDs and existing paths unchanged unless the change is intentionally
    structural.
-4. Run the content registry and content pack store smoke tests plus the
-   gameplay smoke tests.
+4. Run the content registry, content pack store, and loadout smoke tests plus
+   the gameplay smoke tests.
 5. Let the deploy worker set `source_commit` and publish the validated pack.
 
 ## Running validation
@@ -313,6 +390,7 @@ Full acceptance suites:
 ```sh
 godot --headless --path . res://tests/content_registry_smoke.tscn
 godot --headless --path . res://tests/content_pack_store_smoke.tscn
+godot --headless --path . res://tests/loadout_smoke.tscn
 ```
 
 Small CI/deploy check:
@@ -327,10 +405,10 @@ Both commands exit non-zero on the first invalid or incompatible pack; the CLI
 prints `CONTENT VALIDATION: INCOMPATIBLE` for a well-formed pack outside this
 build's compatibility range and `CONTENT VALIDATION: FAIL` otherwise. The smoke
 tests generate temporary candidate packs under
-`user://content_registry_smoke/` and `user://content_pack_store_smoke/`, generate
-real resource fixtures under `tests/.content_registry_tmp/` and
-`tests/.content_pack_store_tmp/`, and remove them before exiting. Generated
-files are never committed.
+`user://content_registry_smoke/`, `user://content_pack_store_smoke/`, and
+`user://loadout_smoke/`, generate real resource fixtures under
+`tests/.content_registry_tmp/` and `tests/.content_pack_store_tmp/`, and remove
+them before exiting. Generated files are never committed.
 
 ## Current inventory
 

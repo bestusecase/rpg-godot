@@ -261,6 +261,38 @@ func apply_weakness(duration: float) -> void:
 	_presentation.set_weakness(weakness_time, _dead)
 
 
+## Read-only status view for the replicated actor record (#85). Weakness,
+## stun, knockback, and carry are decided here on the authoritative body; the
+## client only mirrors the result and never derives or submits these values.
+## `carrier` is filled by the actor registry with the stable carrier actor id
+## when the carrier has one.
+func get_network_status_state() -> Dictionary:
+	var status := {
+		"weakness_ms": int(ceil(maxf(weakness_time, 0.0) * 1000.0)),
+		"stun_ms": 0,
+		"knockback": [0.0, 0.0, 0.0],
+		"carried": false,
+		"carrier": -1,
+	}
+	if _action == null:
+		return status
+	status["carried"] = _action.state == State.CARRIED
+	if _action.state == State.STUN:
+		status["stun_ms"] = int(ceil(maxf(_action.state_timer, 0.0) * 1000.0))
+		status["knockback"] = [
+			snappedf(_action.knockback.x, 0.01),
+			snappedf(_action.knockback.y, 0.01),
+			snappedf(_action.knockback.z, 0.01),
+		]
+	return status
+
+
+## The player body currently carrying this enemy, or null. The authoritative
+## action module owns the reference; this is only a read seam for replication.
+func get_carrier() -> Node3D:
+	return _action.carrier if _action != null else null
+
+
 ## Locks this enemy onto the first player that damages it. A later attacker
 ## cannot steal a live claim; it only takes over when the current target has
 ## died or left the world.
@@ -409,6 +441,7 @@ func stage_at_post(
 	_action.state_timer = 0.0
 	_action.attack_cd = attack_cooldown
 	_action.knockback = Vector3.ZERO
+	_action.carrier = null
 	_awareness.reset()
 	_presentation.update_health_bar()
 	_presentation.set_weakness(0.0, _dead)
@@ -442,6 +475,7 @@ func force_state(new_state: int, timer := 0.0) -> void:
 			_action.state = new_state
 			_action.state_timer = timer
 			_action.knockback = Vector3.ZERO
+			_action.carrier = null
 			velocity.x = 0.0
 			velocity.z = 0.0
 			hit_zone.hide_zone()
@@ -511,12 +545,12 @@ func apply_hit(
 	_awareness.provoke(attacker)
 
 
-func begin_carry(_carrier: Node3D) -> bool:
+func begin_carry(carrier: Node3D) -> bool:
 	if _dead or is_brute:
 		return false
 	if _action.state == State.CARRIED:
 		return true
-	_action.enter_carry()
+	_action.enter_carry(carrier)
 	collision_layer = 0
 	collision_mask = 0
 	return true

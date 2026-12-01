@@ -327,13 +327,28 @@ func _test_client_actor_registry() -> void:
 		1, "player", "player_default", Vector3.ZERO, Vector3.ZERO, true, "normal", 100.0, 100.0
 	)
 	var enemy := NetProtocol.actor(
-		2, "enemy", "grunt", Vector3(5.0, 0.0, 0.0), Vector3.ZERO, true, "idle", 80.0, 80.0
+		2, "enemy", "grunt", Vector3(5.0, 0.0, 0.0), Vector3.ZERO, true, "stun", 80.0, 80.0,
+		{"status": {
+			"weakness_ms": 4200,
+			"stun_ms": 600,
+			"knockback": [9.0, 0.0, 0.0],
+			"carried": false,
+			"carrier": 1,
+		}}
 	)
 	registry.apply_world_state({"seq": 10, "actors": [player, enemy]}, 1000)
 	_check(registry.count() == 2, "world state builds the client actor set")
 	_check(registry.world_states_applied == 1, "world state applies are counted")
 	_check(registry.player_actor_ids() == [1], "client registry exposes actor IDs by kind")
 	_check(registry.count_kind("enemy") == 1, "client registry counts enemies")
+	var status_actor := registry.get_actor(2)
+	_check(
+		status_actor != null
+			and int(status_actor.status.get("weakness_ms", 0)) == 4200
+			and int(status_actor.status.get("stun_ms", 0)) == 600
+			and int(status_actor.status.get("carrier", -1)) == 1,
+		"the client mirrors authoritative weakness, stun, and carrier status"
+	)
 
 	_check(
 		registry.apply_snapshot({"seq": 11, "actors": [player, player, enemy]}, 1010),
@@ -472,6 +487,13 @@ func _test_input_commands() -> void:
 		NetProtocol.validate_input_command(with_position, 6, 400) == "untrusted_position",
 		"a client-supplied position is rejected"
 	)
+	for outcome_key in ["carry", "carried", "carrier", "stun_time", "knockback", "weakness"]:
+		var with_outcome := command.duplicate(true)
+		with_outcome[outcome_key] = 1
+		_check(
+			NetProtocol.validate_input_command(with_outcome, 6, 400) == "untrusted_outcome",
+			"a client-supplied %s field is rejected" % outcome_key
+		)
 	var fast := NetProtocol.input_command(
 		8, 420, Vector2(8.0, 8.0), Vector2.ZERO, 0
 	)

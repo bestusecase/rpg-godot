@@ -146,6 +146,13 @@ class FakeBody:
 	func get_enemy_targets() -> Array:
 		return enemies
 
+	func try_carry_target(target) -> bool:
+		if target == null or not is_instance_valid(target):
+			return false
+		if not target.has_method("begin_carry"):
+			return false
+		return target.begin_carry(self)
+
 	func query_weapon_attack(_weapon, _attack: int, _dir: Vector3, _targets: Array) -> Array[Dictionary]:
 		return hit_report
 

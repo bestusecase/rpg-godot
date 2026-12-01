@@ -743,6 +743,21 @@ func is_carrying_enemies() -> bool:
 	return _moveset != null and _moveset.is_carrying_enemies()
 
 
+## The player body is the only carry authority. It lifts live enemy bodies and
+## rejects every other actor kind, including another player. The dedicated
+## server never accepts a carry target from a client command, so this guard is
+## the last line of defense for a future caller that bypasses the intent stream.
+func try_carry_target(target: Node) -> bool:
+	if target == null or target == self or not is_instance_valid(target):
+		return false
+	if not target is EnemyCharacter:
+		return false
+	var enemy := target as EnemyCharacter
+	if not enemy.is_alive():
+		return false
+	return enemy.begin_carry(self)
+
+
 func is_air_slash_available() -> bool:
 	return _moveset.is_air_slash_available() if _moveset != null else false
 

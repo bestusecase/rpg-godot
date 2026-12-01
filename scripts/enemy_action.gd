@@ -15,6 +15,10 @@ var state := CombatEnums.EnemyState.IDLE
 var state_timer := 0.0
 var attack_cd := 0.0
 var knockback := Vector3.ZERO
+## The player body holding this enemy while `state == CARRIED`. It is cleared
+## on release, death, and scenario staging so a stale carrier can never keep an
+## enemy in a carried pose.
+var carrier: Node3D = null
 
 
 func _init(actor_body: Object) -> void:
@@ -79,6 +83,7 @@ func start_windup() -> void:
 func enter_stun(duration: float, impulse: Vector3) -> void:
 	var previous := state_timer if state == CombatEnums.EnemyState.STUN else 0.0
 	state = CombatEnums.EnemyState.STUN
+	carrier = null
 	state_timer = maxf(previous, duration)
 	knockback = Vector3(impulse.x, 0.0, impulse.z)
 	body.hit_zone.hide_zone()
@@ -87,8 +92,9 @@ func enter_stun(duration: float, impulse: Vector3) -> void:
 	body.presentation.apply_body_color(state)
 
 
-func enter_carry() -> void:
+func enter_carry(carrier_body: Node3D = null) -> void:
 	state = CombatEnums.EnemyState.CARRIED
+	carrier = carrier_body
 	body.velocity = Vector3.ZERO
 	knockback = Vector3.ZERO
 	body.hit_zone.hide_zone()
@@ -101,6 +107,7 @@ func release_from_carry(direction: Vector3, stun_time: float = -1.0) -> void:
 	var flat := Vector3(direction.x, 0.0, direction.z)
 	if flat.length_squared() > 0.001:
 		flat = flat.normalized()
+	carrier = null
 	knockback = flat * 7.0
 	state = CombatEnums.EnemyState.STUN
 	state_timer = body.carried_release_stun if stun_time < 0.0 else stun_time
@@ -109,6 +116,7 @@ func release_from_carry(direction: Vector3, stun_time: float = -1.0) -> void:
 
 
 func mark_dead() -> void:
+	carrier = null
 	state = CombatEnums.EnemyState.DEAD
 
 

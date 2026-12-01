@@ -90,6 +90,13 @@ staging verbs (`stage_at_post`, `force_target`, `force_state`,
   aim/storm-aim local for responsiveness, mirrors cooldown/charge data from the
   actor record, and renders the same replicated zone plus cosmetic falling
   arrows; it never resolves a cast, tick, or damage value.
+- The greatsword kit runs on the same authoritative body. Dash, Repulse,
+  Overhead, Jump Slam, and Charged Sweep apply their local damage, timing,
+  weakness, stun, knockback, and carry rules only on the server. Enemy actor
+  records carry a `status` view (`weakness_ms`, `stun_ms`, `knockback`,
+  `carried`, `carrier`) so every client sees the same displacement and status.
+  `EnemyAction` stays the single owner of stun and carry; player bodies reject
+  non-enemy carry targets, so players can never carry other players.
 - A restored character body replays offline progression before it spawns.
   `PlayerCharacter.apply_persistent_state` receives the absolute server time,
   keeps skill cooldowns and the dodge gate at their stored deadlines, refills

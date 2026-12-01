@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -18,9 +19,24 @@ import (
 
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
+	"github.com/bestusecase/rpg-godot/services/data-deploy/deploy"
 )
 
+type fakeContentPoller struct {
+	closed *bool
+}
+
+func (f fakeContentPoller) Close() error {
+	if f.closed != nil {
+		*f.closed = true
+	}
+	return nil
+}
+
 func TestNormalizeUsesTheIsolatedOfflineDirectory(t *testing.T) {
+	t.Setenv(EnvContentRepo, "")
+	t.Setenv(EnvContentState, "")
+	t.Setenv(EnvContentPoll, "")
 	dataDir := t.TempDir()
 	cfg := Config{
 		DataDir:     dataDir,
@@ -46,6 +62,21 @@ func TestNormalizeUsesTheIsolatedOfflineDirectory(t *testing.T) {
 	}
 	if cfg.ServerBinary != "/godot" {
 		t.Fatalf("server binary = %q, want the Godot binary by default", cfg.ServerBinary)
+	}
+	if got, want := cfg.ContentStatePath, filepath.Join(dataDir, "content", "state.json"); got != want {
+		t.Fatalf("content state path = %q, want %q", got, want)
+	}
+	if cfg.ContentMainBranch != deploy.DefaultMainBranch {
+		t.Fatalf("content main branch = %q, want %q", cfg.ContentMainBranch, deploy.DefaultMainBranch)
+	}
+	if cfg.ContentPollInterval != deploy.DefaultPollInterval {
+		t.Fatalf("content poll interval = %s, want %s", cfg.ContentPollInterval, deploy.DefaultPollInterval)
+	}
+	if cfg.ContentValidateTimeout != deploy.DefaultValidateTimeout {
+		t.Fatalf("content validate timeout = %s, want %s", cfg.ContentValidateTimeout, deploy.DefaultValidateTimeout)
+	}
+	if cfg.ContentPollMS != defaultContentPollMS {
+		t.Fatalf("content poll ms = %d, want %d", cfg.ContentPollMS, defaultContentPollMS)
 	}
 }
 
@@ -86,8 +117,10 @@ func TestAuthArgumentsAreOfflineAndIsolated(t *testing.T) {
 
 func TestServerArgumentsUseEphemeralLoopbackAndTheLocalAuthURL(t *testing.T) {
 	cfg := Config{
-		GameDir:         "/game",
-		ServerExtraArgs: []string{"--headless-extra"},
+		GameDir:          "/game",
+		ServerExtraArgs:  []string{"--headless-extra"},
+		ContentStatePath: "/data/offline/content/state.json",
+		ContentPollMS:    250,
 	}
 	args := serverArgs(cfg, "http://127.0.0.1:8091")
 	joined := strings.Join(args, " ")
@@ -100,10 +133,19 @@ func TestServerArgumentsUseEphemeralLoopbackAndTheLocalAuthURL(t *testing.T) {
 		"--port=0",
 		"--auth-url=http://127.0.0.1:8091",
 		"--server-id=offline",
+		"--content-state=/data/offline/content/state.json",
+		"--content-poll-ms=250",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("server args %q are missing %q", joined, want)
 		}
+	}
+}
+
+func TestServerArgumentsOmitContentStateWhenUnset(t *testing.T) {
+	args := serverArgs(Config{GameDir: "/game"}, "http://127.0.0.1:8091")
+	if joined := strings.Join(args, " "); strings.Contains(joined, "--content-state=") {
+		t.Fatalf("server args %q contain a content state without a path", joined)
 	}
 }
 
@@ -214,6 +256,8 @@ func TestRunStartsTheLoopbackStackAndHandsOffAGameToken(t *testing.T) {
 	authAddress := freeLoopbackAddress(t)
 	const gameToken = "offline-game-token"
 	var launched launcher.Config
+	var contentSeen deploy.Options
+	contentClosed := false
 
 	cfg := Config{
 		DataDir:        dataDir,
@@ -223,10 +267,15 @@ func TestRunStartsTheLoopbackStackAndHandsOffAGameToken(t *testing.T) {
 		ServerBinary:   os.Args[0],
 		GodotBinary:    os.Args[0],
 		GameDir:        t.TempDir(),
+		ContentRepo:    "local-repository",
 		Stdout:         os.Stderr,
 		Stderr:         os.Stderr,
 		Log:            os.Stderr,
 		StartupTimeout: 20 * time.Second,
+		contentStarter: func(_ context.Context, options deploy.Options, _ io.Writer) contentPoller {
+			contentSeen = options
+			return fakeContentPoller{closed: &contentClosed}
+		},
 		authCommand: func(context.Context) (*exec.Cmd, error) {
 			command := exec.Command(os.Args[0], "-test.run=TestOfflineProcessHelper")
 			command.Env = append(os.Environ(),
@@ -276,6 +325,21 @@ func TestRunStartsTheLoopbackStackAndHandsOffAGameToken(t *testing.T) {
 	}
 	if _, err := os.Stat(sessionFile); err != nil {
 		t.Fatalf("session file disappeared after a successful run: %v", err)
+	}
+
+	// The offline stack owns the same shared worker and points it at the
+	// isolated offline data directory, then stops it with the other children.
+	if contentSeen.RepoURL != "local-repository" {
+		t.Fatalf("content worker repository = %q, want local-repository", contentSeen.RepoURL)
+	}
+	if want := filepath.Join(dataDir, "content"); contentSeen.DataDir != want {
+		t.Fatalf("content worker data dir = %q, want %q", contentSeen.DataDir, want)
+	}
+	if contentSeen.MainBranch != deploy.DefaultMainBranch {
+		t.Fatalf("content worker main branch = %q, want %q", contentSeen.MainBranch, deploy.DefaultMainBranch)
+	}
+	if !contentClosed {
+		t.Fatal("content worker was not stopped when the client exited")
 	}
 }
 

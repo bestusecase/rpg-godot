@@ -65,6 +65,33 @@ Flags override environment variables, which override defaults.
 `--stage-prefix` accepts a comma-separated list, for example
 `--stage-prefix feat/,fix/`.
 
+## Offline reuse
+
+The offline player launcher does not fork this worker. It imports the public
+`deploy` package and runs the same `Service` in-process with a different
+configuration:
+
+| Setting | Online VPS | Offline launcher |
+| --- | --- | --- |
+| Data directory | operator-chosen deploy root | `<offline data dir>/content` |
+| Source repository | deploy Git mirror | game checkout `origin`, or `--offline-content-repo` |
+| Godot validator | server Godot binary | the same `--godot` client binary |
+| Poll interval | 30 s | 30 s (`--offline-content-poll`) |
+| Game server pointer | `--content-state` | `--content-state=<offline data dir>/content/state.json` |
+
+Both modes run the identical poll, mirror/fetch/archive, manifest stamp,
+Godot validation, monotonic activation, staging, rejection, rollback, and
+file-locking path. The only differences are the data directory and the Git
+source, so a given commit resolves to the same `content_version` and stamped
+`source_commit` in both modes. The local server follows the pointer with
+`--content-state`, stages the offered pack, and hot-reloads it at its normal
+safe boundary, exactly like the online server.
+
+Offline polling is best-effort: a missing Git executable, an unreachable
+mirror, or a slow clone only logs a status line. Local gameplay continues on the
+checked-in content or the last activated pack, so it never depends on the public
+VPS being reachable.
+
 ## Data directory layout
 
 ```

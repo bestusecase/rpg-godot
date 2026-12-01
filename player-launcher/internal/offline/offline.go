@@ -30,6 +30,7 @@ import (
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
+	"github.com/bestusecase/rpg-godot/services/data-deploy/deploy"
 )
 
 const (
@@ -47,8 +48,16 @@ const (
 	EnvServerBinary = "RPG_GODOT_SERVER_BINARY"
 	// EnvAuthAddress overrides the loopback auth listen address.
 	EnvAuthAddress = "RPG_GODOT_OFFLINE_AUTH_ADDR"
+	// EnvContentRepo overrides the Git repository the offline content worker
+	// polls. An empty value falls back to the game checkout's origin remote.
+	EnvContentRepo = "RPG_GODOT_CONTENT_REPO"
+	// EnvContentState overrides the state.json the local server follows.
+	EnvContentState = "RPG_GODOT_CONTENT_STATE"
+	// EnvContentPoll overrides the offline poll interval.
+	EnvContentPoll = "RPG_GODOT_CONTENT_POLL"
 
 	defaultStartupTimeout = 60 * time.Second
+	defaultContentPollMS  = 1000
 	shutdownGrace         = 5 * time.Second
 	healthPollInterval    = 50 * time.Millisecond
 )
@@ -84,6 +93,31 @@ type Config struct {
 	// GameDir is passed to both Godot processes as --path.
 	GameDir string
 
+	// ContentRepo is the Git repository the offline content worker polls. It
+	// defaults to the game checkout's origin remote, so offline mode follows
+	// the same validated main stream as online play. An empty value after that
+	// lookup disables polling; gameplay continues on checked-in content and
+	// any previously activated pack.
+	ContentRepo string
+	// ContentMainBranch is the only branch that may activate. It defaults to
+	// main, matching the online worker.
+	ContentMainBranch string
+	// ContentStagePrefixes are feature branches the worker stages but never
+	// activates. It defaults to feat/.
+	ContentStagePrefixes []string
+	// ContentStatePath is the worker state.json the local server follows. It
+	// defaults to <DataDir>/content/state.json, keeping offline packs separate
+	// from every online deployment.
+	ContentStatePath string
+	// ContentPollInterval is the offline polling cadence. It defaults to 30s.
+	ContentPollInterval time.Duration
+	// ContentValidateTimeout bounds each Godot validation step. It defaults to
+	// the data-deploy worker's two minutes.
+	ContentValidateTimeout time.Duration
+	// ContentPollMS is how often the local server rereads state.json. It
+	// defaults to 1000 ms.
+	ContentPollMS int
+
 	// ServerExtraArgs are engine arguments placed before the -- separator.
 	ServerExtraArgs []string
 	// ClientExtraArgs are engine arguments placed before the -- separator.
@@ -101,10 +135,12 @@ type Config struct {
 	StartupTimeout time.Duration
 
 	// Test seams. Production callers leave these nil.
-	authArgs      []string
-	clientRunner  func(context.Context, launcher.Config) error
-	serverCommand func(context.Context) (*exec.Cmd, error)
-	authCommand   func(context.Context) (*exec.Cmd, error)
+	authArgs         []string
+	clientRunner     func(context.Context, launcher.Config) error
+	serverCommand    func(context.Context) (*exec.Cmd, error)
+	authCommand      func(context.Context) (*exec.Cmd, error)
+	contentValidator deploy.Validator
+	contentStarter   func(context.Context, deploy.Options, io.Writer) contentPoller
 }
 
 // DefaultDataDir resolves the per-user isolated offline data directory.
@@ -195,6 +231,40 @@ func (c *Config) Normalize() error {
 	}
 	if strings.TrimSpace(c.ServerBinary) == "" {
 		c.ServerBinary = c.GodotBinary
+	}
+	if strings.TrimSpace(c.ContentRepo) == "" {
+		c.ContentRepo = strings.TrimSpace(os.Getenv(EnvContentRepo))
+	}
+	if strings.TrimSpace(c.ContentMainBranch) == "" {
+		c.ContentMainBranch = deploy.DefaultMainBranch
+	}
+	if len(c.ContentStagePrefixes) == 0 {
+		c.ContentStagePrefixes = []string{deploy.DefaultFeaturePrefixes}
+	}
+	if strings.TrimSpace(c.ContentStatePath) == "" {
+		if override := strings.TrimSpace(os.Getenv(EnvContentState)); override != "" {
+			c.ContentStatePath = override
+		} else {
+			c.ContentStatePath = filepath.Join(c.DataDir, "content", "state.json")
+		}
+	}
+	if c.ContentPollInterval <= 0 {
+		raw := strings.TrimSpace(os.Getenv(EnvContentPoll))
+		if raw == "" {
+			c.ContentPollInterval = deploy.DefaultPollInterval
+		} else {
+			parsed, err := time.ParseDuration(raw)
+			if err != nil || parsed <= 0 {
+				return fmt.Errorf("invalid %s %q: want a positive duration", EnvContentPoll, raw)
+			}
+			c.ContentPollInterval = parsed
+		}
+	}
+	if c.ContentValidateTimeout <= 0 {
+		c.ContentValidateTimeout = deploy.DefaultValidateTimeout
+	}
+	if c.ContentPollMS <= 0 {
+		c.ContentPollMS = defaultContentPollMS
 	}
 	if c.StartupTimeout <= 0 {
 		c.StartupTimeout = defaultStartupTimeout
@@ -346,6 +416,14 @@ func serverArgs(cfg Config, authURL string) []string {
 		"--auth-url="+authURL,
 		"--server-id=offline",
 	)
+	if statePath := strings.TrimSpace(cfg.ContentStatePath); statePath != "" {
+		// The server follows the same worker state document the online server
+		// follows, but this path lives under the isolated offline data dir.
+		args = append(args,
+			"--content-state="+statePath,
+			fmt.Sprintf("--content-poll-ms=%d", cfg.ContentPollMS),
+		)
+	}
 	return args
 }
 
@@ -521,6 +599,15 @@ func Run(ctx context.Context, cfg Config) error {
 	if saved.Expired(time.Now()) {
 		_ = session.Remove(cfg.SessionFile)
 		return loginRequired(cfg, "the saved offline session expired and has been cleared")
+	}
+
+	// Offline content updates are best-effort and never gate local play. The
+	// worker mirrors the same Git stream the online deploy worker uses, but
+	// writes only the isolated offline data directory.
+	cfg = cfg.withDiscoveredContentRepo()
+	content := cfg.startContent(ctx)
+	if content != nil {
+		defer content.Close()
 	}
 
 	authService, err := EnsureAuth(ctx, cfg)

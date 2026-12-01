@@ -298,15 +298,39 @@ the public VPS runs, but every listener is on IPv4 loopback:
    `<data dir>/auth.db`, where the data directory defaults to the per-user
    config directory (`rpg-godot/offline`) and is overridden by
    `--offline-data-dir` or `RPG_GODOT_OFFLINE_DATA_DIR`.
-2. The authoritative Godot server starts on an OS-assigned ephemeral loopback
-   port with `--auth-url=http://127.0.0.1:8091`. No TLS certificate is used
+2. The same validated content worker from `services/data-deploy` starts in the
+   background. It mirrors the Git source, validates candidates through the same
+   Godot CLI, and writes `<data dir>/content/state.json` with the active pack
+   pointer. Offline packs live only under `<data dir>/content/`, never in the
+   online deployment directory. The worker polls immediately and then on the
+   configured interval; a slow or unreachable mirror never blocks local play.
+3. The authoritative Godot server starts on an OS-assigned ephemeral loopback
+   port with `--auth-url=http://127.0.0.1:8091` and
+   `--content-state=<data dir>/content/state.json`. No TLS certificate is used
    because the traffic never leaves the machine.
-3. The launcher waits for the server's `SERVER READY` line, loads the isolated
+4. The launcher waits for the server's `SERVER READY` line, loads the isolated
    offline session, exchanges it for a 60-second single-use game token, and
    starts the client with `--connect=ws://127.0.0.1:<ephemeral>`.
-4. When the client exits (or the launcher is cancelled), the Godot server and
-   the auth/portal service are stopped. The launcher owns both child processes;
-   a service that was already running is reused and left running.
+5. When the client exits (or the launcher is cancelled), the Godot server, the
+   auth/portal service, and the content worker are stopped. The launcher owns
+   both child processes and the worker; a service that was already running is
+   reused and left running.
+
+The content source defaults to the game checkout's `origin` remote, so a source
+checkout follows the same validated `main` stream as online play. Set
+`--offline-content-repo` or `RPG_GODOT_CONTENT_REPO` to an explicit Git URL or
+local path. `--offline-content-poll` / `RPG_GODOT_CONTENT_POLL` changes the
+interval (default 30 s), and `--offline-content-state` /
+`RPG_GODOT_CONTENT_STATE` overrides the pointer path. If no repository is
+configured or the mirror is unreachable, offline play keeps using the checked-in
+content or the last activated pack; the local auth server and game server never
+depend on the public VPS.
+
+Online and offline run the same worker code with different data directories.
+For the same commit, both derive the same manifest `content_version`, stamp the
+same `source_commit`, and therefore advertise the same bundle fingerprint to
+their clients. An invalid pack is rejected in both modes and leaves the active
+version unchanged.
 
 Offline sessions live in `<data dir>/session.json`, never in the online session
 file. Offline account commands (`register`, `verify`, `login`, `resend`,

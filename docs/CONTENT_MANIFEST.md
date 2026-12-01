@@ -430,7 +430,16 @@ follow the worker's `state.json` active pointer with
 `<active.path>/content/manifest.json`, negotiates it with connected clients, and
 publishes it at a shared safe boundary. Incompatible packs are never activated;
 the worker/server keep the candidate staged while the previous compatible pack
-stays active. Offline polling (#108) uses the same server path.
+stays active.
+
+Offline polling (#108) runs the same worker in-process from the player
+launcher, pointed at `<offline data dir>/content` and the same Git stream. The
+offline game server receives `--content-state=<offline data dir>/content/
+state.json` and follows that pointer through the same staging and safe-boundary
+reload. Online and offline therefore derive the same `content_version` and
+fingerprint for the same commit; an invalid pack leaves the offline active
+version unchanged, exactly as it does online. The worker is best-effort, so an
+unreachable mirror never blocks local play.
 
 See [`services/data-deploy/README.md`](../services/data-deploy/README.md) for
 the worker CLI, status contract, data-directory layout, and rollback rules. The

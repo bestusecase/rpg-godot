@@ -34,6 +34,9 @@ mono_crash.*.json
 /player-launcher/player-launcher
 /player-launcher/player-launcher.exe
 
+# Local launcher self-update state and retained builds
+.rpg-update/
+
 # Generated content-validation fixtures (the tests clean these up)
 /tests/.content_registry_tmp/
 /tests/.content_pack_store_tmp/

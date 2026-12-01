@@ -19,8 +19,16 @@ import (
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/shell"
 )
 
-// Version is the shell version. Release signing and self-update are later work.
+// Version is the launcher version. A signed release tag must match it; the
+// updater also uses it to decide whether a release is newer.
 const Version = "0.1.0"
+
+// SupportedProtocol and SupportedContentSchema are the release compatibility
+// versions this launcher build understands.
+const (
+	SupportedProtocol      = 1
+	SupportedContentSchema = 1
+)
 
 // Exit codes used by the CLI and the CI smoke test.
 const (
@@ -90,6 +98,10 @@ func MainWithOptions(ctx context.Context, args []string, options Options, stdout
 			return characterCommand(ctx, args[1:], stdout, stderr)
 		case "release":
 			return releaseCommand(ctx, args[1:], stdout, stderr)
+		case "update":
+			return updateCommand(ctx, args[1:], stdout, stderr)
+		case "rollback":
+			return rollbackCommand(ctx, args[1:], stdout, stderr)
 		}
 	}
 
@@ -242,6 +254,7 @@ func renderScreen(w io.Writer, state *shell.State) {
 		fmt.Fprintln(w, "Login or manage the account with: player-launcher login|logout|register|verify|resend|forgot-password|reset-password --help")
 		fmt.Fprintln(w, "Forgotten password: request a reset code, then set a new password.")
 		fmt.Fprintln(w, "Remember password is off by default: add --remember-password to login. Forget it with: player-launcher credential forget")
+		fmt.Fprintln(w, "Updates: check with 'player-launcher update --check', install with 'player-launcher update', restore the previous build with 'player-launcher rollback'")
 	case shell.ScreenCharacter:
 		fmt.Fprintln(w, "List, create, select, or delete living characters with: player-launcher character list|create|select|delete")
 		fmt.Fprintln(w, "An account owns at most three living characters. Deletion requires typing the character name.")
@@ -254,6 +267,7 @@ func renderScreen(w io.Writer, state *shell.State) {
 		fmt.Fprintf(w, "Launcher: %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		fmt.Fprintln(w, "Handoff: loopback-only, single-use, 60-second token lifetime and handshake deadline")
 		fmt.Fprintln(w, "Credentials: passwords are read from stdin and sent only in auth request bodies; remembered passwords live only in the operating-system credential store")
+		fmt.Fprintln(w, "Updates: signed manifests, SHA-256-verified artifacts, atomic install, and a retained previous build (player-launcher update|rollback)")
 	}
 	if state.Started() {
 		fmt.Fprintf(w, "Selected mode: %s\n", state.Mode())
@@ -277,6 +291,8 @@ func printUsage(w io.Writer) {
   player-launcher forgot-password --email <address> [--auth-url <url>]
   player-launcher reset-password --token <reset-code> [--auth-url <url>]
   player-launcher character list|create|select|delete|archive --help
+  player-launcher update [--check] [--with-client] [--release-url <url>] [--install-dir <dir>]
+  player-launcher rollback [--install-dir <dir>]
   player-launcher release verify --manifest <file> [--signature <file>] [--artifact-dir <dir>]
 
 register, login, and reset-password read the password from standard input. The default auth URL

@@ -105,10 +105,12 @@ VPS being reachable.
 
 `state.json` is the authoritative pointer. It is written to a temporary file,
 synced, and renamed over the previous document while `state.lock` is held, so a
-reader sees either the whole old status or the whole new one. Pack directories
-are content-addressed by commit and are never mutated after extraction, so a
-reader can follow any path in a status snapshot safely. Unreferenced packs older
-than 24 hours are pruned.
+reader sees either the whole old status or the whole new one. The document is
+written with mode `0640` so a separate game-server/ops runtime group can read
+the pointer without gaining write access. Pack directories are content-addressed
+by commit and are never mutated after extraction, so a reader can follow any
+path in a status snapshot safely. Unreferenced packs older than 24 hours are
+pruned.
 
 ## Status contract
 

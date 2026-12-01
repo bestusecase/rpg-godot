@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "status": {
+    "auth_url": "http://127.0.0.1:8081",
+    "game_admin": "127.0.0.1:9101",
+    "database_path": "/var/lib/rpg-godot/online/auth.db",
+    "deploy_data_dir": "/var/lib/rpg-deploy",
+    "deploy_binary": "/usr/local/bin/data-deploy",
+    "auth_timeout": "3s",
+    "game_timeout": "3s",
+    "database_timeout": "3s",
+    "worker_stale_after": "2m",
+    "autosave_stale_after": "45s"
+  }
+}

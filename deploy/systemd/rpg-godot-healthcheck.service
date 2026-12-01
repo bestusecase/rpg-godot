@@ -1,0 +1,34 @@
+[Unit]
+Description=RPG Godot stack health check (ops CLI)
+Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=rpg-godot
+Group=rpg-godot
+EnvironmentFile=-/etc/rpg-godot/ops.env
+ExecStart=/usr/local/bin/rpg-godot-healthcheck
+# A nonzero exit means at least one probed surface is degraded or the
+# connected-player count is unknown. The unit result is visible in systemctl
+# and journald; the timer retries on the next interval.
+TimeoutStartSec=30s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rpg-godot-healthcheck
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native

@@ -1162,8 +1162,8 @@ godot --headless --path . -s res://scripts/net/generate_test_tls.gd \
 The certificate and key are written to the given directory. They are test
 fixtures only and are never committed. The harness client uses
 `TLSOptions.client_unsafe()` **only** for this path. Production `wss://`
-connections use the platform trust store; public Caddy and VPS certificate
-management remain operational work outside this ticket.
+connections use the platform trust store; Caddy obtains and renews the public
+certificate as described in [`DEPLOYMENT.md`](DEPLOYMENT.md).
 
 ## Process harness
 
@@ -1242,6 +1242,7 @@ godot --headless --path . res://tests/reconnect_grace_smoke.tscn
 - Party/social features beyond the teammate presence roster.
 - Session refresh inside a running game.
 - Automatic respawn or reincarnation without returning to the character menu.
-- Public Caddy configuration, VPS deployment, systemd, and monitoring.
+- Monitoring dashboards and alert routing beyond the systemd health timer
+  described in [`DEPLOYMENT.md`](DEPLOYMENT.md).
 - Rendering a full 3D client world; the client mode exposes prediction and
   presence data to presentation while the headless harness proves the paths.

@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodic RPG Godot stack health check
+Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=15s
+Unit=rpg-godot-healthcheck.service
+Persistent=false
+
+[Install]
+WantedBy=timers.target

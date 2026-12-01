@@ -1,0 +1,78 @@
+name: Deployment config
+
+# The deployment assets are static configuration, but they have real failure
+# modes: a unit that starts as root or binds a public address, a Caddyfile that
+# proxies to a non-loopback backend or loses WebSocket streaming, and a TLS
+# surface that cannot complete a WSS upgrade. These tests validate all of them
+# without a VPS, root, or a public hostname.
+on:
+  push:
+    paths:
+      - 'deploy/**'
+      - 'tests/deploy/**'
+      - 'docs/DEPLOYMENT.md'
+      - '.github/workflows/deploy.yml'
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'tests/deploy/**'
+      - 'docs/DEPLOYMENT.md'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tests/deploy
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Shell syntax
+        working-directory: .
+        run: sh -n deploy/install.sh deploy/bin/rpg-godot-healthcheck
+
+      - name: Validate systemd units
+        working-directory: .
+        run: |
+          set -euo pipefail
+          # The checked-in ExecStart paths are the documented install paths. Stub
+          # them so systemd-analyze can check syntax, dependencies, and policy
+          # instead of only reporting missing binaries.
+          for bin in portal rpg-godot-server data-deploy ops rpg-godot-healthcheck; do
+            sudo install -m 0755 /bin/true "/usr/local/bin/$bin"
+          done
+          systemd-analyze verify \
+            deploy/systemd/rpg-godot-auth.service \
+            deploy/systemd/rpg-godot-server.service \
+            deploy/systemd/rpg-godot-deploy.service \
+            deploy/systemd/rpg-godot-healthcheck.service \
+            deploy/systemd/rpg-godot-healthcheck.timer
+
+      - name: Validate Caddyfile when Caddy is available
+        working-directory: .
+        run: |
+          if command -v caddy >/dev/null 2>&1; then
+            caddy validate --config deploy/Caddyfile --adapter caddyfile
+          else
+            echo "caddy is not installed; the strict Go parser and golden tree cover the checked-in config"
+          fi

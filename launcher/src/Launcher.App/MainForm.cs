@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Text;
@@ -163,7 +162,7 @@ namespace Launcher.App
         {
             DiagnosticsReport report = _core.BuildDiagnostics();
             using (DiagnosticsForm dialog =
-                new DiagnosticsForm(report, _core.Snapshot.LogPath))
+                new DiagnosticsForm(report, _core.Snapshot.LogPath, _core.OpenLog))
             {
                 dialog.ShowDialog(this);
             }
@@ -177,7 +176,7 @@ namespace Launcher.App
             }
             try
             {
-                Process.Start(new ProcessStartInfo(_downloadUrl) { UseShellExecute = true });
+                _core.OpenDownloadUrl();
             }
             catch (Exception ex)
             {

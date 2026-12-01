@@ -102,7 +102,8 @@ namespace Launcher.App
                 new GitPort(),
                 new HttpPort(),
                 new FileSystemPort(),
-                new ProcessPort());
+                new ProcessPort(),
+                new ShellPort());
         }
     }
 }

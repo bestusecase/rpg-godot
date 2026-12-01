@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 using Launcher.Core;
@@ -13,15 +12,17 @@ namespace Launcher.App
     internal sealed class DiagnosticsForm : Form
     {
         private readonly string _logPath;
+        private readonly Action _openLog;
         private readonly TextBox _report;
 
-        public DiagnosticsForm(DiagnosticsReport report, string logPath)
+        public DiagnosticsForm(DiagnosticsReport report, string logPath, Action openLog)
         {
             if (report == null)
             {
                 throw new ArgumentNullException("report");
             }
             _logPath = logPath ?? string.Empty;
+            _openLog = openLog;
 
             Text = "Diagnostics";
             ClientSize = new Size(720, 450);
@@ -52,7 +53,7 @@ namespace Launcher.App
             openLog.Text = "Open log";
             openLog.Location = new Point(170, 400);
             openLog.Size = new Size(150, 32);
-            openLog.Enabled = !string.IsNullOrWhiteSpace(_logPath);
+            openLog.Enabled = !string.IsNullOrWhiteSpace(_logPath) && _openLog != null;
             openLog.Click += OpenLogClicked;
             Controls.Add(openLog);
 
@@ -81,13 +82,13 @@ namespace Launcher.App
 
         private void OpenLogClicked(object sender, EventArgs e)
         {
-            if (string.IsNullOrWhiteSpace(_logPath))
+            if (string.IsNullOrWhiteSpace(_logPath) || _openLog == null)
             {
                 return;
             }
             try
             {
-                Process.Start(new ProcessStartInfo(_logPath) { UseShellExecute = true });
+                _openLog();
             }
             catch (Exception ex)
             {

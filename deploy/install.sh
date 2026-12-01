@@ -108,6 +108,10 @@ ensure_dir /srv/rpg-godot root rpg-godot 0750
 # Godot's import cache is the only writable part of the read-only checkout.
 ensure_dir /srv/rpg-godot/.godot rpg-godot rpg-godot 0750
 ensure_dir /var/lib/rpg-godot rpg-godot rpg-godot 0750
+# Encrypted backup staging and a local rehearsal destination. Production
+# should point deployment.backup.destination at an S3-compatible bucket.
+ensure_dir /var/lib/rpg-godot/backups rpg-godot rpg-godot 0750
+ensure_dir /var/lib/rpg-godot/backups/offsite rpg-godot rpg-godot 0750
 # The game server's HOME/cache; systemd also creates this via StateDirectory.
 ensure_dir /var/lib/rpg-godot-server rpg-godot rpg-godot 0750
 # The worker writes here; the game server reads the active pack through the
@@ -127,6 +131,7 @@ install_file "$SCRIPT_DIR/env/auth.env.example" "/etc/rpg-godot/auth.env" 0640 r
 install_file "$SCRIPT_DIR/env/server.env.example" "/etc/rpg-godot/server.env" 0640 root rpg-godot
 install_file "$SCRIPT_DIR/env/deploy.env.example" "/etc/rpg-godot/deploy.env" 0640 root rpg-godot
 install_file "$SCRIPT_DIR/env/ops.env.example" "/etc/rpg-godot/ops.env" 0644 root rpg-godot
+install_file "$SCRIPT_DIR/env/backup.env.example" "/etc/rpg-godot/backup.env" 0640 root rpg-godot
 install_file "$SCRIPT_DIR/ops/ops.json.example" "/etc/rpg-godot/ops.json" 0644 root rpg-godot
 
 install -D -m 0755 -o root -g root "$SCRIPT_DIR/bin/rpg-godot-healthcheck" \
@@ -150,7 +155,7 @@ fi
 
 systemctl daemon-reload
 systemctl enable rpg-godot-auth.service rpg-godot-server.service \
-	rpg-godot-deploy.service rpg-godot-healthcheck.timer
+	rpg-godot-deploy.service rpg-godot-healthcheck.timer rpg-godot-backup.timer
 
 if [ "$INSTALL_CADDY" -eq 1 ] && command -v caddy >/dev/null 2>&1; then
 	if systemctl is-active --quiet caddy; then
@@ -164,24 +169,39 @@ if [ "$START" -eq 1 ]; then
 	systemctl start rpg-godot-auth.service rpg-godot-deploy.service
 	systemctl start rpg-godot-server.service
 	systemctl start rpg-godot-healthcheck.timer
+	systemctl start rpg-godot-backup.timer
 fi
 
 cat <<'EOF'
 
 Installed. Before starting, an operator must:
   1. Replace the AUTH_JOIN_CODE placeholder and review every value in
-     /etc/rpg-godot/auth.env, server.env, deploy.env, and ops.json.
-  2. Set RPG_PORTAL_DOMAIN, RPG_GAME_DOMAIN, and RPG_TLS_EMAIL in Caddy's
+     /etc/rpg-godot/auth.env, server.env, deploy.env, backup.env, and ops.json.
+  2. Generate /etc/rpg-godot/backup.key (32 bytes, root:rpg-godot 0640), keep a
+     second copy off the VPS, then configure the S3-compatible backup
+     destination in /etc/rpg-godot/ops.json and its credentials in
+     /etc/rpg-godot/backup.env.
+  3. Set RPG_PORTAL_DOMAIN, RPG_GAME_DOMAIN, and RPG_TLS_EMAIL in Caddy's
      environment so it can obtain certificates.
-  3. Put the exported binaries at the documented /usr/local/bin paths and copy
+  4. Put the exported binaries at the documented /usr/local/bin paths and copy
      the project to /srv/rpg-godot.
-  4. Point DNS at this host, then run:
+  5. Point DNS at this host, then run:
        systemctl start rpg-godot-auth rpg-godot-server rpg-godot-deploy
-       systemctl start rpg-godot-healthcheck.timer
+       systemctl start rpg-godot-healthcheck.timer rpg-godot-backup.timer
        systemctl reload caddy
+
+Take the first backup and prove it restores before public play:
+  systemctl start rpg-godot-backup.service
+  systemd-run --wait --pipe --unit=rpg-godot-restore-drill \
+    --property=User=rpg-godot \
+    --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+    --property=EnvironmentFile=/etc/rpg-godot/backup.env \
+    /usr/local/bin/ops backup restore-drill --config /etc/rpg-godot/ops.json
 
 Health is visible with:
   systemctl status rpg-godot-auth rpg-godot-server rpg-godot-deploy
+  systemctl list-timers rpg-godot-healthcheck.timer rpg-godot-backup.timer
   journalctl -u rpg-godot-auth -u rpg-godot-server -u rpg-godot-deploy
+  journalctl -u rpg-godot-backup --since "2 days ago"
   /usr/local/bin/ops status --config /etc/rpg-godot/ops.json
 EOF

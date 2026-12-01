@@ -1,0 +1,44 @@
+[Unit]
+Description=RPG Godot encrypted off-site SQLite backup
+Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=rpg-godot
+Group=rpg-godot
+EnvironmentFile=-/etc/rpg-godot/ops.env
+EnvironmentFile=-/etc/rpg-godot/backup.env
+# The backup env file is the root-owned secret carrier for the encryption key
+# and S3 credentials. Refuse to run without it rather than upload plaintext.
+ExecStartPre=/usr/bin/test -r /etc/rpg-godot/backup.env
+ExecStart=/usr/local/bin/ops backup --config /etc/rpg-godot/ops.json --json
+# A failed backup fails this unit, is logged to journald, and invokes the
+# configured alert hook. The timer retries on its next schedule.
+TimeoutStartSec=20min
+StateDirectory=rpg-godot
+StateDirectoryMode=0750
+UMask=0027
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rpg-godot-backup
+
+# The backup reads the auth database and writes only its staging directory.
+# It never starts or stops a service.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/rpg-godot
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

@@ -18,6 +18,7 @@ const (
 	StageGuard      = "guard"
 	StageAutosave   = "autosave"
 	StageSnapshot   = "snapshot"
+	StageOffsite    = "offsite_backup"
 	StageStop       = "stop"
 	StageBackup     = "backup"
 	StageInstall    = "install"

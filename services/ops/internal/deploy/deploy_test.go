@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestusecase/rpg-godot/services/ops/internal/backup"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/config"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/status"
 
@@ -111,6 +113,28 @@ func (f *fakeHealth) snapshotCalls() []Expectation {
 	return append([]Expectation(nil), f.calls...)
 }
 
+type fakeOffsiteBackup struct {
+	mu     sync.Mutex
+	calls  int
+	result backup.Report
+	err    error
+}
+
+func (f *fakeOffsiteBackup) BackupSnapshot(
+	_ context.Context, _, _ string, _ time.Time,
+) (backup.Report, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.result, f.err
+}
+
+func (f *fakeOffsiteBackup) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
 type gameProbe struct {
 	mu      sync.Mutex
 	reports []status.GameReport
@@ -159,6 +183,7 @@ type deployFixture struct {
 	health     *fakeHealth
 	probe      *gameProbe
 	journal    *Journal
+	backup     *backup.Manager
 }
 
 func newFixture(t *testing.T) *deployFixture {
@@ -201,6 +226,26 @@ func newFixture(t *testing.T) *deployFixture {
 		t.Fatal(err)
 	}
 
+	keyFile := filepath.Join(dir, "backup.key")
+	keyMaterial := make([]byte, 32)
+	if _, err := rand.Read(keyMaterial); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, []byte(hex.EncodeToString(keyMaterial)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := backup.New(backup.Options{
+		DatabasePath:  database,
+		WorkDir:       filepath.Join(dir, "backup-work"),
+		Destination:   "local",
+		LocalDir:      filepath.Join(dir, "offsite"),
+		KeyFile:       keyFile,
+		RetentionDays: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	fixture := &deployFixture{
 		dir:        dir,
 		database:   database,
@@ -217,6 +262,7 @@ func newFixture(t *testing.T) *deployFixture {
 		health:     &fakeHealth{},
 		probe:      &gameProbe{reports: []status.GameReport{emptyGame(0, 1)}},
 		journal:    journal,
+		backup:     manager,
 	}
 	return fixture
 }
@@ -238,6 +284,7 @@ func (f *deployFixture) options(confirm bool) Options {
 		Migrator:     f.migrator,
 		Health:       f.health,
 		Journal:      f.journal,
+		Backup:       f.backup,
 		Game:         f.probe.probe,
 		Now:          func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) },
 		Operation:    "op-test",
@@ -335,6 +382,55 @@ func TestDeployRequiresConfirmation(t *testing.T) {
 	}
 }
 
+func TestDeployRequiresOffsiteBackup(t *testing.T) {
+	fixture := newFixture(t)
+	options := fixture.options(true)
+	options.Backup = nil
+
+	instance, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := instance.Run(context.Background())
+	if report.Status != StatusFailed || report.ExitCode != ExitUsage {
+		t.Fatalf("report = %+v", report)
+	}
+	if !strings.Contains(strings.Join(report.Errors, " "), "off-site backup is not configured") {
+		t.Fatalf("errors = %v", report.Errors)
+	}
+	if calls := fixture.supervisor.snapshotCalls(); len(calls) != 0 {
+		t.Fatalf("destructive calls happened: %v", calls)
+	}
+	if snapshots := snapshotFiles(t, fixture.deployment.SnapshotDir); len(snapshots) != 0 {
+		t.Fatalf("snapshot taken before the backup preflight: %v", snapshots)
+	}
+}
+
+func TestOffsiteBackupFailureAbortsBeforeStop(t *testing.T) {
+	fixture := newFixture(t)
+	offsite := &fakeOffsiteBackup{err: errors.New("upload unavailable")}
+	options := fixture.options(true)
+	options.Backup = offsite
+
+	instance, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := instance.Run(context.Background())
+	if report.Status != StatusFailed || report.ExitCode != ExitFailed {
+		t.Fatalf("report = %+v", report)
+	}
+	if report.Stage != StageOffsite {
+		t.Fatalf("stage = %q", report.Stage)
+	}
+	if offsite.callCount() != 1 {
+		t.Fatalf("backup calls = %d", offsite.callCount())
+	}
+	if calls := fixture.supervisor.snapshotCalls(); len(calls) != 0 {
+		t.Fatalf("services were stopped before the off-site backup succeeded: %v", calls)
+	}
+}
+
 func TestDeploySuccess(t *testing.T) {
 	fixture := newFixture(t)
 
@@ -349,6 +445,12 @@ func TestDeploySuccess(t *testing.T) {
 	}
 	if report.Snapshot == "" {
 		t.Fatal("no snapshot recorded")
+	}
+	if report.Backup == "" || report.BackupKeyID == "" {
+		t.Fatalf("no encrypted off-site backup recorded: %+v", report)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.dir, "offsite", report.Backup)); err != nil {
+		t.Fatalf("off-site backup missing: %v", err)
 	}
 	if _, err := VerifySnapshot(context.Background(), report.Snapshot); err != nil {
 		t.Fatalf("snapshot is not consistent: %v", err)
@@ -368,6 +470,19 @@ func TestDeploySuccess(t *testing.T) {
 		t.Fatalf("health calls = %+v", healthCalls)
 	}
 	assertJournalStage(t, fixture.deployment.JournalPath, StageComplete)
+	entries, err := ReadJournal(fixture.deployment.JournalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offsiteJournaled := false
+	for _, entry := range entries {
+		if entry.Stage == StageOffsite && entry.Action == "complete" && entry.Data["backup"] != "" {
+			offsiteJournaled = true
+		}
+	}
+	if !offsiteJournaled {
+		t.Fatal("the deploy journal did not record the encrypted off-site backup")
+	}
 }
 
 func TestMigrationFailureRollsBackBuildAndDatabase(t *testing.T) {
@@ -774,6 +889,16 @@ func createTestDatabase(t *testing.T, path string) {
 		`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (8, '008_permadeath_archive.sql', 'sum', '2026-12-01T00:00:00Z')`,
 		`CREATE TABLE marker (value TEXT NOT NULL)`,
 		`INSERT INTO marker (value) VALUES ('before-deploy')`,
+		`CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT)`,
+		`CREATE TABLE living_characters (id INTEGER PRIMARY KEY AUTOINCREMENT)`,
+		`CREATE TABLE dead_characters (id INTEGER PRIMARY KEY AUTOINCREMENT)`,
+		`CREATE TABLE world_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE content_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, content_version TEXT NOT NULL, status TEXT NOT NULL)`,
+		`INSERT INTO accounts DEFAULT VALUES`,
+		`INSERT INTO living_characters DEFAULT VALUES`,
+		`INSERT INTO dead_characters DEFAULT VALUES`,
+		`INSERT INTO world_state (key, value) VALUES ('town.respawn_at', '0')`,
+		`INSERT INTO content_versions (content_version, status) VALUES ('1.8.0', 'active')`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {

@@ -41,6 +41,11 @@ const (
 	defaultGameService   = "rpg-godot-server.service"
 	defaultDeployTimeout = "2m"
 	defaultHealthTimeout = "30s"
+
+	defaultBackupWorkDir   = "/var/lib/rpg-godot/backups"
+	defaultBackupKeyFile   = "/etc/rpg-godot/backup.key"
+	defaultBackupRetention = 30
+	defaultBackupTimeout   = "15m"
 )
 
 // Environment variable names. They sit beside the service-specific variables
@@ -56,6 +61,10 @@ const (
 	EnvAutosaveStaleAfter = "RPG_OPS_AUTOSAVE_STALE_AFTER"
 	EnvReleaseDir         = "RPG_OPS_RELEASE_DIR"
 	EnvDeploymentJournal  = "RPG_OPS_DEPLOY_JOURNAL"
+	EnvBackupWorkDir      = "RPG_OPS_BACKUP_WORK_DIR"
+	EnvBackupDestination  = "RPG_OPS_BACKUP_DESTINATION"
+	EnvBackupLocalDir     = "RPG_OPS_BACKUP_LOCAL_DIR"
+	EnvBackupKeyFile      = "RPG_OPS_BACKUP_KEY_FILE"
 )
 
 // Status is the read-only surface the status command probes.
@@ -84,6 +93,31 @@ type Service struct {
 	StopTimeout string            `json:"stop_timeout"`
 }
 
+// S3 is an S3-compatible backup destination. Credentials are deliberately not
+// part of this document: the backup command reads them from the environment.
+type S3 struct {
+	Endpoint  string `json:"endpoint"`
+	Region    string `json:"region"`
+	Bucket    string `json:"bucket"`
+	Prefix    string `json:"prefix"`
+	PathStyle bool   `json:"path_style"`
+}
+
+// Backup configures encrypted off-site snapshots, retention, and the failure
+// alert hook. The encryption key itself is never part of this document; only
+// the path to a key file (or the name of an environment variable) is.
+type Backup struct {
+	WorkDir         string   `json:"work_dir"`
+	Destination     string   `json:"destination"`
+	LocalDir        string   `json:"local_dir"`
+	S3              S3       `json:"s3"`
+	KeyFile         string   `json:"key_file"`
+	RetentionDays   int      `json:"retention_days"`
+	AlertWebhookURL string   `json:"alert_webhook_url"`
+	AlertCommand    []string `json:"alert_command"`
+	Timeout         string   `json:"timeout"`
+}
+
 // Deployment is the code-deploy target. It names the verified release
 // directory, the installed binary paths, the snapshot/backup/journal
 // locations, and the systemd units the supervisor stops and starts.
@@ -102,6 +136,7 @@ type Deployment struct {
 	DeployTimeout   string `json:"deploy_timeout"`
 	AutosaveTimeout string `json:"autosave_timeout"`
 	HealthTimeout   string `json:"health_timeout"`
+	Backup          Backup `json:"backup"`
 }
 
 // Config is the resolved ops configuration.
@@ -121,6 +156,7 @@ type Config struct {
 type Overrides struct {
 	Status     Status
 	Deployment Deployment
+	Backup     Backup
 }
 
 // Load resolves configuration. A config path may be empty, which is normal for
@@ -152,6 +188,13 @@ func Load(path string, overrides Overrides) (Config, error) {
 			DeployTimeout:   defaultDeployTimeout,
 			AutosaveTimeout: defaultAutosaveStaleAfter.String(),
 			HealthTimeout:   defaultHealthTimeout,
+			Backup: Backup{
+				WorkDir:       defaultBackupWorkDir,
+				Destination:   "local",
+				KeyFile:       defaultBackupKeyFile,
+				RetentionDays: defaultBackupRetention,
+				Timeout:       defaultBackupTimeout,
+			},
 		},
 		Services: map[string]Service{},
 	}
@@ -177,6 +220,8 @@ func Load(path string, overrides Overrides) (Config, error) {
 	cfg.applyEnvironment()
 	applyStatusOverrides(&cfg.Status, overrides.Status)
 	applyDeploymentOverrides(&cfg.Deployment, overrides.Deployment)
+	applyBackupOverrides(&cfg.Deployment.Backup, overrides.Backup)
+	cfg.applyBackupDefaults()
 	cfg.normalizePaths()
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -194,6 +239,10 @@ func (c *Config) applyEnvironment() {
 	applyEnv(&c.Status.AutosaveStaleAfter, EnvAutosaveStaleAfter)
 	applyEnv(&c.Deployment.ReleaseDir, EnvReleaseDir)
 	applyEnv(&c.Deployment.JournalPath, EnvDeploymentJournal)
+	applyEnv(&c.Deployment.Backup.WorkDir, EnvBackupWorkDir)
+	applyEnv(&c.Deployment.Backup.Destination, EnvBackupDestination)
+	applyEnv(&c.Deployment.Backup.LocalDir, EnvBackupLocalDir)
+	applyEnv(&c.Deployment.Backup.KeyFile, EnvBackupKeyFile)
 }
 
 func applyEnv(target *string, name string) {
@@ -238,6 +287,49 @@ func applyDeploymentOverrides(deployment *Deployment, overrides Deployment) {
 	setIfNotEmpty(&deployment.HealthTimeout, overrides.HealthTimeout)
 }
 
+func applyBackupOverrides(backup *Backup, overrides Backup) {
+	setIfNotEmpty(&backup.WorkDir, overrides.WorkDir)
+	setIfNotEmpty(&backup.Destination, overrides.Destination)
+	setIfNotEmpty(&backup.LocalDir, overrides.LocalDir)
+	setIfNotEmpty(&backup.S3.Endpoint, overrides.S3.Endpoint)
+	setIfNotEmpty(&backup.S3.Region, overrides.S3.Region)
+	setIfNotEmpty(&backup.S3.Bucket, overrides.S3.Bucket)
+	setIfNotEmpty(&backup.S3.Prefix, overrides.S3.Prefix)
+	if overrides.S3.PathStyle {
+		backup.S3.PathStyle = true
+	}
+	setIfNotEmpty(&backup.KeyFile, overrides.KeyFile)
+	if overrides.RetentionDays > 0 {
+		backup.RetentionDays = overrides.RetentionDays
+	}
+	setIfNotEmpty(&backup.AlertWebhookURL, overrides.AlertWebhookURL)
+	if len(overrides.AlertCommand) > 0 {
+		backup.AlertCommand = append([]string(nil), overrides.AlertCommand...)
+	}
+	setIfNotEmpty(&backup.Timeout, overrides.Timeout)
+}
+
+// applyBackupDefaults fills zero values left by an explicit but partial
+// `"backup": {}` document. It never invents credentials.
+func (c *Config) applyBackupDefaults() {
+	backup := &c.Deployment.Backup
+	if strings.TrimSpace(backup.WorkDir) == "" {
+		backup.WorkDir = defaultBackupWorkDir
+	}
+	if strings.TrimSpace(backup.Destination) == "" {
+		backup.Destination = "local"
+	}
+	if strings.TrimSpace(backup.KeyFile) == "" {
+		backup.KeyFile = defaultBackupKeyFile
+	}
+	if backup.RetentionDays <= 0 {
+		backup.RetentionDays = defaultBackupRetention
+	}
+	if strings.TrimSpace(backup.Timeout) == "" {
+		backup.Timeout = defaultBackupTimeout
+	}
+}
+
 // normalizePaths resolves relative file paths against the config directory.
 // URLs and host:port addresses are left untouched.
 func (c *Config) normalizePaths() {
@@ -252,6 +344,9 @@ func (c *Config) normalizePaths() {
 	c.Deployment.SnapshotDir = c.resolvePath(c.Deployment.SnapshotDir)
 	c.Deployment.BackupDir = c.resolvePath(c.Deployment.BackupDir)
 	c.Deployment.JournalPath = c.resolvePath(c.Deployment.JournalPath)
+	c.Deployment.Backup.WorkDir = c.resolvePath(c.Deployment.Backup.WorkDir)
+	c.Deployment.Backup.LocalDir = c.resolvePath(c.Deployment.Backup.LocalDir)
+	c.Deployment.Backup.KeyFile = c.resolvePath(c.Deployment.Backup.KeyFile)
 	for name, service := range c.Services {
 		service.Workdir = c.resolvePath(service.Workdir)
 		service.PIDFile = c.resolvePath(service.PIDFile)
@@ -295,6 +390,7 @@ func (c *Config) validate() error {
 		"deploy_timeout":       c.Deployment.DeployTimeout,
 		"autosave_timeout":     c.Deployment.AutosaveTimeout,
 		"health_timeout":       c.Deployment.HealthTimeout,
+		"backup_timeout":       c.Deployment.Backup.Timeout,
 	}
 	for name, value := range durations {
 		parsed, err := time.ParseDuration(value)
@@ -385,4 +481,9 @@ func (d Deployment) AutosaveBudget() time.Duration {
 // build to become healthy.
 func (d Deployment) HealthBudget() time.Duration {
 	return Duration(d.HealthTimeout, 30*time.Second)
+}
+
+// BackupBudget returns the overall backup or restore-drill budget.
+func (b Backup) BackupBudget() time.Duration {
+	return Duration(b.Timeout, 15*time.Minute)
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bestusecase/rpg-godot/services/ops/internal/backup"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/config"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/control"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/deploy"
@@ -59,6 +60,13 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		expectBuild   = flags.String("expected-build", "", "expected game build override")
 		expectProto   = flags.Int("expected-protocol", 0, "expected game protocol override")
 		expectContent = flags.String("expected-content-version", "", "expected content version override")
+		backupWork    = flags.String("backup-work-dir", "", "encrypted backup work directory")
+		backupDest    = flags.String("backup-destination", "", "backup destination (local or s3)")
+		backupLocal   = flags.String("backup-local-dir", "", "local backup destination directory")
+		backupKey     = flags.String("backup-key-file", "", "backup encryption key file")
+		backupKeep    = flags.Int("backup-retention-days", 0, "backup retention in days (default 30)")
+		backupFrom    = flags.String("backup-from", "", "named or local backup for restore-drill")
+		backupAlert   = flags.String("backup-alert-webhook", "", "backup failure alert webhook URL")
 	)
 	flags.Usage = func() { writeUsage(stderr) }
 
@@ -110,6 +118,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			AutosaveTimeout: *autosaveWait,
 			HealthTimeout:   *healthWait,
 		},
+		Backup: config.Backup{
+			WorkDir:         *backupWork,
+			Destination:     *backupDest,
+			LocalDir:        *backupLocal,
+			KeyFile:         *backupKey,
+			RetentionDays:   *backupKeep,
+			AlertWebhookURL: *backupAlert,
+		},
 	}
 	cfg, err := config.Load(*configPath, overrides)
 	if err != nil {
@@ -149,6 +165,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			expectedBuild:   *expectBuild,
 			expectedProto:   *expectProto,
 			expectedContent: *expectContent,
+		}, stdout, stderr)
+	case "backup":
+		return runBackup(ctx, positional, cfg, backupFlags{
+			json: *jsonOutput,
+			from: *backupFrom,
 		}, stdout, stderr)
 	case "rollback":
 		if len(positional) > 1 {
@@ -241,6 +262,120 @@ type deployFlags struct {
 	expectedContent string
 }
 
+type backupFlags struct {
+	json bool
+	from string
+}
+
+func runBackup(
+	ctx context.Context,
+	positional []string,
+	cfg config.Config,
+	flags backupFlags,
+	stdout, stderr io.Writer,
+) int {
+	target := "create"
+	if len(positional) > 0 {
+		target = positional[0]
+		positional = positional[1:]
+	}
+	if len(positional) > 0 {
+		fmt.Fprintf(stderr, "ops backup %s: unexpected argument %q\n", target, positional[0])
+		return status.ExitUsage
+	}
+	switch target {
+	case "create", "now":
+		target = "create"
+	case "restore-drill":
+	default:
+		fmt.Fprintf(stderr, "ops backup: unknown target %q (want create or restore-drill)\n", target)
+		return status.ExitUsage
+	}
+
+	manager, err := newBackupManager(cfg, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "ops backup: %v\n", err)
+		return status.ExitUsage
+	}
+	runCtx, cancel := context.WithTimeout(ctx, cfg.Deployment.Backup.BackupBudget())
+	defer cancel()
+
+	var report backup.Report
+	switch target {
+	case "restore-drill":
+		report = manager.RestoreDrill(runCtx, flags.from)
+	default:
+		report = manager.Create(runCtx)
+	}
+	if err := writeBackupReport(stdout, report, flags.json); err != nil {
+		fmt.Fprintf(stderr, "ops backup: %v\n", err)
+		return status.ExitUsage
+	}
+	return report.ExitCode
+}
+
+func newBackupManager(cfg config.Config, logWriter io.Writer) (*backup.Manager, error) {
+	settings := cfg.Deployment.Backup
+	return backup.New(backup.Options{
+		DatabasePath: cfg.Status.DatabasePath,
+		WorkDir:      settings.WorkDir,
+		Destination:  settings.Destination,
+		LocalDir:     settings.LocalDir,
+		S3: backup.S3Options{
+			Endpoint:  settings.S3.Endpoint,
+			Region:    settings.S3.Region,
+			Bucket:    settings.S3.Bucket,
+			Prefix:    settings.S3.Prefix,
+			PathStyle: settings.S3.PathStyle,
+		},
+		KeyFile:         settings.KeyFile,
+		RetentionDays:   settings.RetentionDays,
+		AlertWebhookURL: settings.AlertWebhookURL,
+		AlertCommand:    settings.AlertCommand,
+		LogWriter:       logWriter,
+	})
+}
+
+func writeBackupReport(writer io.Writer, report backup.Report, jsonOutput bool) error {
+	if jsonOutput {
+		return writeJSON(writer, report)
+	}
+	fmt.Fprintf(writer, "backup %s: %s\n", report.Operation, report.Status)
+	if report.Backup != "" {
+		fmt.Fprintf(writer, "  object:      %s\n", report.Backup)
+	}
+	if report.Destination != "" {
+		fmt.Fprintf(writer, "  destination: %s\n", report.Destination)
+	}
+	if report.KeyID != "" {
+		fmt.Fprintf(writer, "  key_id:      %s\n", report.KeyID)
+	}
+	if report.EncryptedSize > 0 {
+		fmt.Fprintf(writer, "  encrypted:   %d bytes\n", report.EncryptedSize)
+	}
+	if report.Operation == "backup" {
+		fmt.Fprintf(writer, "  retention:   %d days, kept %d, deleted %d\n",
+			report.RetentionDays, report.RetentionKept, len(report.RetentionDeleted))
+		for _, name := range report.RetentionDeleted {
+			fmt.Fprintf(writer, "  rotated out: %s\n", name)
+		}
+	}
+	if report.Restored != nil {
+		restored := report.Restored
+		fmt.Fprintf(writer, "  scratch:     %t (schema %d, %d bytes)\n",
+			restored.ScratchRestore, restored.DatabaseSchemaVersion, restored.DatabaseSize)
+		fmt.Fprintf(writer, "  accounts:    %d\n", restored.Counts.Accounts)
+		fmt.Fprintf(writer, "  characters:  %d\n", restored.Counts.Characters)
+		fmt.Fprintf(writer, "  dead archive: %d\n", restored.Counts.DeadCharacters)
+		fmt.Fprintf(writer, "  town state:  %d\n", restored.Counts.WorldState)
+		fmt.Fprintf(writer, "  content:     %s\n", restored.ContentVersion)
+	}
+	for _, message := range report.Errors {
+		fmt.Fprintf(writer, "  error: %s\n", message)
+	}
+	return nil
+}
+
 func runDeploy(
 	ctx context.Context,
 	positional []string,
@@ -298,11 +433,22 @@ func runDeployCode(
 		release.Expected.ContentVersion = flags.expectedContent
 	}
 
+	var backupManager deploy.OffsiteBackup
+	if flags.confirm {
+		manager, managerErr := newBackupManager(cfg, stderr)
+		if managerErr != nil {
+			fmt.Fprintf(stderr, "ops deploy code: %v\n", managerErr)
+			return status.ExitUsage
+		}
+		backupManager = manager
+	}
+
 	instance, err := deploy.New(deploy.Options{
 		Status:     cfg.Status,
 		Deployment: cfg.Deployment,
 		Release:    release,
 		Confirm:    flags.confirm,
+		Backup:     backupManager,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "ops deploy code: %v\n", err)
@@ -406,6 +552,10 @@ func writeDeployReport(writer io.Writer, report deploy.Report, jsonOutput bool) 
 	if report.Snapshot != "" {
 		fmt.Fprintf(writer, "  snapshot: %s\n", report.Snapshot)
 	}
+	if report.Backup != "" {
+		fmt.Fprintf(writer, "  backup:   %s (%s, key %s)\n",
+			report.Backup, report.BackupDestination, report.BackupKeyID)
+	}
 	if report.Database != "" {
 		fmt.Fprintf(writer, "  database: %s\n", report.Database)
 	}
@@ -469,6 +619,8 @@ Commands:
   stop <service>         Stop a locally supervised service (--force to kill)
   restart <service>      Stop then start a service
   rollback [content]     Ask data-deploy to restore the previous pack
+  backup                 Take an encrypted off-site snapshot now
+  backup restore-drill   Restore a backup into a scratch database and verify it
   deploy code            Empty-server code deploy (requires --yes)
   deploy recover         Roll an interrupted code deploy back (requires --yes)
   deploy status          Show the latest deploy journal operation
@@ -494,6 +646,15 @@ Deploy flags:
   --autosave-timeout <dur>     autosave quiescence budget (default 45s)
   --health-timeout <dur>       post-deploy health budget (default 30s)
   --yes                        confirm a destructive deploy or recovery
+
+Backup flags:
+  --backup-work-dir <path>     encrypted backup staging directory
+  --backup-destination <name>  local or s3
+  --backup-local-dir <path>    local destination directory
+  --backup-key-file <path>     encryption key file (env RPG_BACKUP_KEY_FILE)
+  --backup-retention-days <n>  retention window (default 30)
+  --backup-from <name|path>    backup for restore-drill (default newest)
+  --backup-alert-webhook <url> failure alert webhook
 
 Status flags:
   --config <path>              ops JSON config (services and defaults)

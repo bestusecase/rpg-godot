@@ -4,7 +4,8 @@
 authoritative connected-player count, service health, autosave freshness,
 migration status, the active content version, and data-deploy state in one
 stable document. It also starts, stops, and restarts locally supervised
-services and rolls content back through the data-deploy worker.
+services, rolls content back through the data-deploy worker, and creates
+encrypted off-site SQLite backups with a restore drill.
 
 The connected-player count is fail-closed. If the game server cannot be reached,
 or its admin document does not contain a player count, the report prints
@@ -33,6 +34,15 @@ ops stop --config /etc/rpg-godot/ops.json worker
 # and its cross-process lock. Running it again rolls forward.
 ops rollback content --config /etc/rpg-godot/ops.json --json
 
+# Encrypted off-site snapshot now, then prove the newest object restores into
+# a scratch database. Both exit nonzero and alert on failure.
+ops backup --config /etc/rpg-godot/ops.json
+ops backup restore-drill --config /etc/rpg-godot/ops.json
+
+# Restore a specific object instead of the newest one.
+ops backup restore-drill --config /etc/rpg-godot/ops.json \
+  --backup-from auth-20261201T031500Z-daily.rpgbak
+
 # Empty-server code deploy. Refused unless the authoritative player count is
 # known and zero. --yes is required before any destructive step.
 ops deploy code --config /etc/rpg-godot/ops.json \
@@ -59,14 +69,18 @@ stop signal.
 3. **Snapshot.** Write a consistent SQLite snapshot with `VACUUM INTO`, verify
    `PRAGMA integrity_check`, and compare its schema version with the live
    database. A raw file copy would miss uncheckpointed WAL frames.
-4. **Stop.** Stop the game server first, then auth. No player can enter auth
+4. **Off-site backup.** Encrypt that snapshot, upload it to the configured
+   destination, and rotate older objects. A failure aborts before any service
+   stops. This step is mandatory; a missing key or destination refuses the
+   deploy.
+5. **Stop.** Stop the game server first, then auth. No player can enter auth
    during the gap.
-5. **Install.** Back up the installed binaries and atomically install the
+6. **Install.** Back up the installed binaries and atomically install the
    server and auth artifacts from the release directory.
-6. **Migrate.** Run the new auth binary with `-migrate-only` against the
+7. **Migrate.** Run the new auth binary with `-migrate-only` against the
    stopped database. The auth service remains the only migration authority.
-7. **Start.** Start auth, then the game server.
-8. **Health.** Probe the auth health endpoint and game admin socket and assert
+8. **Start.** Start auth, then the game server.
+9. **Health.** Probe the auth health endpoint and game admin socket and assert
    the expected `build`, `protocol`, and `content_version`.
 
 A migration failure or a failed health check restores the previous binaries
@@ -87,11 +101,100 @@ failed (including a failed rollback), `2` when it refused because players may be
 connected, and `3` for usage or configuration errors. `deploy recover` exits
 `0` when recovery succeeds and `1` when it does not.
 
+`ops backup` and `ops backup restore-drill` exit `0` on success, `1` on a
+backup, decryption, scratch-restore, or retention failure, and `3` for usage or
+configuration errors. A nonzero backup exit is also an alert.
+
 The journal is append-only JSON Lines. `deploy status` prints the latest
 operation and its stages. If a deploy is interrupted, `deploy code` refuses to
 start another one and points at `deploy recover`, which uses the recorded
 snapshot and binary backups. The journal records paths, never credentials or
 secrets.
+
+## Encrypted off-site backups
+
+`ops backup` takes a WAL-consistent snapshot, verifies `PRAGMA integrity_check`,
+and records identity counts for accounts, living characters, the dead archive,
+town state (`world_state`), content versions, the active content version, and
+the database schema version. A raw copy of only the `.db` file would miss
+committed rows still in the `-wal` sidecar; the command uses the same
+`VACUUM INTO` consistency mechanism as the deploy rollback snapshot.
+
+The snapshot is encrypted **before** it is written to the destination and the
+plaintext staging file is removed immediately afterwards. The container is
+AES-256-CTR with an HMAC-SHA256 authentication tag over the header and
+ciphertext (encrypt-then-MAC), using keys derived from one 32-byte master key.
+The header records a non-secret key fingerprint so a restore drill can fail
+fast with "wrong key or corrupt backup". This uses only the Go standard
+library.
+
+The key is supplied only through:
+
+- `RPG_BACKUP_KEY` in the process environment, or
+- `deployment.backup.key_file` (`RPG_BACKUP_KEY_FILE` also works when the
+  config path is empty), or
+- a direct value from an embedder for tests.
+
+The key is never read from `ops.json`, never written to the journal or a
+report, and `Key` has no JSON representation. Reports expose only the
+fingerprint.
+
+The destination is configurable:
+
+- `local` copies into `deployment.backup.local_dir`. It is for tests and
+  rehearsal, not a substitute for an off-site copy.
+- `s3` uses a path-style or virtual-host S3-compatible bucket with AWS
+  Signature Version 4, implemented with the standard library. Credentials come
+  from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional
+  `AWS_SESSION_TOKEN`); they are never in `ops.json`.
+
+Retention defaults to 30 days. Rotation runs under an exclusive
+`.backup.lock` in the work directory, lists only objects named
+`auth-<UTC timestamp>-<operation>.rpgbak`, and deletes objects whose filename
+timestamp is older than the window. Unparseable objects are left alone and the
+newest backup is always kept, so a clock anomaly cannot empty the bucket.
+Deploy preflight, the daily timer, and restore drills share the lock; the
+preflight therefore cannot race the daily backup's rotation.
+
+### Code-deploy preflight
+
+`ops deploy code` always runs the off-site backup after the WAL snapshot and
+**before** stopping the game server or auth. A deploy without a configured key
+or destination aborts at preflight; it never proceeds with only a local
+snapshot. The deploy journal records the backup object name, destination, key
+fingerprint, and size (never key material). The local plaintext snapshot
+remains for rollback, and the encrypted object is what leaves the host.
+
+### Restore drill
+
+`ops backup restore-drill`:
+
+1. selects the newest remote object, or the one named by `--backup-from`, and
+   downloads it to the work directory under the backup lock;
+2. authenticates and decrypts it into a fresh `drill-*` scratch directory;
+3. opens the scratch database read-only, runs `PRAGMA integrity_check`, and
+   counts accounts, living characters, dead characters, `world_state`, and
+   content versions;
+4. compares every count, the schema version, the active content version, the
+   SHA-256, and the size against the encrypted manifest;
+5. removes the scratch database and reports `scratch_restore: true` plus the
+   observed counts on success.
+
+Any mismatch is listed with both values, for example
+`characters: manifest 17, restored 16`. A wrong key, a corrupt container, or a
+failed scratch restore exits `1` and invokes the alert hook.
+
+### Failure alert hook
+
+Every failed backup or restore drill calls a minimal notifier. It always writes
+one JSON line to stderr (journald under systemd) and can additionally POST the
+same document to `deployment.backup.alert_webhook_url` (or the
+`RPG_BACKUP_ALERT_WEBHOOK` environment variable, for secret URLs) and/or run
+`deployment.backup.alert_command` with the JSON event on stdin. The event
+carries the event name, message, timestamp, destination, and backup object
+name. It never carries the key, S3 credentials, or database rows. A later
+monitoring issue (#117) can wrap this notifier without changing backup
+behaviour.
 
 ## Configuration
 
@@ -128,7 +231,24 @@ directory.
     "game_service": "rpg-godot-server.service",
     "deploy_timeout": "2m",
     "autosave_timeout": "45s",
-    "health_timeout": "30s"
+    "health_timeout": "30s",
+    "backup": {
+      "work_dir": "/var/lib/rpg-godot/backups",
+      "destination": "s3",
+      "local_dir": "",
+      "s3": {
+        "endpoint": "https://s3.example.com",
+        "region": "us-east-1",
+        "bucket": "REPLACE-WITH-PRIVATE-BUCKET",
+        "prefix": "rpg-godot/backups",
+        "path_style": true
+      },
+      "key_file": "/etc/rpg-godot/backup.key",
+      "retention_days": 30,
+      "alert_webhook_url": "",
+      "alert_command": [],
+      "timeout": "15m"
+    }
   },
   "services": {
     "auth": {
@@ -169,7 +289,10 @@ Environment overrides exist for CI and one-off shells:
 `RPG_OPS_CONFIG`, `RPG_OPS_AUTH_URL`, `RPG_OPS_GAME_ADMIN`,
 `RPG_OPS_DB_PATH`, `RPG_OPS_DEPLOY_DATA_DIR`, `RPG_OPS_DEPLOY_BINARY`,
 `RPG_OPS_WORKER_STALE_AFTER`, `RPG_OPS_AUTOSAVE_STALE_AFTER`,
-`RPG_OPS_RELEASE_DIR`, and `RPG_OPS_DEPLOY_JOURNAL`.
+`RPG_OPS_RELEASE_DIR`, and `RPG_OPS_DEPLOY_JOURNAL`. Backup path overrides are
+`RPG_OPS_BACKUP_WORK_DIR`, `RPG_OPS_BACKUP_DESTINATION`,
+`RPG_OPS_BACKUP_LOCAL_DIR`, and `RPG_OPS_BACKUP_KEY_FILE`; the key value itself
+is read from `RPG_BACKUP_KEY` or `RPG_BACKUP_KEY_FILE`.
 
 ## JSON contract
 
@@ -370,7 +493,26 @@ SQLite database to prove:
 - migration-failure rollback of both binaries and the database snapshot,
 - health-failure rollback and a failed rollback not being reported as success,
 - snapshot consistency with uncheckpointed WAL frames,
+- a required encrypted off-site backup before any service is stopped,
 - journal-based recovery of an interrupted deploy.
+
+The backup tests use a temporary seeded SQLite database and a generated
+32-byte test key to prove:
+
+- the snapshot includes committed rows that exist only in the WAL,
+- an encrypted container decrypts to the same database (round trip),
+- a restore drill into a scratch database validates accounts, characters,
+  dead archive, town state, content versions, content version, schema version,
+  hash, and size,
+- a wrong key and a corrupt container both fail clearly and invoke the alert
+  hook,
+- a manifest/count mismatch is reported with both values,
+- 30-day rotation deletes only objects outside the window under the lock and
+  never removes the newest backup,
+- concurrent backups are refused while the lock is held,
+- reports and errors never contain the key,
+- the S3 destination round-trips Put/Get/List/Delete against a fake endpoint,
+  and the SigV4 signer matches AWS's published example.
 
 The integration test starts the **real** auth/portal
 binary, the **real** Godot dedicated server (with the real admin socket), and a

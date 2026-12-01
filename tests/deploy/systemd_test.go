@@ -257,6 +257,54 @@ func TestHealthcheckWrapperFailsClosed(t *testing.T) {
 	}
 }
 
+func TestBackupTimerRunsDaily(t *testing.T) {
+	service := loadUnit(t, "rpg-godot-backup.service")
+	if service.Value("Service", "Type") != "oneshot" {
+		t.Errorf("backup Type = %q, want oneshot", service.Value("Service", "Type"))
+	}
+	if !strings.Contains(service.Value("Service", "ExecStart"), "/usr/local/bin/ops backup") {
+		t.Error("backup must run the ops backup command")
+	}
+	if !strings.Contains(service.Value("Service", "ExecStart"), "--json") {
+		t.Error("backup should emit the machine-readable report to journald")
+	}
+	if service.Value("Service", "User") != "rpg-godot" {
+		t.Errorf("backup User = %q, want rpg-godot", service.Value("Service", "User"))
+	}
+	if !strings.Contains(service.Value("Service", "ReadWritePaths"), "/var/lib/rpg-godot") {
+		t.Error("backup needs write access to its staging directory")
+	}
+	envFiles := service.Values("Service", "EnvironmentFile")
+	joined := strings.Join(envFiles, " ")
+	if !strings.Contains(joined, "/etc/rpg-godot/backup.env") {
+		t.Error("backup must load the secret carrier env file")
+	}
+
+	timer := loadUnit(t, "rpg-godot-backup.timer")
+	if timer.Value("Timer", "Unit") != "rpg-godot-backup.service" {
+		t.Errorf("timer Unit = %q", timer.Value("Timer", "Unit"))
+	}
+	if timer.Value("Timer", "OnCalendar") != "daily" {
+		t.Errorf("OnCalendar = %q, want daily", timer.Value("Timer", "OnCalendar"))
+	}
+	if timer.Value("Timer", "Persistent") != "true" {
+		t.Error("backup timer must be persistent across downtime")
+	}
+	if !timer.HasDirective("Install", "WantedBy", "timers.target") {
+		t.Error("backup timer must be enabled")
+	}
+}
+
+func TestBackupEnvIsSecretCarrier(t *testing.T) {
+	env := loadEnv(t, "backup.env.example")
+	if env["RPG_BACKUP_KEY_FILE"] == "" {
+		t.Error("backup.env.example must document a key file")
+	}
+	if _, ok := env["RPG_BACKUP_KEY"]; ok {
+		t.Error("backup.env.example must not ship an inline key value")
+	}
+}
+
 func TestOpsConfigMatchesSystemdSupervision(t *testing.T) {
 	raw, err := os.ReadFile(repoFile(t, "deploy", "ops", "ops.json.example"))
 	if err != nil {
@@ -279,6 +327,23 @@ func TestOpsConfigMatchesSystemdSupervision(t *testing.T) {
 		if status[key] == nil || status[key] == "" {
 			t.Errorf("status.%s must be configured", key)
 		}
+	}
+	deployment, ok := document["deployment"].(map[string]any)
+	if !ok {
+		t.Fatal("ops.json.example is missing deployment")
+	}
+	backup, ok := deployment["backup"].(map[string]any)
+	if !ok {
+		t.Fatal("ops.json.example is missing deployment.backup")
+	}
+	if retention, _ := backup["retention_days"].(float64); retention != 30 {
+		t.Errorf("backup retention_days = %v, want 30", backup["retention_days"])
+	}
+	if backup["key_file"] == nil || backup["key_file"] == "" {
+		t.Error("backup key_file must be configured")
+	}
+	if destination, _ := backup["destination"].(string); destination != "s3" {
+		t.Errorf("backup destination = %q, want s3 for the deployed config", destination)
 	}
 }
 

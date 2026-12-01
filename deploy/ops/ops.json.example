@@ -23,6 +23,23 @@
     "game_service": "rpg-godot-server.service",
     "deploy_timeout": "2m",
     "autosave_timeout": "45s",
-    "health_timeout": "30s"
+    "health_timeout": "30s",
+    "backup": {
+      "work_dir": "/var/lib/rpg-godot/backups",
+      "destination": "s3",
+      "local_dir": "",
+      "s3": {
+        "endpoint": "https://s3.example.com",
+        "region": "us-east-1",
+        "bucket": "REPLACE-WITH-PRIVATE-BUCKET",
+        "prefix": "rpg-godot/backups",
+        "path_style": true
+      },
+      "key_file": "/etc/rpg-godot/backup.key",
+      "retention_days": 30,
+      "alert_webhook_url": "",
+      "alert_command": [],
+      "timeout": "15m"
+    }
   }
 }

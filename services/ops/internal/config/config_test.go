@@ -131,6 +131,65 @@ func TestOverridesBeatFile(t *testing.T) {
 	}
 }
 
+func TestBackupConfigDefaultsAndRelativePaths(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ops.json")
+	document := `{
+  "schema_version": 1,
+  "deployment": {
+    "backup": {
+      "work_dir": "backup-work",
+      "local_dir": "offsite",
+      "key_file": "secrets/backup.key",
+      "destination": "local",
+      "retention_days": 14,
+      "timeout": "90s"
+    }
+  }
+}`
+	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path, Overrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	backup := cfg.Deployment.Backup
+	if backup.WorkDir != filepath.Join(dir, "backup-work") {
+		t.Fatalf("work dir = %q", backup.WorkDir)
+	}
+	if backup.LocalDir != filepath.Join(dir, "offsite") {
+		t.Fatalf("local dir = %q", backup.LocalDir)
+	}
+	if backup.KeyFile != filepath.Join(dir, "secrets/backup.key") {
+		t.Fatalf("key file = %q", backup.KeyFile)
+	}
+	if backup.RetentionDays != 14 {
+		t.Fatalf("retention = %d", backup.RetentionDays)
+	}
+	if backup.BackupBudget() != 90*time.Second {
+		t.Fatalf("budget = %s", backup.BackupBudget())
+	}
+}
+
+func TestBackupConfigPartialSectionKeepsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ops.json")
+	if err := os.WriteFile(path, []byte(`{"schema_version":1,"deployment":{"backup":{}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path, Overrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Deployment.Backup.RetentionDays != 30 {
+		t.Fatalf("retention = %d", cfg.Deployment.Backup.RetentionDays)
+	}
+	if cfg.Deployment.Backup.Destination != "local" {
+		t.Fatalf("destination = %q", cfg.Deployment.Backup.Destination)
+	}
+}
+
 func TestLoadRejectsInvalidService(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ops.json")

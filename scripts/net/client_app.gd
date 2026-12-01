@@ -23,6 +23,14 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 
+	# The launcher handoff autoload may still be awaiting the loopback HELLO.
+	# Connecting before it finishes would send a hello without the game token.
+	var handoff := get_node_or_null("/root/HandoffBootstrap")
+	if handoff != null and not bool(handoff.finished):
+		var ok: bool = await handoff.handshake_finished
+		if not ok:
+			return
+
 	hud = Hud.new()
 	add_child(hud)
 
@@ -35,9 +43,16 @@ func _ready() -> void:
 	client.presence_changed.connect(_on_presence_changed)
 	client.prediction_updated.connect(_on_prediction_updated)
 
+	var game_token := ""
+	var character_id := 0
+	if handoff != null:
+		game_token = str(handoff.game_token)
+		character_id = int(handoff.requested_character_id())
 	var error := client.connect_to(connect_url, {
 		"allow_unsafe_tls": _has_flag("--tls-unsafe"),
 		"name": client.client_name,
+		"game_token": game_token,
+		"character_id": character_id,
 	})
 	if error != OK:
 		printerr("CLIENT CONFIG FAIL: ", error_string(error))

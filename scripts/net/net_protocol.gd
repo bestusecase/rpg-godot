@@ -334,7 +334,12 @@ static func verify_hello(
 	return ""
 
 
-static func welcome(slot_id: int, connection_id: int, actor_id: int = -1) -> Dictionary:
+static func welcome(
+	slot_id: int,
+	connection_id: int,
+	actor_id: int = -1,
+	character: Dictionary = {}
+) -> Dictionary:
 	var message := {
 		"t": "welcome",
 		"ch": CHANNEL_RELIABLE,
@@ -346,7 +351,51 @@ static func welcome(slot_id: int, connection_id: int, actor_id: int = -1) -> Dic
 	}
 	if actor_id >= 0:
 		message["actor_id"] = actor_id
+	if not character.is_empty():
+		# Additive identity metadata for the authenticated character. Gameplay
+		# state travels separately from the store and is never trusted from a
+		# client. Existing protocol-1 clients ignore unknown welcome fields.
+		message["character"] = {
+			"id": int(character.get("id", 0)),
+			"name": str(character.get("name", "")),
+			"body_color": str(character.get("body_color", "")),
+		}
 	return message
+
+
+## Reliable acknowledgement for an explicit character save.
+static func character_saved(
+	ok: bool, character: Dictionary = {}, code: String = "", message: String = ""
+) -> Dictionary:
+	var reply := {"t": "character_saved", "ch": CHANNEL_RELIABLE, "ok": ok}
+	if ok:
+		reply["character"] = character
+	else:
+		reply["code"] = code
+		reply["message"] = message
+	return reply
+
+
+## Reliable result of a character switch. On success the message carries the new
+## stable actor and the durable identity; the server follows it with a full
+## world state so the client rebuilds its actor set without guessing.
+static func character_switched(
+	ok: bool,
+	character: Dictionary = {},
+	actor_id: int = -1,
+	slot: int = -1,
+	code: String = "",
+	message: String = ""
+) -> Dictionary:
+	var reply := {"t": "character_switch_result", "ch": CHANNEL_RELIABLE, "ok": ok}
+	if ok:
+		reply["character"] = character
+		reply["actor_id"] = actor_id
+		reply["slot"] = slot
+	else:
+		reply["code"] = code
+		reply["message"] = message
+	return reply
 
 
 static func reject(code: String, message: String, extra: Dictionary = {}) -> Dictionary:

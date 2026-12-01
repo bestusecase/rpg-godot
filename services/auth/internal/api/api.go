@@ -20,6 +20,7 @@ import (
 
 	"github.com/bestusecase/rpg-godot/services/auth/internal/account"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/character"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/gamesession"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
 )
 
@@ -36,17 +37,24 @@ const (
 type handler struct {
 	service    *account.Service
 	characters *character.Service
+	game       *gamesession.Service
 	logger     *slog.Logger
 }
 
-// New returns the account and character API mux. Mount it at /api/v1/ on the
-// portal mux. Character endpoints authenticate through the account session
-// service before touching roster rows.
-func New(service *account.Service, characters *character.Service, logger *slog.Logger) http.Handler {
+// New returns the account, character, and game-session API mux. Mount it at
+// /api/v1/ on the portal mux. Character endpoints authenticate through the
+// account session service before touching roster rows. Game entry consumes a
+// single-use handoff token before any character state is attached.
+func New(
+	service *account.Service,
+	characters *character.Service,
+	game *gamesession.Service,
+	logger *slog.Logger,
+) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	h := &handler{service: service, characters: characters, logger: logger}
+	h := &handler{service: service, characters: characters, game: game, logger: logger}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/register", h.register)
@@ -64,6 +72,10 @@ func New(service *account.Service, characters *character.Service, logger *slog.L
 	mux.HandleFunc("/api/v1/characters/create", h.createCharacter)
 	mux.HandleFunc("/api/v1/characters/select", h.selectCharacter)
 	mux.HandleFunc("/api/v1/characters/delete", h.deleteCharacter)
+	mux.HandleFunc("/api/v1/game/enter", h.enterGame)
+	mux.HandleFunc("/api/v1/game/save", h.saveGame)
+	mux.HandleFunc("/api/v1/game/switch", h.switchGame)
+	mux.HandleFunc("/api/v1/game/leave", h.leaveGame)
 	return mux
 }
 
@@ -202,6 +214,90 @@ type characterDeleteResponse struct {
 	Name       string `json:"name"`
 	SelectedID int64  `json:"selected_id"`
 	Message    string `json:"message"`
+}
+
+type gameEnterRequest struct {
+	GameToken   string `json:"game_token"`
+	CharacterID int64  `json:"character_id"`
+	Protocol    int    `json:"protocol"`
+	ServerID    string `json:"server_id"`
+}
+
+type gameState struct {
+	Health            float64          `json:"health"`
+	Position          [3]float64       `json:"position"`
+	EquippedWeaponID  string           `json:"equipped_weapon_id"`
+	SkillCooldowns    map[string]int64 `json:"skill_cooldowns"`
+	DodgeCharges      int              `json:"dodge_charges"`
+	DodgeRechargeAtMS int64            `json:"dodge_recharge_at_ms"`
+	DodgeCooldownAtMS int64            `json:"dodge_cooldown_at_ms"`
+	Deaths            int64            `json:"deaths"`
+	PlayedSeconds     float64          `json:"played_seconds"`
+}
+
+func (state gameState) toDomain() gamesession.State {
+	return gamesession.State{
+		Health:            state.Health,
+		Position:          state.Position,
+		EquippedWeaponID:  state.EquippedWeaponID,
+		SkillCooldowns:    state.SkillCooldowns,
+		DodgeCharges:      state.DodgeCharges,
+		DodgeRechargeAtMS: state.DodgeRechargeAtMS,
+		DodgeCooldownAtMS: state.DodgeCooldownAtMS,
+		Deaths:            state.Deaths,
+		PlayedSeconds:     state.PlayedSeconds,
+	}
+}
+
+type gameSaveRequest struct {
+	State gameState `json:"state"`
+}
+
+type gameSwitchRequest struct {
+	CharacterID int64     `json:"character_id"`
+	State       gameState `json:"state"`
+}
+
+type gameCharacterResponse struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	BodyColor string    `json:"body_color"`
+	CreatedAt string    `json:"created_at"`
+	State     gameState `json:"state"`
+}
+
+type gameEnterResponse struct {
+	Status    string                `json:"status"`
+	Token     string                `json:"token"`
+	ExpiresAt string                `json:"expires_at"`
+	AccountID int64                 `json:"account_id"`
+	SessionID int64                 `json:"session_id"`
+	Character gameCharacterResponse `json:"character"`
+}
+
+type gameSaveResponse struct {
+	Status    string                `json:"status"`
+	Character gameCharacterResponse `json:"character"`
+}
+
+func gameCharacterDTO(value gamesession.Character) gameCharacterResponse {
+	return gameCharacterResponse{
+		ID:        value.ID,
+		Name:      value.Name,
+		BodyColor: value.BodyColor,
+		CreatedAt: formatTime(value.CreatedAt),
+		State: gameState{
+			Health:            value.State.Health,
+			Position:          value.State.Position,
+			EquippedWeaponID:  value.State.EquippedWeaponID,
+			SkillCooldowns:    value.State.SkillCooldowns,
+			DodgeCharges:      value.State.DodgeCharges,
+			DodgeRechargeAtMS: value.State.DodgeRechargeAtMS,
+			DodgeCooldownAtMS: value.State.DodgeCooldownAtMS,
+			Deaths:            value.State.Deaths,
+			PlayedSeconds:     value.State.PlayedSeconds,
+		},
+	}
 }
 
 func (h *handler) register(w http.ResponseWriter, r *http.Request) {
@@ -546,6 +642,147 @@ func (h *handler) deleteCharacter(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// enterGame validates the game handoff token before the game session service
+// creates an online character. An incompatible protocol is rejected first, so a
+// stale client never burns a single-use token.
+func (h *handler) enterGame(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+
+	var request gameEnterRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if request.Protocol != gamesession.ProtocolVersion {
+		writeJSON(w, http.StatusConflict, errorResponse{
+			Status: "incompatible_protocol",
+			Error:  "game protocol is incompatible with this service",
+		})
+		return
+	}
+	if h.game == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Status: "error",
+			Error:  "game sessions are not configured",
+		})
+		return
+	}
+
+	principal, err := h.service.ConsumeGameToken(r.Context(), request.GameToken)
+	if err != nil {
+		h.writeError(w, r, "game-enter", err)
+		return
+	}
+
+	session, err := h.game.Enter(r.Context(), gamesession.EnterRequest{
+		AccountID:   principal.AccountID,
+		SessionID:   principal.SessionID,
+		CharacterID: request.CharacterID,
+		Protocol:    request.Protocol,
+		ServerID:    request.ServerID,
+	})
+	if err != nil {
+		h.writeError(w, r, "game-enter", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gameEnterResponse{
+		Status:    "entered",
+		Token:     session.Token,
+		ExpiresAt: formatTime(session.ExpiresAt),
+		AccountID: session.AccountID,
+		SessionID: principal.SessionID,
+		Character: gameCharacterDTO(session.Character),
+	})
+}
+
+// saveGame persists durable state and renews the online lease.
+func (h *handler) saveGame(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	runToken := presentedToken(w, r)
+	var request gameSaveRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if h.game == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Status: "error",
+			Error:  "game sessions are not configured",
+		})
+		return
+	}
+	character, err := h.game.Save(r.Context(), runToken, request.State.toDomain())
+	if err != nil {
+		h.writeError(w, r, "game-save", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gameSaveResponse{
+		Status:    "saved",
+		Character: gameCharacterDTO(character),
+	})
+}
+
+// switchGame saves the outgoing character and attaches the selected one in one
+// transaction.
+func (h *handler) switchGame(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	runToken := presentedToken(w, r)
+	var request gameSwitchRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if h.game == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Status: "error",
+			Error:  "game sessions are not configured",
+		})
+		return
+	}
+	character, err := h.game.Switch(
+		r.Context(), runToken, request.CharacterID, request.State.toDomain(),
+	)
+	if err != nil {
+		h.writeError(w, r, "game-switch", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gameSaveResponse{
+		Status:    "switched",
+		Character: gameCharacterDTO(character),
+	})
+}
+
+// leaveGame saves the final state and releases the online lease.
+func (h *handler) leaveGame(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	runToken := presentedToken(w, r)
+	var request gameSaveRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if h.game == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Status: "error",
+			Error:  "game sessions are not configured",
+		})
+		return
+	}
+	character, err := h.game.Leave(r.Context(), runToken, request.State.toDomain())
+	if err != nil {
+		h.writeError(w, r, "game-leave", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gameSaveResponse{
+		Status:    "left",
+		Character: gameCharacterDTO(character),
+	})
+}
+
 // authenticate resolves the presented session before any roster operation.
 func (h *handler) authenticate(w http.ResponseWriter, r *http.Request) (account.Principal, bool) {
 	principal, err := h.service.Authenticate(r.Context(), presentedToken(w, r))
@@ -671,6 +908,32 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, operation s
 		writeJSON(w, http.StatusNotFound, errorResponse{
 			Status: "character_not_found",
 			Error:  "character not found",
+		})
+	case errors.Is(err, gamesession.ErrInvalidRunToken):
+		writeJSON(w, http.StatusUnauthorized, errorResponse{
+			Status: "invalid_game_token",
+			Error:  "game session is invalid or expired",
+		})
+	case errors.Is(err, gamesession.ErrCharacterNotFound),
+		errors.Is(err, gamesession.ErrNoSelectedCharacter):
+		writeJSON(w, http.StatusNotFound, errorResponse{
+			Status: "character_not_found",
+			Error:  "character not found",
+		})
+	case errors.Is(err, gamesession.ErrCharacterOnline):
+		writeJSON(w, http.StatusConflict, errorResponse{
+			Status: "character_online",
+			Error:  "another character for this account is already online",
+		})
+	case errors.Is(err, gamesession.ErrIncompatibleProtocol):
+		writeJSON(w, http.StatusConflict, errorResponse{
+			Status: "incompatible_protocol",
+			Error:  "game protocol is incompatible with this service",
+		})
+	case errors.Is(err, gamesession.ErrInvalidState):
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Status: "invalid_game_state",
+			Error:  "character state is invalid",
 		})
 	default:
 		// Log the cause without request input. The client gets no storage,

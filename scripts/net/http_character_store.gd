@@ -1,0 +1,138 @@
+class_name HTTPCharacterStore
+extends CharacterStore
+
+## Auth-service-backed character store for the dedicated game server.
+##
+## The game server is configured with a loopback auth base URL. Entry consumes
+## the single-use game handoff token; every later call presents the opaque run
+## token in the Authorization header. The account session token never reaches
+## this process and the auth database is never opened directly.
+##
+## All five operations map to the auth service's /api/v1/game/* endpoints. The
+## auth service validates the token, enforces one online character per account,
+## and persists durable state transactionally. A transport failure is reported
+## as `auth_unavailable`; the server rejects the entering client rather than
+## admitting an unpersisted character.
+
+const REQUEST_TIMEOUT := 5.0
+
+var base_url := ""
+var server_id := ""
+
+
+func _init(auth_base_url: String = "", game_server_id: String = "") -> void:
+	base_url = auth_base_url.trim_suffix("/")
+	server_id = game_server_id
+
+
+func requires_token() -> bool:
+	return true
+
+
+func enter(request: Dictionary) -> Dictionary:
+	var response := await _post("/api/v1/game/enter", "", {
+		"game_token": str(request.get("game_token", "")),
+		"character_id": int(request.get("character_id", 0)),
+		"protocol": int(request.get("protocol", 0)),
+		"server_id": str(request.get("server_id", server_id)),
+	})
+	if not bool(response.get("ok", false)):
+		return response
+	var body: Dictionary = response["body"]
+	var character: Variant = body.get("character")
+	if typeof(character) != TYPE_DICTIONARY:
+		return _failure("invalid_auth_response", "entry response has no character")
+	return {
+		"ok": true,
+		"token": str(body.get("token", "")),
+		"account_id": int(body.get("account_id", 0)),
+		"expires_at": str(body.get("expires_at", "")),
+		"character": character,
+	}
+
+
+func save(run_token: String, state: Dictionary) -> Dictionary:
+	return await _state_call("/api/v1/game/save", run_token, {"state": state})
+
+
+func switch_character(
+	run_token: String, character_id: int, outgoing_state: Dictionary
+) -> Dictionary:
+	return await _state_call("/api/v1/game/switch", run_token, {
+		"character_id": character_id,
+		"state": outgoing_state,
+	})
+
+
+func leave(run_token: String, state: Dictionary) -> Dictionary:
+	return await _state_call("/api/v1/game/leave", run_token, {"state": state})
+
+
+func describe() -> Dictionary:
+	return {
+		"kind": "http",
+		"requires_token": true,
+		"url": base_url,
+		"server_id": server_id,
+	}
+
+
+func _state_call(path: String, run_token: String, payload: Dictionary) -> Dictionary:
+	var response := await _post(path, run_token, payload)
+	if not bool(response.get("ok", false)):
+		return response
+	var body: Dictionary = response["body"]
+	var character: Variant = body.get("character")
+	if typeof(character) != TYPE_DICTIONARY:
+		return _failure("invalid_auth_response", "game state response has no character")
+	return {"ok": true, "character": character}
+
+
+func _post(path: String, run_token: String, payload: Dictionary) -> Dictionary:
+	if base_url.is_empty():
+		return _failure("auth_unavailable", "no auth service is configured")
+	if not is_inside_tree():
+		return _failure("auth_unavailable", "character store is not in the scene tree")
+
+	var request := HTTPRequest.new()
+	request.timeout = REQUEST_TIMEOUT
+	add_child(request)
+
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"Accept: application/json",
+		"Cache-Control: no-store",
+	])
+	if not run_token.is_empty():
+		headers.append("Authorization: Bearer " + run_token)
+
+	var error := request.request(
+		base_url + path,
+		headers,
+		HTTPClient.METHOD_POST,
+		JSON.stringify(payload)
+	)
+	if error != OK:
+		request.queue_free()
+		return _failure("auth_unavailable", "could not start the auth request")
+
+	var completed: Array = await request.request_completed
+	request.queue_free()
+	if completed.size() < 4:
+		return _failure("auth_unavailable", "auth request did not complete")
+	var transport := int(completed[0])
+	var status := int(completed[1])
+	var raw: PackedByteArray = completed[3]
+	if transport != HTTPRequest.RESULT_SUCCESS:
+		return _failure("auth_unavailable", "auth service is unreachable")
+
+	var parsed: Variant = JSON.parse_string(raw.get_string_from_utf8())
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return _failure("invalid_auth_response", "auth response is not JSON")
+	var body: Dictionary = parsed
+	if status < 200 or status >= 300:
+		return _failure(
+			str(body.get("status", "auth_rejected")),
+			str(body.get("error", "auth service rejected the request"))
+		)
+	return {"ok": true, "body": body}

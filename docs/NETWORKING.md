@@ -7,7 +7,8 @@ registry, reliable lifecycle events, full world state on join, and
 interpolated snapshots. Issue #82 adds sequenced movement/look/button
 commands, server movement authority, client prediction with smooth
 reconciliation, and HUD presence for the local character and teammates.
-Authentication, persistence, and reconnect grace remain follow-up work.
+Authenticated character entry and durable state persistence land in issue #95;
+reconnect grace remains follow-up work.
 
 ## Modes
 
@@ -55,7 +56,10 @@ position and applies only validated intent.
 | `--port=N` | `9443` | Listen port; `0` chooses an ephemeral port and prints it. |
 | `--tls-cert=PATH` | none | PEM certificate. Requires `--tls-key`. |
 | `--tls-key=PATH` | none | PEM private key. Requires `--tls-cert`. |
-| `--handshake-timeout=SECONDS` | `5.0` | Deadline for TLS, WebSocket upgrade, and hello together. |
+| `--handshake-timeout=SECONDS` | `5.0` | Deadline for TLS, WebSocket upgrade, hello, and character entry together. |
+| `--auth-url=URL` | none | Loopback auth/portal base URL. Enables authenticated entry and persistence. |
+| `--server-id=ID` | `godot:<port>` | Operator-readable identity stored with the online character lease. |
+| `--require-auth` | off | Refuse to start without `--auth-url`. |
 
 With no certificate pair the server speaks plain `ws://`; that is the intended
 loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
@@ -68,26 +72,129 @@ loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
    ```json
    {"t":"hello","protocol":1,"build":"0.1.0","name":"player"}
    ```
+   An authenticated launch adds two optional fields:
+   ```json
+   {"t":"hello","protocol":1,"build":"0.1.0","name":"player",
+    "game_token":"<single-use game handoff token>","character_id":7}
+   ```
+   `character_id` may be omitted or `0`, which asks the auth service to use the
+   account's saved selection.
 3. Server validates the protocol and build **before** allocating a character
-   slot or applying any gameplay state.
-4. A compatible client receives:
+   slot, contacting the character store, or applying any gameplay state. An
+   incompatible protocol therefore never consumes the single-use game token.
+4. When the server is configured with an auth URL (`--auth-url=`), it then
+   consumes the game token and loads the selected character. A missing, unknown,
+   expired, revoked, or already-consumed token is rejected with
+   `missing_game_token` or `invalid_game_token` before any slot or body exists.
+   A server started without an auth URL is an offline/development server and
+   accepts only unauthenticated local characters.
+6. A compatible client receives:
    ```json
    {"t":"welcome","ch":"reliable","protocol":1,"build":"0.1.0",
     "slot":0,"connection":7,"actor_id":14,
+    "character":{"id":7,"name":"Ayla","body_color":"#aabbcc"},
     "rates":{"simulation":60,"input":30,"snapshot":20}}
    ```
    `slot` and `connection` remain routing/UI metadata. `actor_id` is the
    stable replicated identity; it is never reused for the server lifetime.
-5. An incompatible client receives a `reject` with `code` one of
+   `character` is additive; offline entries omit it.
+7. An incompatible client receives a `reject` with `code` one of
    `incompatible_protocol`, `incompatible_build`, `bad_hello`,
    `handshake_required`, or `handshake_timeout`, then the server closes.
-6. A compatible client arriving when four characters are active receives a
+8. A compatible client arriving when four characters are active receives a
    `reject` with `code: "server_full"` and `max_players: 4`. There is no queue
    and no spectator slot.
+9. A second live character for an account that is already online receives a
+   `reject` with `code: "character_online"`. The policy is **reject**, not
+   replace: the connected character keeps its slot and state. A crashed server
+   leaves a short lease (two minutes) that expires, after which the account may
+   enter again. A clean disconnect releases the lease immediately.
 
-The client is closed if the full TLS/WebSocket/hello handshake exceeds the
+The client is closed if the full TLS/WebSocket/hello/entry exchange exceeds the
 server deadline. The harness sets a one-second deadline for the timeout probe;
 the product default is five seconds.
+
+## Authenticated character entry and persistence
+
+The dedicated server is the gameplay authority, but the auth service is the only
+writer of the auth database. With `--auth-url=`, `GameServer` attaches an
+`HTTPCharacterStore` that calls the loopback auth API; it never opens SQLite.
+The store contract has four operations:
+
+| Auth endpoint | Purpose |
+| --- | --- |
+| `POST /api/v1/game/enter` | Consume the single-use game token, enforce one online character per account, attach a character, and return durable state plus an opaque run token. |
+| `POST /api/v1/game/save` | Transactionally persist durable state and renew the online lease. |
+| `POST /api/v1/game/switch` | Save the outgoing character and attach the selected one in one transaction. |
+| `POST /api/v1/game/leave` | Save final state and release the online lease. |
+
+`enter` takes `{game_token, character_id, protocol, server_id}` and returns
+`{status:"entered", token, expires_at, account_id, session_id, character}`. The
+returned run token is scoped to that one online character; only its SHA-256 hash
+is stored. The account session token never reaches the game server. Every later
+call presents the run token as `Authorization: Bearer <run token>`.
+
+Durable state is deliberately narrow:
+
+```json
+{"health":63.5,"position":[44.0,0.05,11.0],"equipped_weapon_id":"bow",
+ "skill_cooldowns":{"evasive_shot":1796114833307},
+ "dodge_charges":1,"dodge_recharge_at_ms":1796114828307,
+ "dodge_cooldown_at_ms":1796114825507,
+ "deaths":4,"played_seconds":321.5}
+```
+
+Cooldown, dodge-recharge, and dodge-gate values are absolute Unix-millisecond
+deadlines, so a restart resumes the same timer instead of restarting it.
+`position` is the authoritative body position; the client can never supply one.
+Lifetime metadata (`deaths`, `played_seconds`, and the account's `created_at`)
+accumulates from a saved baseline, so repeated saves do not double-count.
+
+Combo counters, combo grace, animation phase, input buffers, velocity, and every
+other transient presentation value are not persisted. `CharacterStore` drops
+unknown keys at the seam and the auth service ignores unknown JSON fields, so a
+future caller cannot accidentally add them to the database.
+
+The server autosaves every ten seconds and on every clean disconnect. Explicit
+save is additive within protocol 1:
+
+```json
+{"t":"character_save","ch":"reliable"}
+{"t":"character_saved","ch":"reliable","ok":true,"character":{"id":7,...}}
+```
+
+A character switch is also additive. The server captures the outgoing body,
+calls the store's atomic switch, and only then replaces the local body:
+
+```json
+{"t":"character_switch","ch":"reliable","character_id":8}
+{"t":"character_switch_result","ch":"reliable","ok":true,
+ "character":{"id":8,"name":"Bran","body_color":"#112233"},
+ "actor_id":31,"slot":0}
+```
+
+The successful result is followed by a fresh `world_state`. The old actor gets a
+reliable `despawn` and the new actor a reliable `spawn`, so other clients update
+without reloading the town. A rejected switch leaves the current character
+untouched and reports `ok:false` with a stable `code`.
+
+### Auth database schema
+
+Migration `006_character_game_state.sql` adds durable columns to
+`living_characters` (`deaths`, `played_seconds`, `dodge_recharge_at_ms`,
+`dodge_cooldown_at_ms`, `last_played_at`) and the
+`active_game_characters` lease table. `account_id` is the primary key there, so
+the one-online-character rule is a database invariant as well as a service
+check. A lease row carries the hashed run token, the issuing session, the game
+server identity, the accepted protocol, and an absolute expiry. Enter replaces
+an expired lease; save renews it; leave deletes it.
+
+### Protocol compatibility
+
+The wire protocol stays at version 1. The hello gains optional `game_token` and
+`character_id`; `welcome` gains an optional `character` identity object; the two
+new message types are additive. Offline harnesses and protocol-1 clients that do
+not send the optional fields behave exactly as before.
 
 ## Channels
 
@@ -324,6 +431,7 @@ local HUD never lags its own input.
 | Limit | Value | Enforcement |
 | --- | --- | --- |
 | Active characters | 4 | Session counted before spawn; fifth gets `server_full`. |
+| Online characters per account | 1 | Auth database primary key plus service check; second entry gets `character_online`. |
 | Message size | 16 KiB | WebSocket inbound buffer closes with code 1009; the parser also checks. |
 | Handshake deadline | 5 s default | Pending connection is rejected and closed. |
 | Input rate | 30 Hz | Token bucket (45-message burst, 30/s refill); excess gets `input_rate`. |
@@ -345,8 +453,16 @@ leaves: `GameServer` keeps ticking the town with zero players until the process
 is terminated. The process harness proves this by reconnecting after every
 client disconnects. A disconnected player's `actor_id` is retired forever.
 
-There is no reconnect grace or persistence yet; those require the account and
-character work later in #73. A disconnect frees its slot immediately.
+A clean disconnect saves the character, releases the online lease, and frees its
+slot immediately. There is still no reconnect grace: a dropped client must
+obtain a fresh game token from the launcher, and the previous lease must be
+released or expired before the account can enter again. A server process that
+dies without releasing a lease leaves at most the two-minute lease window; after
+that the next entry replaces it.
+
+Offline/development servers without `--auth-url` keep the pre-#95 lifecycle:
+they create an unpersisted character per accepted handshake and retire its
+actor ID on disconnect.
 
 ## Local TLS certificate
 
@@ -417,9 +533,9 @@ godot --headless --path . res://tests/movement_authority_smoke.tscn
 
 ## Out of scope
 
-- Party/social features beyond the teammate presence roster (#95 and later).
-- Authentication and session tokens (the launcher handoff stub remains).
-- Persistence, reconnect grace, and the dead archive.
+- Party/social features beyond the teammate presence roster.
+- Reconnect grace, session refresh inside a running game, and the dead archive.
+- Automatic respawn at the saved location after a character death.
 - Public Caddy configuration, VPS deployment, systemd, and monitoring.
 - Rendering a full 3D client world; the client mode exposes prediction and
   presence data to presentation while the headless harness proves the paths.

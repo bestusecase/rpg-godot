@@ -37,6 +37,7 @@ func _run() -> void:
 	_test_input_commands()
 	_test_prediction_reconciliation()
 	_test_presence_model()
+	_test_character_protocol()
 
 
 func _test_rate_targets() -> void:
@@ -660,6 +661,66 @@ func _actor_record_keys_ok(record: Dictionary) -> bool:
 		if not record.has(key):
 			return false
 	return true
+
+
+func _test_character_protocol() -> void:
+	# Optional authenticated-entry fields are additive within protocol 1.
+	var authenticated_hello := {
+		"t": "hello",
+		"protocol": NetProtocol.PROTOCOL_VERSION,
+		"build": NetProtocol.BUILD_VERSION,
+		"game_token": "opaque-game-token",
+		"character_id": 7,
+	}
+	_check(
+		NetProtocol.verify_hello(authenticated_hello) == "",
+		"an authenticated hello stays compatible with protocol 1"
+	)
+
+	var welcome := NetProtocol.welcome(0, 4, 15, {
+		"id": 7, "name": "Ayla", "body_color": "#aabbcc",
+	})
+	_check(welcome["character"]["id"] == 7, "welcome carries the authenticated character id")
+	_check(welcome["character"]["name"] == "Ayla", "welcome carries the character name")
+	_check(not welcome.has("state"), "welcome never carries durable gameplay state")
+	_check(
+		not NetProtocol.welcome(0, 4, 15).has("character"),
+		"an offline welcome omits the optional character identity"
+	)
+
+	var saved := NetProtocol.character_saved(true, {"id": 7, "name": "Ayla"})
+	_check(saved["t"] == "character_saved", "save acknowledgements use their own message type")
+	_check(saved["ch"] == NetProtocol.CHANNEL_RELIABLE, "save acknowledgements are reliable")
+	_check(saved["ok"] == true, "a successful save reports ok")
+	var failed := NetProtocol.character_saved(false, {}, "invalid_game_token", "expired")
+	_check(failed["ok"] == false and failed["code"] == "invalid_game_token", "failures carry a stable code")
+
+	var switched := NetProtocol.character_switched(true, {"id": 8}, 21, 1)
+	_check(switched["t"] == "character_switch_result", "switch results use their own message type")
+	_check(switched["actor_id"] == 21 and switched["slot"] == 1, "a switch reports the new stable actor")
+	_check(
+		NetProtocol.character_switched(false, {}, -1, -1, "character_online", "online")["ok"] == false,
+		"a rejected switch reports ok false"
+	)
+
+	var cleaned := CharacterStore.whitelist_state({
+		"health": 55.0,
+		"position": [1.0, 2.0, 3.0],
+		"equipped_weapon_id": "bow",
+		"skill_cooldowns": {"evasive_shot": 1234, "Bad ID": 9},
+		"dodge_charges": 99,
+		"deaths": 2,
+		"played_seconds": 12.5,
+		"combo_index": 4,
+		"animation": "attack_2",
+		"input_buffer": [1, 2],
+	})
+	_check(cleaned["health"] == 55.0, "durable health survives the persistence whitelist")
+	_check(cleaned["equipped_weapon_id"] == "bow", "a valid weapon stable ID survives the whitelist")
+	_check(not cleaned["skill_cooldowns"].has("Bad ID"), "malformed cooldown IDs are dropped")
+	_check(cleaned["dodge_charges"] == 64, "dodge charges are clamped to the documented maximum")
+	for transient in ["combo_index", "animation", "input_buffer"]:
+		_check(not cleaned.has(transient), "transient '%s' never crosses the persistence seam" % transient)
 
 
 func _check(condition: bool, message: String) -> void:

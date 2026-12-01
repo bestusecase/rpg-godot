@@ -25,6 +25,12 @@ const MAX_CHARACTERS := NetProtocol.MAX_PLAYERS
 const STATE_HANDSHAKING := 0
 const STATE_ACTIVE := 1
 const STATE_CLOSING := 2
+## A connection waiting for the character store to attach a character. It owns
+## no slot and no body until the store accepts the game token.
+const STATE_ENTERING := 3
+
+## Periodic durable save. An idle character still renews its online lease.
+const AUTOSAVE_MS := 10_000
 
 ## Above this queued outbound size a snapshot is skipped. The client would drop
 ## it as stale anyway; skipping keeps the frequent-state channel fresh.
@@ -53,6 +59,19 @@ class Connection:
 	var close_sent := false
 	var close_reason := ""
 	var name := ""
+	# Authenticated character entry. A connection without a run token is an
+	# offline/dev session and is never persisted.
+	var account_id := -1
+	var character_id := -1
+	var run_token := ""
+	var character: Dictionary = {}
+	var body: PlayerCharacter = null
+	var entry_started_ms := 0
+	var entered_ms := 0
+	var last_save_ms := 0
+	var save_pending := false
+	var switch_pending := false
+	var session_deaths := 0
 
 
 @export var bind_address := "127.0.0.1"
@@ -65,6 +84,16 @@ class Connection:
 ## concrete level; a bare GameServer without a simulation rejects character
 ## entry instead of inventing a second world.
 var simulation: LevelSimulation = null
+
+## Character entry and durable-state seam. When assigned, the hello must carry a
+## valid single-use game token and the selected character is restored from the
+## store before any slot or body exists. A null store keeps the offline/dev
+## behaviour where existing harness clients join without an account.
+var character_store: CharacterStore = null
+
+## Stable identity for this game server process. Stored with the online lease
+## for operator diagnostics; it is not a security boundary.
+var server_id := ""
 
 ## Stable identities for players, enemies, arrows, and storms. The registry
 ## lives for the server lifetime; actor IDs are never reused.
@@ -97,6 +126,9 @@ var _metrics := {
 	"actor_deaths": 0,
 	"actor_despawns": 0,
 	"world_states_sent": 0,
+	"character_saves": 0,
+	"character_switches": 0,
+	"character_entries": 0,
 }
 
 
@@ -120,6 +152,10 @@ func start(config: Dictionary = {}) -> Error:
 	)
 	tls_cert_path = str(config.get("tls_cert", tls_cert_path))
 	tls_key_path = str(config.get("tls_key", tls_key_path))
+	if config.has("server_id"):
+		server_id = str(config["server_id"])
+	if character_store != null and not character_store.is_inside_tree():
+		add_child(character_store)
 
 	var tls_error := _configure_tls()
 	if not tls_error.is_empty():
@@ -136,6 +172,8 @@ func start(config: Dictionary = {}) -> Error:
 		return listen_error
 
 	_actual_port = _tcp.get_local_port()
+	if server_id.is_empty():
+		server_id = "godot:%d" % _actual_port
 	_running = true
 	_connect_simulation_signals()
 	# Register the enemies that already occupy the world before the first
@@ -171,6 +209,9 @@ func _physics_process(delta: float) -> void:
 	for connection_id in _connections.keys():
 		if _connections.has(connection_id):
 			_poll_connection(_connections[connection_id])
+	# Persist live characters on a bounded cadence. The save also renews the
+	# online lease, so an idle character stays online without any input.
+	_autosave_characters()
 	# Pick up actors spawned by the simulation before building this tick's
 	# snapshot, and announce every reliable spawn/death/despawn first.
 	_sync_actors()
@@ -244,11 +285,13 @@ func _poll_connection(connection: Connection) -> void:
 		_destroy_connection(connection, "closed")
 		return
 
-	if (
-		connection.state == STATE_HANDSHAKING
-		and now - connection.accepted_ms >= int(handshake_timeout * 1000.0)
-	):
+	if connection.state == STATE_HANDSHAKING \
+		and now - connection.accepted_ms >= int(handshake_timeout * 1000.0):
 		_reject(connection, "handshake_timeout", "handshake did not complete in time")
+		return
+	if connection.state == STATE_ENTERING \
+		and now - connection.entry_started_ms >= int(handshake_timeout * 1000.0):
+		_reject(connection, "handshake_timeout", "character entry did not complete in time")
 		return
 
 	if connection.state == STATE_CLOSING:
@@ -294,6 +337,9 @@ func _handle_message(connection: Connection, message: Dictionary) -> void:
 
 
 func _handle_hello(connection: Connection, message: Dictionary) -> void:
+	# Protocol and build compatibility is always checked first. A client that
+	# cannot speak this protocol never reaches the character store, so it cannot
+	# create or attach a character or burn a game token.
 	var hello_error := NetProtocol.verify_hello(message)
 	if not hello_error.is_empty():
 		var extra := {
@@ -304,7 +350,7 @@ func _handle_hello(connection: Connection, message: Dictionary) -> void:
 		}
 		_reject(connection, hello_error, "this client is not compatible with the server", extra)
 		return
-	if _sessions.size() >= MAX_CHARACTERS:
+	if _character_count_total() >= MAX_CHARACTERS:
 		_reject(
 			connection,
 			"server_full",
@@ -312,10 +358,60 @@ func _handle_hello(connection: Connection, message: Dictionary) -> void:
 			{"max_players": MAX_CHARACTERS}
 		)
 		return
+
+	if character_store != null and character_store.requires_token():
+		var game_token := str(message.get("game_token", "")).strip_edges()
+		if game_token.is_empty():
+			_reject(
+				connection,
+				"missing_game_token",
+				"this server requires an authenticated game handoff token"
+			)
+			return
+		connection.state = STATE_ENTERING
+		connection.entry_started_ms = Time.get_ticks_msec()
+		_begin_character_entry(connection, message, game_token)
+		return
+
 	_accept_session(connection, message)
 
 
-func _accept_session(connection: Connection, message: Dictionary) -> void:
+## Asks the character store to validate the game token, enforce one online
+## character per account, and load the selected character. Nothing is spawned
+## until the store accepts. The coroutine may complete synchronously for the
+## in-memory store or after an HTTP round trip for the auth-backed store.
+func _begin_character_entry(
+	connection: Connection, message: Dictionary, game_token: String
+) -> void:
+	var result: Dictionary = await character_store.enter({
+		"game_token": game_token,
+		"character_id": int(message.get("character_id", 0)),
+		"protocol": NetProtocol.PROTOCOL_VERSION,
+		"server_id": server_id,
+	})
+	if not _connections.has(connection.id) or connection.state != STATE_ENTERING:
+		return
+	if not bool(result.get("ok", false)):
+		_reject(
+			connection,
+			str(result.get("code", "character_entry_failed")),
+			str(result.get("message", "character entry was rejected"))
+		)
+		return
+	var character: Variant = result.get("character", {})
+	if typeof(character) != TYPE_DICTIONARY or (character as Dictionary).is_empty():
+		_reject(connection, "invalid_character_state", "the character store returned no character")
+		return
+	connection.account_id = int(result.get("account_id", 0))
+	connection.character_id = int((character as Dictionary).get("id", 0))
+	connection.run_token = str(result.get("token", ""))
+	connection.character = (character as Dictionary).duplicate(true)
+	_accept_session(connection, message, connection.character)
+
+
+func _accept_session(
+	connection: Connection, message: Dictionary, character: Dictionary = {}
+) -> void:
 	var slot := _first_free_slot()
 	if slot < 0:
 		_reject(connection, "server_full", "the server is full", {"max_players": MAX_CHARACTERS})
@@ -323,41 +419,30 @@ func _accept_session(connection: Connection, message: Dictionary) -> void:
 
 	connection.state = STATE_ACTIVE
 	connection.slot = slot
-	connection.name = _clean_name(message.get("name", ""))
+	var character_name := str(character.get("name", ""))
+	if character_name.is_empty():
+		character_name = _clean_name(message.get("name", ""))
+	connection.name = character_name
 	connection.limiter = NetProtocol.RateLimiter.new(
 		NetProtocol.INPUT_HZ, NetProtocol.INPUT_BURST
 	)
 	_sessions[connection.id] = connection
-	var body := simulation.spawn_player_slot(
-		slot, simulation.get_player_spawn_position(slot), false
-	)
-	var binding: ActorRegistry.Binding = null
-	if body != null:
-		# Commands are intent only; this state object is the only path from the
-		# client to the authoritative body's control verbs.
-		connection.input_state = PlayerInputState.new()
-		body.input_state = connection.input_state
-		body.display_name = connection.name
-		binding = actors.register(NetProtocol.ACTOR_KIND_PLAYER, body, slot)
-		if binding != null:
-			# The joining client learns this actor from world_state; existing
-			# clients get the reliable spawn event below.
-			binding.announced = true
-			connection.actor_id = binding.actor_id
+	var binding := _spawn_character_body(connection, character)
+	if binding == null:
+		_reject(connection, "invalid_character_state", "the character could not be spawned")
+		return
 
 	# Make sure every actor that existed before this join has an ID, then send
 	# the complete world before any frequent-state snapshot.
 	_sync_actors()
-	_send(connection, NetProtocol.welcome(slot, connection.id, connection.actor_id))
+	_send(
+		connection,
+		NetProtocol.welcome(slot, connection.id, connection.actor_id, character)
+	)
 	_send(connection, _build_world_state())
 	connection.ready_for_state = true
 	_metrics["world_states_sent"] = int(_metrics["world_states_sent"]) + 1
-	if binding != null:
-		_broadcast_actor_event(
-			"spawn",
-			actors.record(binding),
-			[connection.id]
-		)
+	_broadcast_actor_event("spawn", actors.record(binding), [connection.id])
 
 	var info := {
 		"connection": connection.id,
@@ -365,6 +450,8 @@ func _accept_session(connection: Connection, message: Dictionary) -> void:
 		"actor_id": connection.actor_id,
 		"players": _sessions.size(),
 		"name": connection.name,
+		"account_id": connection.account_id,
+		"character_id": connection.character_id,
 	}
 	print("SERVER JOIN ", JSON.stringify(info))
 	client_joined.emit(info)
@@ -372,13 +459,70 @@ func _accept_session(connection: Connection, message: Dictionary) -> void:
 		"player_joined", connection.id, slot, _sessions.size(), connection.actor_id
 	)
 	_metrics["joins"] = int(_metrics["joins"]) + 1
+	if not connection.run_token.is_empty():
+		_metrics["character_entries"] = int(_metrics["character_entries"]) + 1
+
+
+## Creates the authoritative body for one slot and restores the stored durable
+## state. Shared by first entry and character switching.
+func _spawn_character_body(
+	connection: Connection, character: Dictionary
+) -> ActorRegistry.Binding:
+	var slot := connection.slot
+	var body := simulation.spawn_player_slot(
+		slot, simulation.get_player_spawn_position(slot), false
+	)
+	if body == null:
+		return null
+	connection.body = body
+	# Commands are intent only; this state object is the only path from the
+	# client to the authoritative body's control verbs.
+	connection.input_state = PlayerInputState.new()
+	body.input_state = connection.input_state
+	body.display_name = connection.name
+
+	if not character.is_empty():
+		connection.character = character.duplicate(true)
+		connection.character_id = int(character.get("id", connection.character_id))
+		if connection.account_id < 0 and character.has("account_id"):
+			connection.account_id = int(character["account_id"])
+		var colour := Color.from_string(
+			str(character.get("body_color", "")), Color(0.30, 0.45, 0.72)
+		)
+		body.set_body_color(colour)
+		var stored: Variant = character.get("state", {})
+		if typeof(stored) == TYPE_DICTIONARY and not (stored as Dictionary).is_empty():
+			body.apply_persistent_state(
+				CharacterStore.whitelist_state(stored),
+				simulation.content,
+				Time.get_ticks_msec()
+			)
+		connection.entered_ms = Time.get_ticks_msec()
+		connection.last_save_ms = connection.entered_ms
+
+	var binding := actors.register(NetProtocol.ACTOR_KIND_PLAYER, body, slot)
+	if binding != null:
+		# The joining client learns this actor from world_state; existing
+		# clients get the reliable spawn event from the caller.
+		binding.announced = true
+		connection.actor_id = binding.actor_id
+	return binding
 
 
 func _handle_active_message(connection: Connection, message: Dictionary) -> void:
 	var message_type := String(message.get("t", ""))
-	if message_type != "input":
-		_reject(connection, "bad_message", "unexpected message type '%s'" % message_type)
-		return
+	match message_type:
+		"character_save":
+			_save_character(connection, true)
+			return
+		"character_switch":
+			_switch_character(connection, int(message.get("character_id", 0)))
+			return
+		"input":
+			pass
+		_:
+			_reject(connection, "bad_message", "unexpected message type '%s'" % message_type)
+			return
 
 	var extracted := NetProtocol.extract_input_commands(message)
 	if not bool(extracted.get("ok", false)):
@@ -435,6 +579,175 @@ func _handle_active_message(connection: Connection, message: Dictionary) -> void
 		_metrics["input_commands"] = int(_metrics["input_commands"]) + 1
 		if connection.input_state != null:
 			connection.input_state.apply_command(command)
+
+
+## Captures the durable state of the connection's authoritative body. Lifetime
+## metadata accumulates from the last saved baseline, so repeated saves never
+## double-count playtime or deaths.
+func _capture_character_state(connection: Connection) -> Dictionary:
+	var base: Dictionary = CharacterStore.whitelist_state(
+		(connection.character.get("state", {}) as Dictionary)
+	)
+	var now := Time.get_ticks_msec()
+	var state := base
+	var body: PlayerCharacter = connection.body
+	if body != null and is_instance_valid(body):
+		state = body.capture_persistent_state(now)
+		state["deaths"] = int(base.get("deaths", 0)) + connection.session_deaths
+		state["played_seconds"] = (
+			float(base.get("played_seconds", 0.0))
+			+ maxf(0.0, float(now - connection.entered_ms) / 1000.0)
+		)
+	return CharacterStore.whitelist_state(state)
+
+
+func _autosave_characters() -> void:
+	if character_store == null:
+		return
+	var now := Time.get_ticks_msec()
+	for connection_id in _sessions.keys():
+		var connection: Connection = _sessions[connection_id]
+		if connection.run_token.is_empty() or connection.save_pending:
+			continue
+		if now - connection.last_save_ms < AUTOSAVE_MS:
+			continue
+		_save_character(connection, false)
+
+
+## Saves and optionally acknowledges. The store call may be synchronous (memory)
+## or suspended on HTTP (auth service); both paths keep the server ticking.
+func _save_character(connection: Connection, explicit: bool) -> void:
+	if character_store == null or connection.run_token.is_empty():
+		if explicit:
+			_send(connection, NetProtocol.character_saved(
+				false, {}, "character_persistence_unavailable",
+				"this server does not persist characters"
+			))
+		return
+	if connection.save_pending:
+		if explicit:
+			_send(connection, NetProtocol.character_saved(
+				false, {}, "save_in_progress", "a character save is already in progress"
+			))
+		return
+	connection.save_pending = true
+	var deaths_at_capture := connection.session_deaths
+	var state := _capture_character_state(connection)
+	var result: Dictionary = await character_store.save(connection.run_token, state)
+	connection.save_pending = false
+	if not _sessions.has(connection.id) or connection.state != STATE_ACTIVE:
+		return
+	if not bool(result.get("ok", false)):
+		if explicit:
+			_send(connection, NetProtocol.character_saved(
+				false, {}, str(result.get("code", "save_failed")),
+				str(result.get("message", "character save failed"))
+			))
+		return
+	var character: Variant = result.get("character", {})
+	if typeof(character) == TYPE_DICTIONARY and not (character as Dictionary).is_empty():
+		connection.character = (character as Dictionary).duplicate(true)
+		# The saved baseline now includes the deaths captured above. Anything
+		# that happened while the store call was outstanding stays pending for
+		# the next save instead of being counted twice.
+		connection.session_deaths = maxi(0, connection.session_deaths - deaths_at_capture)
+		connection.entered_ms = Time.get_ticks_msec()
+		connection.last_save_ms = connection.entered_ms
+	_metrics["character_saves"] = int(_metrics["character_saves"]) + 1
+	if explicit:
+		_send(connection, NetProtocol.character_saved(true, _character_identity(connection)))
+
+
+## Saves the outgoing body and attaches the selected character atomically in the
+## store. The local body is replaced only after the store reports success.
+func _switch_character(connection: Connection, character_id: int) -> void:
+	if character_store == null or connection.run_token.is_empty():
+		_send(connection, NetProtocol.character_switched(
+			false, {}, -1, -1, "character_persistence_unavailable",
+			"this server does not persist characters"
+		))
+		return
+	if connection.switch_pending:
+		_send(connection, NetProtocol.character_switched(
+			false, {}, -1, -1, "switch_in_progress", "a character switch is already in progress"
+		))
+		return
+	if character_id <= 0:
+		_send(connection, NetProtocol.character_switched(
+			false, {}, -1, -1, "character_not_found", "a valid character id is required"
+		))
+		return
+
+	connection.switch_pending = true
+	var outgoing := _capture_character_state(connection)
+	var result: Dictionary = await character_store.switch_character(
+		connection.run_token, character_id, outgoing
+	)
+	connection.switch_pending = false
+	if not _sessions.has(connection.id) or connection.state != STATE_ACTIVE:
+		return
+	if not bool(result.get("ok", false)):
+		_send(connection, NetProtocol.character_switched(
+			false, {}, -1, -1, str(result.get("code", "character_switch_failed")),
+			str(result.get("message", "character switch failed"))
+		))
+		return
+	var character: Variant = result.get("character", {})
+	if typeof(character) != TYPE_DICTIONARY or (character as Dictionary).is_empty():
+		_send(connection, NetProtocol.character_switched(
+			false, {}, -1, -1, "invalid_character_state",
+			"the character store returned no character"
+		))
+		return
+
+	# The store transaction committed the outgoing save and the new attachment.
+	# Only now is the local body replaced. The slot and input sequence belong to
+	# the connection, not the character, so they survive the swap.
+	var slot := connection.slot
+	_despawn_character_body(connection, true)
+	connection.slot = slot
+	connection.character = (character as Dictionary).duplicate(true)
+	connection.character_id = int(connection.character.get("id", character_id))
+	connection.name = str(connection.character.get("name", connection.name))
+	connection.session_deaths = 0
+	var binding := _spawn_character_body(connection, connection.character)
+	if binding == null:
+		_reject(connection, "invalid_character_state", "the selected character could not be spawned")
+		return
+	_sync_actors()
+	_send(connection, NetProtocol.character_switched(
+		true,
+		_character_identity(connection),
+		connection.actor_id,
+		connection.slot
+	))
+	_send(connection, _build_world_state())
+	connection.ready_for_state = true
+	_broadcast_actor_event("spawn", actors.record(binding), [connection.id])
+	_metrics["character_switches"] = int(_metrics["character_switches"]) + 1
+	print("SERVER CHARACTER SWITCH ", JSON.stringify({
+		"connection": connection.id,
+		"slot": connection.slot,
+		"actor_id": connection.actor_id,
+		"character_id": connection.character_id,
+	}))
+
+
+func _character_identity(connection: Connection) -> Dictionary:
+	return {
+		"id": connection.character_id,
+		"name": str(connection.character.get("name", connection.name)),
+		"body_color": str(connection.character.get("body_color", "")),
+	}
+
+
+func _character_count_total() -> int:
+	var count := 0
+	for connection_id in _connections:
+		var state: int = int(_connections[connection_id].state)
+		if state == STATE_ACTIVE or state == STATE_ENTERING:
+			count += 1
+	return count
 
 
 func _broadcast_snapshot() -> void:
@@ -593,9 +906,20 @@ func _disconnect_simulation_signals() -> void:
 
 
 func _on_simulation_player_died(player: PlayerCharacter) -> void:
+	var connection := _connection_for_slot(player.player_slot)
+	if connection != null:
+		connection.session_deaths += 1
 	_announce_actor_death(
 		NetProtocol.ACTOR_KIND_PLAYER, player, player.player_slot
 	)
+
+
+func _connection_for_slot(slot: int) -> Connection:
+	for connection_id in _sessions:
+		var connection: Connection = _sessions[connection_id]
+		if connection.slot == slot:
+			return connection
+	return null
 
 
 func _on_simulation_enemy_died(enemy: EnemyCharacter) -> void:
@@ -709,32 +1033,24 @@ func _note_rejection(connection: Connection, code: String) -> void:
 
 func _detach_character(connection: Connection) -> void:
 	if connection.slot < 0 and connection.actor_id < 0:
+		_release_character_lease(connection)
 		return
 	var slot := connection.slot
 	var actor_id := connection.actor_id
-	var binding := actors.get_binding(actor_id)
-	var despawn_record := actors.record(binding) if binding != null else {}
-	connection.slot = -1
-	connection.actor_id = -1
+	# Capture the final durable state before the body leaves the tree, then
+	# release the online lease. A dead body that left the active slot array is
+	# still reachable through the connection's body reference.
+	var final_state := _capture_character_state(connection)
+	_despawn_character_body(connection, true)
 	connection.ready_for_state = false
 	_sessions.erase(connection.id)
-	if simulation != null:
-		if slot >= 0:
-			simulation.despawn_player_slot(slot)
-		# A dead player leaves the active slot but its corpse stays in the
-		# scene. A disconnect removes that body too.
-		if binding != null and is_instance_valid(binding.node) \
-			and binding.node.get_parent() == simulation:
-			simulation.remove_child(binding.node)
-			binding.node.queue_free()
-	if binding != null:
-		actors.unregister(actor_id)
-		_broadcast_actor_event("despawn", despawn_record)
+	_release_character_lease(connection, final_state)
 	var info := {
 		"connection": connection.id,
 		"slot": slot,
 		"actor_id": actor_id,
 		"players": _sessions.size(),
+		"character_id": connection.character_id,
 	}
 	print("SERVER LEAVE ", JSON.stringify(info))
 	client_left.emit(info)
@@ -742,6 +1058,49 @@ func _detach_character(connection: Connection) -> void:
 	_broadcast_lifecycle(
 		"player_left", connection.id, slot, _sessions.size(), actor_id
 	)
+	connection.character = {}
+	connection.run_token = ""
+
+
+## Removes the connection's authoritative body and registry binding. The session
+## survives a character switch; a disconnect uses the same helper.
+func _despawn_character_body(connection: Connection, announce: bool) -> void:
+	var slot := connection.slot
+	var actor_id := connection.actor_id
+	var binding := actors.get_binding(actor_id)
+	var despawn_record := actors.record(binding) if binding != null else {}
+	var body: PlayerCharacter = connection.body
+	if simulation != null and slot >= 0:
+		simulation.despawn_player_slot(slot)
+	if body != null and is_instance_valid(body) and body.get_parent() == simulation:
+		simulation.remove_child(body)
+		body.queue_free()
+	connection.body = null
+	connection.input_state = null
+	connection.slot = -1
+	connection.actor_id = -1
+	if binding != null:
+		actors.unregister(actor_id)
+		if announce:
+			_broadcast_actor_event("despawn", despawn_record)
+
+
+## Saves the final state and releases the one-online-character lease. The store
+## call runs after the body is gone but with state captured beforehand.
+func _release_character_lease(
+	connection: Connection, state: Dictionary = {}
+) -> void:
+	if character_store == null or connection.run_token.is_empty():
+		connection.run_token = ""
+		return
+	var run_token := connection.run_token
+	connection.run_token = ""
+	var final_state := state
+	if final_state.is_empty():
+		final_state = CharacterStore.whitelist_state(
+			(connection.character.get("state", {}) as Dictionary)
+		)
+	await character_store.leave(run_token, final_state)
 
 
 func _destroy_connection(connection: Connection, reason: String) -> void:
@@ -809,6 +1168,9 @@ func describe() -> Dictionary:
 		"connections": _connections.size(),
 		"actor_count": actors.count(),
 		"last_actor_id": actors.last_issued_id(),
+		"server_id": server_id,
+		"characters": _character_count_total(),
+		"character_store": character_store.describe() if character_store != null else {},
 		"simulation_ticks": simulation.simulation_ticks if simulation != null else 0,
 		"metrics": _metrics.duplicate(),
 	}

@@ -2235,6 +2235,123 @@ func get_active_skill_set_id() -> StringName:
 	return active_set.id if active_set != null else &""
 
 
+## Applies the account's body colour to the existing body material. A standalone
+## editor body keeps its default; the game server sets this from the validated
+## character identity before the client sees the world.
+func set_body_color(color: Color) -> void:
+	_base_body_color = color
+	if _body_mat != null:
+		_body_mat.albedo_color = color
+
+
+## Captures only durable gameplay state for persistence. Combo counters,
+## animation phases, input buffers, velocity, and other transient presentation
+## state deliberately never appear here. Cooldown and dodge timers are converted
+## to absolute Unix-millisecond deadlines so a restart does not restart them.
+func capture_persistent_state(now_ms: int) -> Dictionary:
+	var cooldowns := {}
+	for weapon_index in range(weapons.size()):
+		if weapon_index >= _weapon_cooldowns.size():
+			continue
+		var weapon: WeaponDef = weapons[weapon_index]
+		if weapon == null or weapon.skills == null:
+			continue
+		var timers: Array = _weapon_cooldowns[weapon_index]
+		for slot in range(mini(timers.size(), weapon.skills.skills.size())):
+			var remaining := float(timers[slot])
+			if remaining <= 0.001:
+				continue
+			var skill: SkillDef = weapon.skills.skills[slot]
+			if skill == null or String(skill.id).is_empty():
+				continue
+			cooldowns[String(skill.id)] = now_ms + int(remaining * 1000.0)
+	return {
+		"health": snappedf(health, 0.1),
+		"position": [
+			snappedf(global_position.x, 0.01),
+			snappedf(global_position.y, 0.01),
+			snappedf(global_position.z, 0.01),
+		],
+		"equipped_weapon_id": String(get_active_weapon_id()),
+		"skill_cooldowns": cooldowns,
+		"dodge_charges": _dodge_charges,
+		"dodge_recharge_at_ms": (
+			now_ms + int(maxf(0.0, dodge_charge_time - _dodge_recharge_timer) * 1000.0)
+			if _dodge_charges < dodge_max_charges
+			else 0
+		),
+		"dodge_cooldown_at_ms": (
+			now_ms + int(_dodge_cooldown * 1000.0) if _dodge_cooldown > 0.0 else 0
+		),
+	}
+
+
+## Restores durable state captured by `capture_persistent_state`. The equipped
+## weapon is resolved through the validated registry; an unknown ID leaves the
+## spawn loadout intact. Health is clamped to a live value because death and the
+## dead archive are a separate ticket.
+func apply_persistent_state(
+	state: Dictionary, registry: ContentRegistry, now_ms: int
+) -> void:
+	var weapon_id := str(state.get("equipped_weapon_id", ""))
+	if not weapon_id.is_empty() and registry != null:
+		apply_content_loadout(registry, DEFAULT_WEAPON_IDS, StringName(weapon_id))
+
+	var desired_health := float(state.get("health", max_health))
+	if not is_finite(desired_health) or desired_health <= 0.0:
+		desired_health = max_health
+	health = clampf(desired_health, 1.0, max_health)
+	_combat_timer = 0.0
+	health_changed.emit(health, max_health)
+
+	var position: Variant = state.get("position", [])
+	if typeof(position) == TYPE_ARRAY and position.size() == 3:
+		var restored := Vector3(
+			float(position[0]), float(position[1]), float(position[2])
+		)
+		if restored.is_finite():
+			global_position = restored
+			velocity = Vector3.ZERO
+
+	_dodge_charges = clampi(int(state.get("dodge_charges", dodge_max_charges)), 0, dodge_max_charges)
+	var recharge_at := int(state.get("dodge_recharge_at_ms", 0))
+	_dodge_recharge_timer = 0.0
+	if _dodge_charges < dodge_max_charges and recharge_at > 0:
+		# The stored value is the absolute completion time of the next charge.
+		# Clamping to one charge interval means a deadline that passed while the
+		# character was offline grants at most the next charge, not a burst.
+		var remaining := float(recharge_at - now_ms) / 1000.0
+		_dodge_recharge_timer = clampf(
+			dodge_charge_time - remaining, 0.0, maxf(dodge_charge_time, 0.0)
+		)
+	var cooldown_at := int(state.get("dodge_cooldown_at_ms", 0))
+	_dodge_cooldown = maxf(0.0, float(cooldown_at - now_ms) / 1000.0)
+
+	if is_node_ready() and not _weapon_cooldowns.is_empty():
+		var deadlines: Variant = state.get("skill_cooldowns", {})
+		if typeof(deadlines) == TYPE_DICTIONARY:
+			for weapon_index in range(weapons.size()):
+				if weapon_index >= _weapon_cooldowns.size():
+					continue
+				var weapon: WeaponDef = weapons[weapon_index]
+				if weapon == null or weapon.skills == null:
+					continue
+				var timers: Array = _weapon_cooldowns[weapon_index]
+				for slot in range(mini(timers.size(), weapon.skills.skills.size())):
+					var skill: SkillDef = weapon.skills.skills[slot]
+					if skill == null:
+						continue
+					var key := String(skill.id)
+					if deadlines.has(key):
+						timers[slot] = maxf(
+							0.0, float(int(deadlines[key]) - now_ms) / 1000.0
+						)
+		_skill_cooldowns = _weapon_cooldowns[active_weapon_index]
+		_emit_skill_state()
+
+	_emit_dodge_state()
+
+
 ## Captures only the equipped weapon stable ID. The weapon list and its order
 ## stay content-defined and are not persisted.
 func capture_loadout() -> PlayerLoadout:

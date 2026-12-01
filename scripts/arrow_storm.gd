@@ -80,7 +80,9 @@ func _physics_process(delta: float) -> void:
 
 func _tick() -> void:
 	var hit_any := false
-	for enemy in get_tree().get_nodes_in_group("enemies"):
+	var targets: Array[Node] = get_tree().get_nodes_in_group("enemies")
+	targets.append_array(get_tree().get_nodes_in_group("training_dummies"))
+	for enemy in targets:
 		if not is_instance_valid(enemy) or not enemy.has_method("apply_hit"):
 			continue
 		if enemy.has_method("is_alive") and not enemy.is_alive():

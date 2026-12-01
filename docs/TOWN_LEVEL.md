@@ -25,21 +25,28 @@ variation, so the same seed produces the same town.
 | Area | Contents |
 |---|---|
 | Central plaza | Animated fountain, lamps, and the plaza garrison |
-| Market street | Nine awned stalls and three grunts |
+| Market street | Nine awned stalls and three grunts, one posted forward as a scout |
+| Training yard | Three-sided practice yard, friendly blob, and three refilling dummies |
 | Towers | Two 8.5 m towers with exterior switchback stairs to parapets |
 | Docks | Two piers over the water, two grunts, and a brute |
 | Fields | Tree strip, crop rows, two grunts, and a brute |
 | Streets | Thirty pastel and terracotta houses with prism roofs |
 
-The player spawns at the east gate, 29 m from the nearest enemy and well clear
-of the water.
+The player spawns at the east gate, 18 m from the nearest enemy and well clear
+of the water. One market grunt is posted forward on the east approach as the
+first fight; the other two hold the stall street together.
+
+North of the spawn is a three-sided training yard with a friendly blob and
+three static dummies. The dummies keep a health bar that drains under attack
+and refills at zero; they are not part of the occupying force, never attack,
+and are always available.
 
 ## Occupying force
 
 | District | Grunts | Brutes | Posts |
 |---|---|---|---|
 | Plaza | 3 | 1 | Around the fountain |
-| Market | 3 | 0 | Along the stall street |
+| Market | 3 | 0 | One forward scout, two along the stall street |
 | Docks | 2 | 1 | Piers and waterfront |
 | Fields | 2 | 1 | Tree strip |
 | **Total** | **10** | **3** | 13 leashed posts |
@@ -60,8 +67,12 @@ enemy is leashed to the position where it spawned.
   the HUD, shows end overlays, applies client-local hitstop, owns mouse capture,
   and turns `R` into an in-place simulation reset.
 - `scripts/town.gd` builds the ground, water, cliffs, districts, and spawn
-  layout. It also animates the fountain water and runs the water kill check
+  layout, including the three-sided training yard north of the east-gate
+  spawn. It also animates the fountain water and runs the water kill check
   against the player and enemy slots.
+- `scripts/friendly_blob.gd` is the non-combat spawn mascot and its billboarded
+  speech bubble. `scripts/training_dummy.gd` extends the enemy body with a
+  static, non-hostile, refilling practice target.
 - See [`SIMULATION.md`](SIMULATION.md) for the simulation/presentation seam and
   the headless zero-player workflow.
 - `scripts/building_kit.gd` composes reusable builders for houses, stalls,
@@ -82,8 +93,9 @@ godot --headless --path . res://tests/combat_smoke.tscn
 ```
 
 The town smoke test covers a clean headless load, the safe spawn, the fountain
-animation, all thirteen enemies and their stats, camera collision at a house
-wall, navmesh paths from every leash post to the plaza, navmesh paths from
+animation, all thirteen enemies and their stats, the blob and three refilling
+dummies, camera collision at a house wall, navmesh paths from every leash post
+to the plaza, navmesh paths from
 street level to both tower parapets, the absence of walkable navmesh in the
 water, AREA CLEARED on a full clear, YOU DIED after falling into the harbour,
 the zero-player headless tick/reset path, and R restarting the town

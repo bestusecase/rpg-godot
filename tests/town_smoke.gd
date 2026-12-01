@@ -29,6 +29,7 @@ func _run() -> void:
 	await _test_town_loads()
 	await _test_fountain_animates()
 	await _test_occupying_force()
+	await _test_training_yard()
 	await _test_camera_collision()
 	await _test_navmesh_paths()
 	await _test_clear_flow()
@@ -139,6 +140,31 @@ func _test_occupying_force() -> void:
 	_check(grunts == 10, "ten grunts occupy the town (got %d)" % grunts)
 	_check(brutes == 3, "three brutes occupy the town (got %d)" % brutes)
 	_check(posts.size() == 13, "every enemy has a leash post")
+
+
+func _test_training_yard() -> void:
+	var blob = get_tree().get_first_node_in_group("friendly_blob")
+	_check(blob != null, "training yard has the friendly blob")
+
+	var dummies := get_tree().get_nodes_in_group("training_dummies")
+	_check(dummies.size() == 3, "training yard has three dummies (got %d)" % dummies.size())
+	_check(
+		get_tree().get_nodes_in_group("enemies").size() == 13,
+		"dummies stay out of the occupying force"
+	)
+	if dummies.is_empty():
+		return
+
+	var dummy = dummies[0]
+	_check(dummy.has_method("apply_hit"), "training dummy accepts hits")
+	dummy.apply_hit(dummy.max_health + 1.0, 0.0, Vector3.ZERO, "test")
+	_check(is_equal_approx(dummy.health, 0.0), "training dummy drains to zero")
+	_check(dummy.is_alive(), "training dummy cannot die")
+	await _wait(1.3)
+	_check(
+		is_equal_approx(dummy.health, dummy.max_health),
+		"training dummy refills after reaching zero"
+	)
 
 
 func _test_camera_collision() -> void:

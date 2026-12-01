@@ -115,6 +115,15 @@ func (s *Store) Save(current State) error {
 		return fmt.Errorf("create temporary state file: %w", err)
 	}
 	temporaryPath := temporary.Name()
+	// The game server and ops CLI read this document through the shared
+	// runtime group while the worker runs as a separate build user. Keep the
+	// file group-readable so the pointer can be followed without making the
+	// directory world-readable.
+	if err := temporary.Chmod(0o640); err != nil {
+		_ = temporary.Close()
+		_ = os.Remove(temporaryPath)
+		return fmt.Errorf("set state file permissions: %w", err)
+	}
 	cleanup := func() {
 		_ = temporary.Close()
 		_ = os.Remove(temporaryPath)

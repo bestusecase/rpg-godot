@@ -105,13 +105,15 @@ func (f *fixture) character(
 			(account_id, name, name_normalized, body_color, health,
 			 position_x, position_y, position_z, equipped_weapon_id,
 			 cooldowns_json, dodge_charges, dodge_recharge_at_ms,
-			 dodge_cooldown_at_ms, deaths, played_seconds, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 dodge_cooldown_at_ms, last_combat_at_ms, deaths, played_seconds,
+			 created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		accountID, name, normalize(name), colour, state.Health,
 		state.Position[0], state.Position[1], state.Position[2],
 		nullString(state.EquippedWeaponID), cooldowns,
 		state.DodgeCharges, state.DodgeRechargeAtMS, state.DodgeCooldownAtMS,
-		state.Deaths, state.PlayedSeconds, stamp(baseTime), stamp(baseTime),
+		state.LastCombatAtMS, state.Deaths, state.PlayedSeconds,
+		stamp(baseTime), stamp(baseTime),
 	)
 	if err != nil {
 		t.Fatalf("insert character %q: %v", name, err)
@@ -200,7 +202,7 @@ func TestEnterUsesSelectionAndEnforcesOneOnlineCharacter(t *testing.T) {
 	}
 }
 
-func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
+func TestSavePersistsDurableStateAcrossRestartAndTimeJump(t *testing.T) {
 	f := newFixture(t)
 	account := f.account(t, "reload@example.com")
 	session := f.session(t, account, "reload")
@@ -208,6 +210,7 @@ func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
 
 	entered := f.enter(t, account, session, character)
 	deadline := f.clock.Now().Add(90 * time.Second).UnixMilli()
+	lastCombat := f.clock.Now().Add(-5 * time.Second).UnixMilli()
 	state := gamesession.State{
 		Health:            42.5,
 		Position:          [3]float64{12.25, 0.05, -8.5},
@@ -216,6 +219,7 @@ func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
 		DodgeCharges:      1,
 		DodgeRechargeAtMS: deadline + 1000,
 		DodgeCooldownAtMS: deadline + 2000,
+		LastCombatAtMS:    lastCombat,
 		Deaths:            2,
 		PlayedSeconds:     91.5,
 	}
@@ -232,6 +236,12 @@ func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
 	if _, err := f.service.Leave(context.Background(), entered.Token, state); err != nil {
 		t.Fatalf("Leave() error = %v", err)
 	}
+
+	// Simulate the character being offline long enough for every stored
+	// deadline to pass. Deadlines are absolute epoch milliseconds, so the
+	// restart and the clock jump must return them unchanged rather than
+	// restarting a timer or shifting it by the offline gap.
+	f.clock.Advance(10 * time.Minute)
 	restarted := f.reopen(t)
 	rejoined, err := restarted.Enter(context.Background(), gamesession.EnterRequest{
 		AccountID: account, SessionID: session, CharacterID: character,
@@ -244,12 +254,58 @@ func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
 	if got.Health != 42.5 || got.Position != state.Position ||
 		got.EquippedWeaponID != "bow" || got.SkillCooldowns["evasive_shot"] != deadline ||
 		got.DodgeCharges != 1 || got.DodgeRechargeAtMS != deadline+1000 ||
-		got.DodgeCooldownAtMS != deadline+2000 || got.Deaths != 2 ||
-		got.PlayedSeconds != 91.5 {
+		got.DodgeCooldownAtMS != deadline+2000 || got.LastCombatAtMS != lastCombat ||
+		got.Deaths != 2 || got.PlayedSeconds != 91.5 {
 		t.Fatalf("reloaded state = %+v, want %+v", got, state)
 	}
 	if rejoined.Character.Name != "Ayla" || rejoined.Character.BodyColor != "#aabbcc" {
 		t.Fatalf("reloaded identity = %q/%q", rejoined.Character.Name, rejoined.Character.BodyColor)
+	}
+	// The game server, not the auth service, replays the offline rules. It
+	// receives the original absolute deadlines, which are now in the past.
+	now := f.clock.Now().UnixMilli()
+	if got.SkillCooldowns["evasive_shot"] >= now {
+		t.Fatalf("skill deadline %d did not pass during the simulated jump to %d",
+			got.SkillCooldowns["evasive_shot"], now)
+	}
+	if got.DodgeRechargeAtMS >= now || got.DodgeCooldownAtMS >= now {
+		t.Fatalf("dodge deadlines did not pass during the simulated jump: %+v", got)
+	}
+	if got.LastCombatAtMS >= now {
+		t.Fatalf("last combat time %d did not stay in the past (now %d)", got.LastCombatAtMS, now)
+	}
+
+	// Saving the replayed state after the jump keeps the absolute contract: a
+	// second restart reads back exactly what the game server wrote.
+	replayed := gamesession.State{
+		Health:            90,
+		Position:          state.Position,
+		EquippedWeaponID:  "bow",
+		SkillCooldowns:    map[string]int64{"evasive_shot": now},
+		DodgeCharges:      2,
+		DodgeRechargeAtMS: 0,
+		DodgeCooldownAtMS: 0,
+		LastCombatAtMS:    lastCombat,
+		Deaths:            got.Deaths,
+		PlayedSeconds:     got.PlayedSeconds,
+	}
+	if _, err := restarted.Leave(context.Background(), rejoined.Token, replayed); err != nil {
+		t.Fatalf("Leave() after time jump error = %v", err)
+	}
+	again := f.reopen(t)
+	f.clock.Advance(30 * time.Second)
+	final, err := again.Enter(context.Background(), gamesession.EnterRequest{
+		AccountID: account, SessionID: session, CharacterID: character,
+		Protocol: gamesession.ProtocolVersion, ServerID: "third-server",
+	})
+	if err != nil {
+		t.Fatalf("Enter() after second restart error = %v", err)
+	}
+	if final.Character.State.Health != 90 ||
+		final.Character.State.LastCombatAtMS != lastCombat ||
+		final.Character.State.SkillCooldowns["evasive_shot"] != now {
+		t.Fatalf("state after second restart = %+v, want %+v",
+			final.Character.State, replayed)
 	}
 }
 
@@ -364,6 +420,14 @@ func TestInvalidStateIsRejectedAndNothingChanges(t *testing.T) {
 		"bad cooldown id": {
 			Health: 100, Position: [3]float64{0, 0, 0}, DodgeCharges: 2,
 			SkillCooldowns: map[string]int64{"Bad ID": 1},
+		},
+		"negative last combat": {
+			Health: 100, Position: [3]float64{0, 0, 0}, DodgeCharges: 2,
+			LastCombatAtMS: -1,
+		},
+		"impossible last combat": {
+			Health: 100, Position: [3]float64{0, 0, 0}, DodgeCharges: 2,
+			LastCombatAtMS: gamesession.MaxTimestampMS + 1,
 		},
 	}
 	for label, state := range cases {

@@ -8,7 +8,8 @@ interpolated snapshots. Issue #82 adds sequenced movement/look/button
 commands, server movement authority, client prediction with smooth
 reconciliation, and HUD presence for the local character and teammates.
 Authenticated character entry and durable state persistence land in issue #95;
-issue #89 adds the disconnect grace window and single-use ephemeral reconnect.
+issue #89 adds the disconnect grace window and single-use ephemeral reconnect;
+issue #96 replays offline progression from absolute server-time timestamps.
 
 ## Modes
 
@@ -154,11 +155,17 @@ Durable state is deliberately narrow:
  "skill_cooldowns":{"evasive_shot":1796114833307},
  "dodge_charges":1,"dodge_recharge_at_ms":1796114828307,
  "dodge_cooldown_at_ms":1796114825507,
+ "last_combat_at_ms":1796114800000,
  "deaths":4,"played_seconds":321.5}
 ```
 
 Cooldown, dodge-recharge, and dodge-gate values are absolute Unix-millisecond
 deadlines, so a restart resumes the same timer instead of restarting it.
+`last_combat_at_ms` records the absolute instant of the last hit dealt or taken;
+the server replays the out-of-combat delay and rate from it when the character
+is restored (see [Offline progression](#offline-progression)). A zero value
+means the row predates that field, so no offline regeneration is invented for
+it.
 `position` is the authoritative body position; the client can never supply one.
 Lifetime metadata (`deaths`, `played_seconds`, and the account's `created_at`)
 accumulates from a saved baseline, so repeated saves do not double-count.
@@ -196,20 +203,24 @@ untouched and reports `ok:false` with a stable `code`.
 Migration `006_character_game_state.sql` adds durable columns to
 `living_characters` (`deaths`, `played_seconds`, `dodge_recharge_at_ms`,
 `dodge_cooldown_at_ms`, `last_played_at`) and the
-`active_game_characters` lease table. `account_id` is the primary key there, so
-the one-online-character rule is a database invariant as well as a service
-check. A lease row carries the hashed run token, the issuing session, the game
-server identity, the accepted protocol, and an absolute expiry. Enter replaces
-an expired lease; save renews it; leave deletes it.
+`active_game_characters` lease table. Migration `007_offline_progression.sql`
+adds `last_combat_at_ms` for offline health regeneration. `account_id` is the
+primary key of the lease table, so the one-online-character rule is a database
+invariant as well as a service check. A lease row carries the hashed run token,
+the issuing session, the game server identity, the accepted protocol, and an
+absolute expiry. Enter replaces an expired lease; save renews it; leave deletes
+it.
 
 ### Protocol compatibility
 
 The wire protocol stays at version 1. The hello gains optional `game_token`,
 `character_id`, and `reconnect_token`; `welcome` gains an optional `character`
 identity object plus optional `reconnect_token` / `reconnect_grace_ms`;
-`actor_event` spawn gains an optional `rejoin:true` marker. Offline harnesses and
-protocol-1 clients that do not send or read the optional fields behave exactly
-as before.
+`actor_event` spawn gains an optional `rejoin:true` marker. The durable `state`
+object gains optional `last_combat_at_ms`; a store that predates it returns
+zero, which means "unknown", never a retroactive regeneration. Offline harnesses
+and protocol-1 clients that do not send or read the optional fields behave
+exactly as before.
 
 ## Disconnect grace and ephemeral reconnect
 
@@ -263,6 +274,52 @@ The in-process reconnect scenario proves the whole contract, including the
 ten-second expiry and the unsafe-position fallback:
 
 ```sh
+godot --headless --path . res://tests/reconnect_grace_smoke.tscn
+```
+
+## Offline progression
+
+Durable timers keep expiring while the character is offline. Every deadline in
+the durable state is an absolute Unix-epoch millisecond value, and the server
+builds them from `ServerClock` (system time, injectable in tests), never from
+`Time.get_ticks_msec()`. A process restart therefore cannot reset or shift a
+cooldown, a dodge charge, or the out-of-combat timer; only the frequently
+changing in-process cadences (handshake, reconnect grace, autosave, playtime)
+use the monotonic tick clock.
+
+When a character is restored — a fresh authenticated entry, an entry after a
+server restart, or a token-authenticated reconnect inside the grace window —
+`apply_persistent_state` replays the gap up to the current server time:
+
+- **Skill cooldowns** keep the stored deadline. `remaining = deadline - now`;
+  an expired deadline becomes zero and never starts a new cooldown.
+- **Dodge charges** treat `dodge_recharge_at_ms` as the completion time of the
+  next charge. Once that deadline has passed, the character has earned one
+  charge plus one for every further full `dodge_charge_time` interval in the
+  gap, capped at the maximum. No charge can be spent while offline, so a long
+  absence fills the whole bar instead of granting a single charge.
+- **The post-dodge gate** (`dodge_cooldown_at_ms`) expires the same way.
+- **Health** regenerates under the same rules as live play: after
+  `regen_delay` seconds without a hit dealt or taken, restore
+  `regen_per_second` for the remaining gap, capped at `max_health`. Both values
+  come from the character's validated player tunables, not a server-side copy.
+  The live out-of-combat timer resumes at the delay boundary, so regeneration
+  continues from the spawn frame instead of restarting a fresh ten-second wait.
+- A zero or missing `last_combat_at_ms` (a pre-#96 row) and a non-positive
+  health value never regenerate: no time is invented and a death record is not
+  turned into health. Temporary death already persists a living value at a safe
+  town spawn, so the death path is excluded by construction.
+
+The auth service only stores and validates the absolute fields; it does not
+reinterpret them. This keeps the gameplay rule (delay, rate, charge interval)
+with the same tunables that run live play.
+
+The standalone server can be restarted against the same store, and tests inject
+a `ServerClock` to jump time forward. Go tests cover persistence and restart
+around a simulated jump; the Godot scenarios cover the observable rules:
+
+```sh
+godot --headless --path . res://tests/character_persistence_smoke.tscn
 godot --headless --path . res://tests/reconnect_grace_smoke.tscn
 ```
 
@@ -651,6 +708,7 @@ local HUD never lags its own input.
 | Active characters | 4 | Sessions plus reconnect reservations counted before spawn; the fifth gets `server_full`. |
 | Online characters per account | 1 | Auth database primary key plus service check; second entry gets `character_online`. |
 | Disconnect grace | 10 s | Slot, actor ID, durable state, and lease reserved; a token-authenticated resume restores them, expiry releases them. |
+| Offline progression | absolute epoch ms | Cooldown, dodge, and last-combat deadlines resume across restart and offline gaps; health replays the live out-of-combat delay and rate. |
 | Reconnect token | 32 bytes, single use | Only the SHA-256 hash is stored; sent once in `welcome`, never logged or persisted. |
 | Message size | 16 KiB | WebSocket inbound buffer closes with code 1009; the parser also checks. |
 | Handshake deadline | 5 s default | Pending connection is rejected and closed. |
@@ -680,7 +738,9 @@ durable state, and online lease stay reserved for a token-authenticated resume
 If no reconnect arrives, the server saves again, releases the lease, retires the
 actor ID, and frees the slot. A server process that dies without releasing a
 lease leaves at most the two-minute lease window; after that the next entry
-replaces it.
+replaces it. Durable deadlines are absolute server time, so neither the grace
+nor a restart pauses cooldowns, dodge charges, or offline health regeneration
+(see [Offline progression](#offline-progression)).
 
 Offline/development servers without `--auth-url` keep the pre-#95 lifecycle:
 they create an unpersisted character per accepted handshake and reserve its

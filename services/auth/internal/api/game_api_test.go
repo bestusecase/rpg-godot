@@ -56,6 +56,7 @@ func gameState(health float64) map[string]any {
 		"dodge_charges":        1,
 		"dodge_recharge_at_ms": 1_800_000_001_000,
 		"dodge_cooldown_at_ms": 1_800_000_002_000,
+		"last_combat_at_ms":    1_799_999_990_000,
 		"deaths":               2,
 		"played_seconds":       31.5,
 	}
@@ -160,6 +161,9 @@ func TestGameSaveSwitchLeavePersistsDurableState(t *testing.T) {
 	}
 	if restored["played_seconds"].(float64) != 31.5 {
 		t.Fatalf("restored played_seconds = %v", restored["played_seconds"])
+	}
+	if restored["last_combat_at_ms"].(float64) != 1_799_999_990_000 {
+		t.Fatalf("restored last_combat_at_ms = %v", restored["last_combat_at_ms"])
 	}
 	runToken = gameRunToken(t, reentered)
 

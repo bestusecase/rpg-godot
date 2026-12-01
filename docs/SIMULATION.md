@@ -57,6 +57,13 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
   storm a stable `actor_id` and replicates them in world state, reliable actor
   events, and snapshots. The simulation itself never depends on network IDs;
   see [`NETWORKING.md`](NETWORKING.md).
+- A restored character body replays offline progression before it spawns.
+  `PlayerCharacter.apply_persistent_state` receives the absolute server time,
+  keeps skill cooldowns and the dodge gate at their stored deadlines, refills
+  every dodge charge whose interval elapsed, and regenerates health with the
+  same out-of-combat delay and rate as live tick. Durable deadlines come from
+  `ServerClock`, never from process-uptime ticks, so they survive a restart;
+  see [Offline progression](NETWORKING.md#offline-progression).
 - Enemy targeting only considers player bodies whose `targetable` flag is set
   and that are alive and in the tree. Acquisition is deterministic by stable
   player slot. The first player who damages an enemy claims it; a brief

@@ -26,6 +26,8 @@ const ACCOUNT_B := 2
 const BRAN := 201
 const ACCOUNT_C := 3
 const CIRA := 301
+const ACCOUNT_D := 4
+const DARA := 401
 
 const WAIT_STEP := 0.02
 const DEFAULT_TIMEOUT := 8.0
@@ -81,6 +83,7 @@ func _run() -> void:
 	await _test_token_is_single_use()
 	await _test_unsafe_position_falls_back()
 	await _test_grace_expiry_releases_slot()
+	await _test_offline_progression_within_grace()
 
 	await _shutdown()
 
@@ -539,6 +542,96 @@ func _test_grace_expiry_releases_slot() -> void:
 			_body_for(fresh) != null,
 			"the fresh entry owns a live authoritative body"
 		)
+
+
+## A reconnect inside the ten-second grace still replays absolute offline
+## progression: the reservation captured the state at disconnect, so a server
+## clock jump between the drop and the resume must expire cooldowns, refill
+## dodge charges, and regenerate health under the normal out-of-combat rules.
+func _test_offline_progression_within_grace() -> void:
+	var clock := server.clock
+	var now := clock.now_ms()
+	store.seed_character(ACCOUNT_D, DARA, "Dara", "#778899", {
+		"health": 40.0,
+		"position": [46.0, 0.05, 10.0],
+		"equipped_weapon_id": "bow",
+		"skill_cooldowns": {"evasive_shot": now + 2_000},
+		"dodge_charges": 0,
+		"dodge_recharge_at_ms": now + 1_000,
+		"dodge_cooldown_at_ms": now + 500,
+		"last_combat_at_ms": now,
+		"deaths": 0,
+		"played_seconds": 5.0,
+	})
+	var dara := await _connect_client("dara", ACCOUNT_D, DARA)
+	if dara == null:
+		return
+	var body := _body_for(dara)
+	_check(body != null, "the offline-progression probe owns a body")
+	if body == null:
+		return
+	_check(
+		absf(body.health - 40.0) < 1.0,
+		"a fresh join does not invent offline regeneration (%.1f)" % body.health
+	)
+	var token := dara.reconnect_token
+	dara.close()
+	await _wait_until(
+		func() -> bool:
+			return dara.state == NetworkClient.State.CLOSED \
+				and server.get_reconnect_reservation_count() == 1,
+		DEFAULT_TIMEOUT
+	)
+	_clear_events(observer)
+
+	# Simulate a thirteen-second jump inside the grace window. The grace itself
+	# uses the monotonic tick clock and must be unaffected.
+	clock.advance_ms(13_000)
+	var reconnected := await _connect_client_with(
+		"dara-reconnect",
+		{"reconnect_token": token, "character_id": DARA}
+	)
+	_check(reconnected != null, "the clock-jump probe reconnects with its token")
+	if reconnected == null:
+		clock.set_offset_ms(0)
+		return
+	_check(
+		reconnected.state == NetworkClient.State.JOINED,
+		"a simulated offline gap does not block the in-grace reconnect"
+	)
+	var restored := _body_for(reconnected)
+	_check(restored != null, "the resumed offline character owns a body")
+	if restored != null:
+		_check(
+			restored.health >= 68.0 and restored.health <= restored.max_health,
+			"health regenerates across the simulated offline gap (%.1f, at least 70 at the jump)"
+			% restored.health
+		)
+		_check(
+			_remaining_for(restored, "evasive_shot") <= 0.001,
+			"a cooldown deadline that passed offline is already expired"
+		)
+		_check(
+			restored.get_dodge_charges() == restored.dodge_max_charges,
+			"dodge charges refill across the simulated offline gap"
+		)
+		_check(
+			restored.get_dodge_recharge_ratio() >= 1.0,
+			"refilled dodge charges report no pending recharge"
+		)
+	clock.set_offset_ms(0)
+
+
+func _remaining_for(body: PlayerCharacter, skill_id: String) -> float:
+	if body == null or body.skill_set == null:
+		return -1.0
+	var remaining := body.get_skill_remaining()
+	for index in range(body.skill_set.skills.size()):
+		var skill: SkillDef = body.skill_set.skills[index]
+		if skill == null or String(skill.id) != skill_id:
+			continue
+		return float(remaining[index]) if index < remaining.size() else -1.0
+	return -1.0
 
 
 func _connect_client(

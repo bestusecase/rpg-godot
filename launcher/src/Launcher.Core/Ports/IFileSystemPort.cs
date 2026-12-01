@@ -29,9 +29,10 @@ namespace Launcher.Core.Ports
         string CreateGameLogPath();
 
         // Engine manifest and cache. The manifest is read from the repository
-        // checkout; every cache path is under per-user application data.
+        // checkout; every cache path is under per-user application data and
+        // the install folder is named only from a parsed engine version.
         string ReadEngineManifest(string repositoryPath);
-        string EngineInstallPath(string version);
+        string EngineInstallPath(EngineVersion version);
         string EngineExecutablePath(string version, string executableName);
         string CreateTemporaryFile(string prefix);
         string CreateStagingDirectory(string prefix);

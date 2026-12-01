@@ -290,11 +290,11 @@ namespace Launcher.Core.Tests
                 ports.FileSystem.ManifestText = Manifest(version: "4.8.0");
             };
             ports.Processes.EngineVersionOutput = "4.8.0.stable.official.[96d4f267e]";
-            string newEnginePath = ports.FileSystem.EngineInstallPath("4.8.0");
+            string newEnginePath = ports.FileSystem.EngineInstallPath(EngineVersion.Parse("4.8.0"));
             ports.FileSystem.ExistingDirectories.Add(newEnginePath);
             ports.FileSystem.ExistingFiles.Add(
                 ports.FileSystem.EngineExecutablePath(newEnginePath, EditorExe));
-            string oldEnginePath = ports.FileSystem.EngineInstallPath("4.7.2");
+            string oldEnginePath = ports.FileSystem.EngineInstallPath(PinnedEngine);
             LauncherCore core = ReadyCore(ports);
 
             LauncherSnapshot updated = core.Update(

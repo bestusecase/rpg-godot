@@ -30,6 +30,7 @@ dodge_iframes = 0.35
 dodge_cooldown_time = 0.5
 dodge_max_charges = 2
 dodge_charge_time = 4.0
+dodge_sprint_blend_time = 0.15
 aim_assist_radius = 0.9
 combo_window = 0.6
 input_buffer_time = 0.3

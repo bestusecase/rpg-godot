@@ -110,6 +110,9 @@ var finisher_stun := 0.0
 @export var dodge_max_charges: int = 2
 ## Seconds to refill one dodge charge.
 @export var dodge_charge_time: float = 4.0
+## Seconds spent easing the dodge's exit speed down into sprint speed when
+## Shift is held. Zero keeps the instantaneous handoff.
+@export var dodge_sprint_blend_time: float = 0.15
 
 @export_group("Combo")
 ## How far from the centre reticle an enemy can be and still count as aimed at.
@@ -169,6 +172,8 @@ var _combat_timer := 0.0
 var _pitch := 0.0
 var _dodge_dir := Vector3.ZERO
 var _dodge_timer := 0.0
+## Seconds left in the post-dodge speed blend into sprint.
+var _dodge_sprint_blend := 0.0
 var _dodge_cooldown := 0.0
 var _dodge_charges := 0
 var _dodge_recharge_timer := 0.0
@@ -264,6 +269,7 @@ func apply_tunables(tunables: PlayerTunables) -> void:
 	dodge_cooldown_time = tunables.dodge_cooldown_time
 	dodge_max_charges = tunables.dodge_max_charges
 	dodge_charge_time = tunables.dodge_charge_time
+	dodge_sprint_blend_time = tunables.dodge_sprint_blend_time
 	aim_assist_radius = tunables.aim_assist_radius
 	combo_window = tunables.combo_window
 	input_buffer_time = tunables.input_buffer_time
@@ -560,6 +566,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	_dodge_cooldown = maxf(_dodge_cooldown - delta, 0.0)
+	_dodge_sprint_blend = maxf(_dodge_sprint_blend - delta, 0.0)
 	_tick_dodge_recharge(delta)
 	_invuln_timer = maxf(_invuln_timer - delta, 0.0)
 	_attack_buffer = maxf(_attack_buffer - delta, 0.0)
@@ -1712,10 +1719,11 @@ func _start_dodge(move_dir: Vector3) -> void:
 	_dodge_dir.y = 0.0
 	_dodge_dir = _dodge_dir.normalized()
 	_dodge_timer = dodge_duration
+	_dodge_sprint_blend = 0.0
 	_dodge_cooldown = dodge_cooldown_time
 	_dodge_charges = maxi(_dodge_charges - 1, 0)
 	_invuln_timer = dodge_iframes
-	velocity = _dodge_dir * (dodge_distance / dodge_duration)
+	velocity = _dodge_dir * _dodge_peak_speed()
 	visual.rotation.y = _yaw_for_dir(_dodge_dir)
 
 
@@ -1726,7 +1734,25 @@ func _process_dodge(delta: float) -> void:
 
 	if _dodge_timer <= 0.0:
 		state = State.NORMAL
-		velocity = Vector3.ZERO
+		if _sprinting(_input_dir()):
+			# Keep the dodge's momentum and let _move ease it down to sprint
+			# speed. Zeroing here is what produced the stop before sprinting.
+			velocity = _dodge_dir * _dodge_peak_speed()
+			_dodge_sprint_blend = dodge_sprint_blend_time
+		else:
+			velocity = Vector3.ZERO
+
+
+## Speed the body carries out of a dodge before the sprint blend begins.
+func _dodge_peak_speed() -> float:
+	return dodge_distance / maxf(dodge_duration, 0.001)
+
+
+## True while Shift and a movement direction are held, the same condition that
+## turns a held dodge into a sprint.
+func _sprinting(input: Vector3) -> bool:
+	return not _storm_aiming and _action_pressed("dodge") \
+		and input.length_squared() > 0.001
 
 
 func _cancel_attack(preserve_combo: bool = false) -> void:
@@ -1747,10 +1773,11 @@ func _move(delta: float) -> void:
 	var weapon := _active_weapon
 	var target_speed := walk_speed
 	var current_horizontal := Vector2(velocity.x, velocity.z).length()
+	var sprinting := _sprinting(input)
 
 	if not is_on_floor():
 		target_speed = maxf(walk_speed * air_control, minf(current_horizontal, sprint_speed))
-	elif not _storm_aiming and _action_pressed("dodge") and input.length_squared() > 0.001:
+	elif sprinting:
 		target_speed = sprint_speed
 
 	if _storm_aiming:
@@ -1758,6 +1785,17 @@ func _move(delta: float) -> void:
 
 	if _attack_active:
 		target_speed = walk_speed * weapon.light_strafe_multiplier
+
+	if _dodge_sprint_blend > 0.0:
+		if not sprinting or _storm_aiming or _attack_active:
+			_dodge_sprint_blend = 0.0
+		else:
+			var blend := 1.0 - _dodge_sprint_blend / maxf(dodge_sprint_blend_time, 0.0001)
+			target_speed = lerpf(
+				_dodge_peak_speed(),
+				sprint_speed,
+				smoothstep(0.0, 1.0, blend)
+			)
 
 	var desired := input * target_speed
 	var accel := acceleration if is_on_floor() else acceleration * 0.5

@@ -55,6 +55,9 @@ scene:
   frames. Dodge remains ground-only. It starts with two charges and refills one
   charge every 4 s; the shared refill timer keeps running while dodging, using
   skills, and airborne, and sprinting still works at zero charges.
+- Holding Shift with a movement direction through the dodge does not stop at
+  the end: the 16 m/s dodge peak eases into 12 m/s sprint over 0.15 s. A tap
+  dodge with no held sprint still stops at its normal endpoint.
 - Combo window is 0.6 s after recovery; attack inputs buffer for 0.3 s.
 - The camera yaw pivot sits on the character and the shoulder offset is applied
   to the spring arm, so the character stays anchored to the lower-left of the

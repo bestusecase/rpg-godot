@@ -21,11 +21,14 @@ var lost_sight_time := 0.0
 var has_line_of_sight := false
 var post_position := Vector3.ZERO
 
-# Weakness and carry
+# Weakness, carry, and presentation
 var weakness_time := 0.0
 var weakness_visible := false
 var weakness_label := ""
 var carried := false
+var health_ratio := 0.0
+var health_bar_visible := false
+var telegraph_visible := false
 
 
 func copy() -> EnemySnapshot:
@@ -48,4 +51,7 @@ func copy() -> EnemySnapshot:
 	out.weakness_visible = weakness_visible
 	out.weakness_label = weakness_label
 	out.carried = carried
+	out.health_ratio = health_ratio
+	out.health_bar_visible = health_bar_visible
+	out.telegraph_visible = telegraph_visible
 	return out

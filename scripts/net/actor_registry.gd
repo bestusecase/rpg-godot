@@ -228,11 +228,21 @@ func record(binding: Binding) -> Dictionary:
 		if not cast_state.is_empty():
 			extra["cast"] = cast_state
 	elif binding.kind == NetProtocol.ACTOR_KIND_ENEMY and node is EnemyCharacter:
-		velocity = node.velocity
-		health = node.health
-		max_health = node.max_health
-		alive = node.is_alive()
-		state = enemy_state_name(int(node.state))
+		var enemy := node as EnemyCharacter
+		velocity = enemy.velocity
+		health = enemy.health
+		max_health = enemy.max_health
+		alive = enemy.is_alive()
+		state = enemy_state_name(int(enemy.state))
+		# Authoritative weakness, stun, knockback, and carry state (#85). The
+		# client mirrors this record and never derives or submits it.
+		var status: Dictionary = enemy.get_network_status_state()
+		var carrier := enemy.get_carrier()
+		if carrier != null:
+			var carrier_binding := get_by_node(carrier)
+			if carrier_binding != null:
+				status["carrier"] = carrier_binding.actor_id
+		extra["status"] = status
 	elif binding.kind == NetProtocol.ACTOR_KIND_ARROW and node is ArrowProjectile:
 		var direction: Vector3 = node.direction
 		if direction.length_squared() > 0.0001:

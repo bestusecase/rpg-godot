@@ -180,6 +180,13 @@ jobs:
           grep -q "BOW SKILLS SMOKE: PASS" bow-skills-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" bow-skills-smoke.log
 
+      - name: Greatsword skills, status, and carry scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/greatsword_skills_smoke.tscn 2>&1 | tee greatsword-skills-smoke.log
+          grep -q "GREATSWORD SKILLS SMOKE: PASS" greatsword-skills-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" greatsword-skills-smoke.log
+
       - name: Reconnect grace smoke scenario
         run: |
           set -o pipefail
@@ -264,6 +271,7 @@ jobs:
             actor-replication-smoke.log
             projectile-smoke.log
             bow-skills-smoke.log
+            greatsword-skills-smoke.log
             loadout-smoke.log
             death-flow-smoke.log
             reconnect-grace-smoke.log

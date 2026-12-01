@@ -119,7 +119,7 @@ namespace Launcher.App
 
             _core.DiscoverGit();
             LauncherSnapshot initial = _core.InitializeRepositoryFolder();
-            if (initial.RepositoryFolderIsSuggested)
+            if (initial.Setup.FolderIsSuggested)
             {
                 // First run: show the picker once, pre-selected at the safe
                 // default. Cancel keeps the visible default until Setup.
@@ -162,7 +162,7 @@ namespace Launcher.App
         {
             DiagnosticsReport report = _core.BuildDiagnostics();
             using (DiagnosticsForm dialog =
-                new DiagnosticsForm(report, _core.Snapshot.LogPath, _core.OpenLog))
+                new DiagnosticsForm(report, _core.Snapshot.Setup.LogPath, _core.OpenLog))
             {
                 dialog.ShowDialog(this);
             }
@@ -195,7 +195,7 @@ namespace Launcher.App
         {
             FolderBrowserDialog dialog = new FolderBrowserDialog();
             dialog.Description = "Choose an empty folder, or an existing clone of the canonical project";
-            string existing = ExistingFolder(_core.Snapshot.Status.RepositoryPath);
+            string existing = ExistingFolder(_core.Snapshot.Status.Checkout.RepositoryPath);
             if (!string.IsNullOrWhiteSpace(existing))
             {
                 dialog.SelectedPath = existing;
@@ -236,7 +236,7 @@ namespace Launcher.App
 
         private void SetupClicked(object sender, EventArgs e)
         {
-            if (_core.Snapshot.RepositoryFolderIsSuggested && !PickFolder())
+            if (_core.Snapshot.Setup.FolderIsSuggested && !PickFolder())
             {
                 return;
             }
@@ -332,7 +332,7 @@ namespace Launcher.App
 
         private async void StartSetup()
         {
-            string folder = _core.Snapshot.Status.RepositoryPath;
+            string folder = _core.Snapshot.Status.Checkout.RepositoryPath;
             _busy = true;
             _errorLabel.Text = string.Empty;
             _progressLabel.Text = "Starting repository setup...";
@@ -412,11 +412,11 @@ namespace Launcher.App
         private static void AppendDisabled(
             StringBuilder text, LauncherSnapshot snapshot, LauncherAction action)
         {
-            if (snapshot.IsEnabled(action))
+            if (snapshot.Actions.IsEnabled(action))
             {
                 return;
             }
-            string reason = snapshot.WhyDisabled(action);
+            string reason = snapshot.Actions.WhyDisabled(action);
             if (string.IsNullOrWhiteSpace(reason))
             {
                 return;
@@ -431,55 +431,57 @@ namespace Launcher.App
         private void Render(LauncherSnapshot snapshot)
         {
             LauncherStatus status = snapshot.Status;
+            CheckoutObservation checkout = status.Checkout;
+            EngineObservation engine = status.Engine;
 
             _stateLabel.Text = "Status: " + snapshot.State;
-            _reasonLabel.Text = snapshot.Reason;
+            _reasonLabel.Text = snapshot.Actions.Reason;
             _disabledLabel.Text = DisabledReasons(snapshot);
-            string tracking = status.HasAheadBehind
-                ? ", " + status.AheadBy.Value + " ahead / " + status.BehindBy.Value + " behind"
+            string tracking = checkout.HasAheadBehind
+                ? ", " + checkout.AheadBy.Value + " ahead / " + checkout.BehindBy.Value + " behind"
                 : string.Empty;
             _statusLabel.Text =
-                "Git: " + status.GitSummary + Environment.NewLine +
-                "Repository: " + Display(status.RepositoryPath) +
-                (snapshot.RepositorySource == RepositorySource.Cloned ? " (cloned)" :
-                 snapshot.RepositorySource == RepositorySource.Reused ? " (reused)" : "") + Environment.NewLine +
-                "Branch: " + Display(status.Branch) +
-                (status.IsWorkingTreeClean ? " (clean" : " (dirty") + tracking + ")" + Environment.NewLine +
-                "Engine: " + Display(status.InstalledEngineVersion) +
-                " (required: " + Display(status.RequiredEngineVersion) + ")";
+                "Git: " + status.GitDiscovery.Summary + Environment.NewLine +
+                "Repository: " + Display(checkout.RepositoryPath) +
+                (snapshot.Setup.Source == RepositorySource.Cloned ? " (cloned)" :
+                 snapshot.Setup.Source == RepositorySource.Reused ? " (reused)" : "") + Environment.NewLine +
+                "Branch: " + Display(checkout.Branch) +
+                (checkout.IsWorkingTreeClean ? " (clean" : " (dirty") + tracking + ")" + Environment.NewLine +
+                "Engine: " + Display(engine.InstalledVersion) +
+                " (required: " + Display(engine.RequiredVersion) + ")";
             _folderLabel.Text = "Repository folder" +
-                (snapshot.RepositoryFolderIsSuggested ? " (suggested - change before Setup)" : "") +
-                ": " + Display(status.RepositoryPath);
+                (snapshot.Setup.FolderIsSuggested ? " (suggested - change before Setup)" : "") +
+                ": " + Display(checkout.RepositoryPath);
             _versionLabel.Text = "Launcher " + snapshot.LauncherVersion;
 
-            if (!string.IsNullOrWhiteSpace(snapshot.ProgressMessage))
+            if (!string.IsNullOrWhiteSpace(snapshot.Setup.ProgressMessage))
             {
-                _progressLabel.Text = snapshot.ProgressMessage;
+                _progressLabel.Text = snapshot.Setup.ProgressMessage;
             }
             _errorLabel.Text = snapshot.Failure == null
                 ? string.Empty
                 : snapshot.Failure.Step + ": " + snapshot.Failure.Message;
 
-            _downloadUrl = snapshot.PrerequisiteDownloadUrl;
+            _downloadUrl = snapshot.Prerequisite.DownloadUrl;
             _downloadLink.Visible = !string.IsNullOrWhiteSpace(_downloadUrl);
-            _downloadLink.Text = string.IsNullOrWhiteSpace(snapshot.PrerequisiteDownloadLabel)
+            _downloadLink.Text = string.IsNullOrWhiteSpace(snapshot.Prerequisite.DownloadLabel)
                 ? _downloadUrl
-                : snapshot.PrerequisiteDownloadLabel;
+                : snapshot.Prerequisite.DownloadLabel;
 
             if (!_busy)
             {
-                _changeFolderButton.Enabled = snapshot.IsEnabled(LauncherAction.ChooseFolder);
-                _setupButton.Enabled = snapshot.IsEnabled(LauncherAction.Setup);
+                _changeFolderButton.Enabled = snapshot.Actions.IsEnabled(LauncherAction.ChooseFolder);
+                _setupButton.Enabled = snapshot.Actions.IsEnabled(LauncherAction.Setup);
                 _retryButton.Enabled = snapshot.State == LauncherState.Failed;
             }
             _cancelButton.Enabled = _busy
                 || snapshot.State == LauncherState.Cloning
                 || snapshot.State == LauncherState.InstallingEngine;
-            _playButton.Enabled = snapshot.IsEnabled(LauncherAction.Play);
-            _editorButton.Enabled = snapshot.IsEnabled(LauncherAction.OpenEditor);
-            _updateButton.Enabled = snapshot.IsEnabled(LauncherAction.Update);
-            _folderButton.Enabled = snapshot.IsEnabled(LauncherAction.OpenFolder);
-            _diagnosticsButton.Enabled = snapshot.IsEnabled(LauncherAction.Diagnostics);
+            _playButton.Enabled = snapshot.Actions.IsEnabled(LauncherAction.Play);
+            _editorButton.Enabled = snapshot.Actions.IsEnabled(LauncherAction.OpenEditor);
+            _updateButton.Enabled = snapshot.Actions.IsEnabled(LauncherAction.Update);
+            _folderButton.Enabled = snapshot.Actions.IsEnabled(LauncherAction.OpenFolder);
+            _diagnosticsButton.Enabled = snapshot.Actions.IsEnabled(LauncherAction.Diagnostics);
         }
 
         private static string Display(string value)

@@ -45,16 +45,16 @@ namespace Launcher.Core.Tests
             LauncherSnapshot firstRun = core.InitializeRepositoryFolder();
 
             Assert.Equal(LauncherState.SetupNeeded, firstRun.State);
-            Assert.Equal(DefaultFolder, firstRun.Status.RepositoryPath);
-            Assert.True(firstRun.RepositoryFolderIsSuggested);
-            Assert.Equal(RepositorySource.None, firstRun.RepositorySource);
-            Assert.True(firstRun.IsEnabled(LauncherAction.ChooseFolder));
-            Assert.True(firstRun.IsEnabled(LauncherAction.Setup));
-            Assert.False(firstRun.IsEnabled(LauncherAction.Play));
+            Assert.Equal(DefaultFolder, firstRun.Status.Checkout.RepositoryPath);
+            Assert.True(firstRun.Setup.FolderIsSuggested);
+            Assert.Equal(RepositorySource.None, firstRun.Setup.Source);
+            Assert.True(firstRun.Actions.IsEnabled(LauncherAction.ChooseFolder));
+            Assert.True(firstRun.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.False(firstRun.Actions.IsEnabled(LauncherAction.Play));
 
             LauncherSnapshot chosen = core.ChooseRepositoryFolder(ChosenFolder);
-            Assert.Equal(ChosenFolder, chosen.Status.RepositoryPath);
-            Assert.False(chosen.RepositoryFolderIsSuggested);
+            Assert.Equal(ChosenFolder, chosen.Status.Checkout.RepositoryPath);
+            Assert.False(chosen.Setup.FolderIsSuggested);
             Assert.Equal(ChosenFolder, ports.FileSystem.LastSavedSetting);
             Assert.Equal(1, ports.FileSystem.SaveCalls);
 
@@ -65,9 +65,9 @@ namespace Launcher.Core.Tests
             LauncherSnapshot cloned = core.CloneRepository(ChosenFolder, progress, CancellationToken.None);
 
             Assert.Equal(LauncherState.Cloning, midClone.State);
-            Assert.False(midClone.IsEnabled(LauncherAction.Setup));
-            Assert.True(midClone.IsEnabled(LauncherAction.Diagnostics));
-            Assert.Contains("Clon", midClone.Reason);
+            Assert.False(midClone.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.True(midClone.Actions.IsEnabled(LauncherAction.Diagnostics));
+            Assert.Contains("Clon", midClone.Actions.Reason);
 
             Assert.Equal(1, ports.Git.CloneCalls);
             GitCloneRequest request = ports.Git.LastCloneRequest;
@@ -77,14 +77,14 @@ namespace Launcher.Core.Tests
             Assert.True(request.DisableLineEndingConversion);
 
             Assert.Contains("Receiving objects", string.Join("|", progress.Messages));
-            Assert.Contains("Receiving objects", midClone.ProgressMessage);
-            Assert.Equal("Clone complete.", cloned.ProgressMessage);
-            Assert.Equal(RepositorySource.Cloned, cloned.RepositorySource);
-            Assert.Equal(ChosenFolder, cloned.Status.RepositoryPath);
+            Assert.Contains("Receiving objects", midClone.Setup.ProgressMessage);
+            Assert.Equal("Clone complete.", cloned.Setup.ProgressMessage);
+            Assert.Equal(RepositorySource.Cloned, cloned.Setup.Source);
+            Assert.Equal(ChosenFolder, cloned.Status.Checkout.RepositoryPath);
             Assert.Null(cloned.Failure);
             // The engine is owned by a later ticket: a clean clone still needs setup.
             Assert.Equal(LauncherState.SetupNeeded, cloned.State);
-            Assert.True(cloned.IsEnabled(LauncherAction.Setup));
+            Assert.True(cloned.Actions.IsEnabled(LauncherAction.Setup));
             Assert.Contains("clone", string.Join(" ", ports.FileSystem.LogLines).ToLowerInvariant());
         }
 
@@ -100,17 +100,17 @@ namespace Launcher.Core.Tests
             LauncherCore core = CreateCore(ports);
 
             LauncherSnapshot restored = core.InitializeRepositoryFolder();
-            Assert.Equal(ChosenFolder, restored.Status.RepositoryPath);
-            Assert.False(restored.RepositoryFolderIsSuggested);
+            Assert.Equal(ChosenFolder, restored.Status.Checkout.RepositoryPath);
+            Assert.False(restored.Setup.FolderIsSuggested);
 
             LauncherSnapshot result = core.CloneRepository(
                 ChosenFolder, new ProgressCapture(), CancellationToken.None);
 
-            Assert.Equal(RepositorySource.Reused, result.RepositorySource);
+            Assert.Equal(RepositorySource.Reused, result.Setup.Source);
             Assert.Equal(0, ports.Git.CloneCalls);
             Assert.Equal(1, ports.Git.InspectCalls);
-            Assert.Equal(ChosenFolder, result.Status.RepositoryPath);
-            Assert.Equal("main", result.Status.Branch);
+            Assert.Equal(ChosenFolder, result.Status.Checkout.RepositoryPath);
+            Assert.Equal("main", result.Status.Checkout.Branch);
             Assert.Null(result.Failure);
             Assert.Equal(LauncherState.SetupNeeded, result.State);
             Assert.Contains("reused", string.Join(" ", ports.FileSystem.LogLines).ToLowerInvariant());
@@ -136,7 +136,7 @@ namespace Launcher.Core.Tests
             Assert.Contains("incomplete", result.Failure.Message.ToLowerInvariant());
             Assert.Contains("engine-manifest.json", result.Failure.Message);
             Assert.Equal(0, ports.Git.CloneCalls);
-            Assert.Equal(RepositorySource.None, result.RepositorySource);
+            Assert.Equal(RepositorySource.None, result.Setup.Source);
         }
 
         [Fact]
@@ -158,13 +158,13 @@ namespace Launcher.Core.Tests
             Assert.Contains("not a Git repository", result.Failure.Message);
             Assert.Contains("unrelated files", result.Failure.Message);
             Assert.Contains(LogPath, result.Failure.Message);
-            Assert.Equal(RepositorySource.None, result.RepositorySource);
+            Assert.Equal(RepositorySource.None, result.Setup.Source);
             Assert.Equal(0, ports.Git.CloneCalls);
             Assert.Equal(0, ports.FileSystem.SaveCalls);
-            Assert.False(result.IsEnabled(LauncherAction.Play));
-            Assert.True(result.IsEnabled(LauncherAction.Setup));
-            Assert.True(result.IsEnabled(LauncherAction.Diagnostics));
-            Assert.Contains("Retry", result.Reason);
+            Assert.False(result.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(result.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.True(result.Actions.IsEnabled(LauncherAction.Diagnostics));
+            Assert.Contains("Retry", result.Actions.Reason);
         }
 
         [Fact]
@@ -205,9 +205,9 @@ namespace Launcher.Core.Tests
             Assert.Contains("Could not resolve host", failed.Failure.Message);
             Assert.Contains(LogPath, failed.Failure.Message);
             Assert.Contains("Cloning into", string.Join("|", progress.Messages));
-            Assert.False(failed.IsEnabled(LauncherAction.Play));
-            Assert.True(failed.IsEnabled(LauncherAction.Setup));
-            Assert.Contains("Retry", failed.Reason);
+            Assert.False(failed.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(failed.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.Contains("Retry", failed.Actions.Reason);
             Assert.Contains(ChosenFolder, ports.FileSystem.DeletedDirectories);
             Assert.Equal(LauncherState.SetupNeeded, core.Retry().State);
 
@@ -215,7 +215,7 @@ namespace Launcher.Core.Tests
             LauncherSnapshot recovered = core.CloneRepository(
                 ChosenFolder, new ProgressCapture(), CancellationToken.None);
 
-            Assert.Equal(RepositorySource.Cloned, recovered.RepositorySource);
+            Assert.Equal(RepositorySource.Cloned, recovered.Setup.Source);
             Assert.Null(recovered.Failure);
             Assert.Equal(2, ports.Git.CloneCalls);
         }
@@ -236,7 +236,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.SetupNeeded, result.State);
             Assert.Null(result.Failure);
             Assert.Equal(cancellation.Token, ports.Git.LastCloneToken);
-            Assert.Contains("cancel", result.ProgressMessage.ToLowerInvariant());
+            Assert.Contains("cancel", result.Setup.ProgressMessage.ToLowerInvariant());
             Assert.Equal(LauncherState.SetupNeeded, core.Snapshot.State);
             Assert.Contains(ChosenFolder, ports.FileSystem.DeletedDirectories);
         }
@@ -250,16 +250,16 @@ namespace Launcher.Core.Tests
 
             LauncherSnapshot corrupt = core.InitializeRepositoryFolder();
 
-            Assert.Equal(DefaultFolder, corrupt.Status.RepositoryPath);
-            Assert.True(corrupt.RepositoryFolderIsSuggested);
+            Assert.Equal(DefaultFolder, corrupt.Status.Checkout.RepositoryPath);
+            Assert.True(corrupt.Setup.FolderIsSuggested);
             Assert.Null(corrupt.Failure);
-            Assert.False(corrupt.IsEnabled(LauncherAction.Play));
+            Assert.False(corrupt.Actions.IsEnabled(LauncherAction.Play));
 
             TestPorts other = ConfiguredPorts();
             other.FileSystem.SettingValue = "not-a-path";
             LauncherSnapshot malformed = CreateCore(other).InitializeRepositoryFolder();
-            Assert.Equal(DefaultFolder, malformed.Status.RepositoryPath);
-            Assert.True(malformed.RepositoryFolderIsSuggested);
+            Assert.Equal(DefaultFolder, malformed.Status.Checkout.RepositoryPath);
+            Assert.True(malformed.Setup.FolderIsSuggested);
         }
 
         private sealed class ProgressCapture : IProgress<string>

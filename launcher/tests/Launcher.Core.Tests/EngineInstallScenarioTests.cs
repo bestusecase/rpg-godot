@@ -44,8 +44,8 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.SetupNeeded, reading.State);
             Assert.True(core.Facts.ManifestValid);
-            Assert.Equal("4.7.2", reading.Status.RequiredEngineVersion);
-            Assert.False(reading.IsEnabled(LauncherAction.Play));
+            Assert.Equal("4.7.2", reading.Status.Engine.RequiredVersion);
+            Assert.False(reading.Actions.IsEnabled(LauncherAction.Play));
 
             ProgressCapture progress = new ProgressCapture();
             LauncherSnapshot installing = null;
@@ -54,17 +54,17 @@ namespace Launcher.Core.Tests
             LauncherSnapshot ready = core.InstallEngine(progress, CancellationToken.None);
 
             Assert.Equal(LauncherState.InstallingEngine, installing.State);
-            Assert.False(installing.IsEnabled(LauncherAction.Play));
-            Assert.True(installing.IsEnabled(LauncherAction.Diagnostics));
-            Assert.Contains("engine", installing.Reason.ToLowerInvariant());
+            Assert.False(installing.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(installing.Actions.IsEnabled(LauncherAction.Diagnostics));
+            Assert.Contains("engine", installing.Actions.Reason.ToLowerInvariant());
 
             Assert.Equal(LauncherState.Ready, ready.State);
-            Assert.True(ready.IsEnabled(LauncherAction.Play));
-            Assert.True(ready.IsEnabled(LauncherAction.OpenEditor));
-            Assert.True(ready.IsEnabled(LauncherAction.Update));
-            Assert.True(ready.IsEnabled(LauncherAction.OpenFolder));
-            Assert.Equal("4.7.2", ready.Status.InstalledEngineVersion);
-            Assert.Equal("4.7.2", ready.Status.RequiredEngineVersion);
+            Assert.True(ready.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(ready.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.True(ready.Actions.IsEnabled(LauncherAction.Update));
+            Assert.True(ready.Actions.IsEnabled(LauncherAction.OpenFolder));
+            Assert.Equal("4.7.2", ready.Status.Engine.InstalledVersion);
+            Assert.Equal("4.7.2", ready.Status.Engine.RequiredVersion);
             Assert.True(core.Facts.EngineInstalled);
             Assert.True(core.Facts.EngineMatchesRequired);
             Assert.Null(ready.Failure);
@@ -94,7 +94,7 @@ namespace Launcher.Core.Tests
             Assert.Contains("delete-file", Operations(ports));
             Assert.Contains("delete-dir", Operations(ports));
             Assert.Contains("engine-install", string.Join(" ", ports.FileSystem.LogLines).ToLowerInvariant());
-            Assert.Contains("installed", ready.ProgressMessage.ToLowerInvariant());
+            Assert.Contains("installed", ready.Setup.ProgressMessage.ToLowerInvariant());
         }
 
         [Fact]
@@ -110,9 +110,9 @@ namespace Launcher.Core.Tests
             Assert.Equal("manifest", failed.Failure.Step);
             Assert.Contains("missing", failed.Failure.Message.ToLowerInvariant());
             Assert.Contains(LauncherLogPath, failed.Failure.Message);
-            Assert.False(failed.IsEnabled(LauncherAction.Play));
-            Assert.True(failed.IsEnabled(LauncherAction.Setup));
-            Assert.Contains("Retry", failed.Reason);
+            Assert.False(failed.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(failed.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.Contains("Retry", failed.Actions.Reason);
             Assert.Equal(0, ports.Http.DownloadCalls);
             Assert.DoesNotContain("extract", Operations(ports));
 
@@ -201,8 +201,8 @@ namespace Launcher.Core.Tests
             Assert.Equal("engine-install", failed.Failure.Step);
             Assert.Contains("checksum", failed.Failure.Message.ToLowerInvariant());
             Assert.Contains(LauncherLogPath, failed.Failure.Message);
-            Assert.False(failed.IsEnabled(LauncherAction.Play));
-            Assert.True(failed.IsEnabled(LauncherAction.Setup));
+            Assert.False(failed.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(failed.Actions.IsEnabled(LauncherAction.Setup));
             Assert.Equal(1, ports.Http.DownloadCalls);
             Assert.DoesNotContain("extract", Operations(ports));
             Assert.DoesNotContain("verify-version", Operations(ports));
@@ -310,7 +310,7 @@ namespace Launcher.Core.Tests
             Assert.Contains("newer launcher", failed.Failure.Message.ToLowerInvariant());
             Assert.Contains("7", failed.Failure.Message);
             Assert.Contains("1", failed.Failure.Message);
-            Assert.False(failed.IsEnabled(LauncherAction.Play));
+            Assert.False(failed.Actions.IsEnabled(LauncherAction.Play));
             Assert.Equal(0, ports.Http.DownloadCalls);
             Assert.DoesNotContain("extract", Operations(ports));
         }
@@ -330,7 +330,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.SetupNeeded, canceled.State);
             Assert.Null(canceled.Failure);
             Assert.Equal(cancellation.Token, ports.Http.LastToken);
-            Assert.Contains("cancel", canceled.ProgressMessage.ToLowerInvariant());
+            Assert.Contains("cancel", canceled.Setup.ProgressMessage.ToLowerInvariant());
             Assert.Contains(ports.FileSystem.NextTemporaryFile, string.Join("|", ports.FileSystem.DeletedFiles));
             Assert.DoesNotContain("extract", Operations(ports));
             Assert.DoesNotContain("commit", Operations(ports));
@@ -350,7 +350,7 @@ namespace Launcher.Core.Tests
             LauncherSnapshot ready = core.InstallEngine(new ProgressCapture(), CancellationToken.None);
 
             Assert.Equal(LauncherState.Ready, ready.State);
-            Assert.True(ready.IsEnabled(LauncherAction.Play));
+            Assert.True(ready.Actions.IsEnabled(LauncherAction.Play));
             Assert.Equal(0, ports.Http.DownloadCalls);
             Assert.Contains("verify-version", Operations(ports));
             Assert.DoesNotContain("extract", Operations(ports));
@@ -417,7 +417,7 @@ namespace Launcher.Core.Tests
             LauncherSnapshot reading = core.ReadEngineManifest();
 
             Assert.Equal(LauncherState.SetupNeeded, reading.State);
-            Assert.Equal("4.7.2", reading.Status.RequiredEngineVersion);
+            Assert.Equal("4.7.2", reading.Status.Engine.RequiredVersion);
             Assert.True(core.Facts.ManifestValid);
             Assert.Null(reading.Failure);
             Assert.Equal(LauncherState.Ready, core.InstallEngine(new ProgressCapture(), CancellationToken.None).State);

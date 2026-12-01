@@ -283,7 +283,7 @@ namespace Launcher.Core
         {
             LauncherSnapshot snapshot = BuildSnapshot();
             RepositoryFolderPath path;
-            if (!snapshot.IsEnabled(LauncherAction.OpenFolder)
+            if (!snapshot.Actions.IsEnabled(LauncherAction.OpenFolder)
                 || !RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out path))
             {
                 return snapshot;
@@ -305,7 +305,7 @@ namespace Launcher.Core
         // launch, matching the previous direct call from the link handler.
         public void OpenDownloadUrl()
         {
-            string url = BuildSnapshot().PrerequisiteDownloadUrl;
+            string url = BuildSnapshot().Prerequisite.DownloadUrl;
             if (string.IsNullOrWhiteSpace(url))
             {
                 return;
@@ -1011,7 +1011,7 @@ namespace Launcher.Core
             LauncherSnapshot snapshot = BuildSnapshot();
             if (_state != LauncherState.Ready
                 || _facts.IsGameOrEditorRunning
-                || !snapshot.IsEnabled(LauncherAction.Update))
+                || !snapshot.Actions.IsEnabled(LauncherAction.Update))
             {
                 return snapshot;
             }
@@ -1044,7 +1044,7 @@ namespace Launcher.Core
 
             ApplyInspectionFacts(inspection);
             snapshot = BuildSnapshot();
-            if (!snapshot.IsEnabled(LauncherAction.Update))
+            if (!snapshot.Actions.IsEnabled(LauncherAction.Update))
             {
                 return snapshot;
             }
@@ -1637,24 +1637,31 @@ namespace Launcher.Core
                 ApplyUpdateGuard(enabled, disabled);
             }
 
-            LauncherStatus status = new LauncherStatus(
+            CheckoutObservation checkout = new CheckoutObservation(
                 _facts.RepositoryPath,
                 _facts.Branch,
                 _facts.IsWorkingTreeClean,
-                _facts.InstalledEngineVersion,
-                _facts.RequiredEngineVersion,
-                _facts.IsGameOrEditorRunning,
-                _facts.GitDiscovery,
-                _gameCommand,
-                _gameLogPath,
-                _gameExitCode,
                 _facts.AheadBy,
                 _facts.BehindBy);
+            EngineObservation engine = new EngineObservation(
+                _facts.InstalledEngineVersion,
+                _facts.RequiredEngineVersion);
+            GameProcessObservation process = new GameProcessObservation(
+                _facts.IsGameOrEditorRunning,
+                _gameCommand,
+                _gameLogPath,
+                _gameExitCode);
+            LauncherStatus status = new LauncherStatus(
+                _facts.GitDiscovery, checkout, engine, process);
+
+            ActionAvailability actions = new ActionAvailability(policy.Reason, enabled, disabled);
+            PrerequisiteObservation prerequisite = new PrerequisiteObservation(
+                policy.PrerequisiteDownloadLabel, policy.PrerequisiteDownloadUrl);
+            RepositorySetupObservation setup = new RepositorySetupObservation(
+                _repositorySource, _folderIsSuggested, _progressMessage, LogPath);
 
             return new LauncherSnapshot(
-                _state, policy.Reason, enabled, disabled, status, _failure, _launcherVersion,
-                policy.PrerequisiteDownloadLabel, policy.PrerequisiteDownloadUrl,
-                _repositorySource, _folderIsSuggested, LogPath, _progressMessage);
+                _state, actions, status, _failure, _launcherVersion, prerequisite, setup);
         }
 
         // Play and Open Editor share one guard: while a launcher-started game

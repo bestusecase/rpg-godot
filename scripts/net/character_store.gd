@@ -27,6 +27,7 @@ const STATE_KEYS := [
 	"dodge_charges",
 	"dodge_recharge_at_ms",
 	"dodge_cooldown_at_ms",
+	"last_combat_at_ms",
 	"deaths",
 	"played_seconds",
 ]
@@ -109,6 +110,7 @@ static func whitelist_state(state: Dictionary) -> Dictionary:
 	cleaned["dodge_charges"] = clampi(int(state.get("dodge_charges", 0)), 0, 64)
 	cleaned["dodge_recharge_at_ms"] = maxi(0, int(state.get("dodge_recharge_at_ms", 0)))
 	cleaned["dodge_cooldown_at_ms"] = maxi(0, int(state.get("dodge_cooldown_at_ms", 0)))
+	cleaned["last_combat_at_ms"] = maxi(0, int(state.get("last_combat_at_ms", 0)))
 	cleaned["deaths"] = maxi(0, int(state.get("deaths", 0)))
 	cleaned["played_seconds"] = maxf(0.0, float(state.get("played_seconds", 0.0)))
 	return cleaned

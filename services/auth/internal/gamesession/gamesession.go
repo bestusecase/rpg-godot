@@ -9,10 +9,11 @@
 // is cleanly released or expires.
 //
 // Only durable gameplay state is stored: health, position, the equipped weapon
-// stable ID, absolute skill cooldown deadlines, dodge timing, and lifetime
-// metadata. Combo counters, animation phases, input buffers, velocity, and other
-// transient presentation state are intentionally not represented here. Unknown
-// state keys supplied by the game server are ignored instead of being stored.
+// stable ID, absolute skill cooldown deadlines, dodge timing, the last combat
+// time used for offline regeneration, and lifetime metadata. Combo counters,
+// animation phases, input buffers, velocity, and other transient presentation
+// state are intentionally not represented here. Unknown state keys supplied by
+// the game server are ignored instead of being stored.
 package gamesession
 
 import (
@@ -92,6 +93,7 @@ type State struct {
 	DodgeCharges      int              `json:"dodge_charges"`
 	DodgeRechargeAtMS int64            `json:"dodge_recharge_at_ms"`
 	DodgeCooldownAtMS int64            `json:"dodge_cooldown_at_ms"`
+	LastCombatAtMS    int64            `json:"last_combat_at_ms"`
 	Deaths            int64            `json:"deaths"`
 	PlayedSeconds     float64          `json:"played_seconds"`
 }
@@ -452,13 +454,14 @@ func saveTx(
 		SET health = ?, position_x = ?, position_y = ?, position_z = ?,
 		    equipped_weapon_id = ?, cooldowns_json = ?, dodge_charges = ?,
 		    dodge_recharge_at_ms = ?, dodge_cooldown_at_ms = ?,
-		    deaths = ?, played_seconds = ?, last_played_at = ?, updated_at = ?
+		    last_combat_at_ms = ?, deaths = ?, played_seconds = ?,
+		    last_played_at = ?, updated_at = ?
 		WHERE id = ? AND account_id = ?`,
 		state.Health,
 		state.Position[0], state.Position[1], state.Position[2],
 		nullableWeapon(state.EquippedWeaponID), string(cooldowns),
 		state.DodgeCharges, state.DodgeRechargeAtMS, state.DodgeCooldownAtMS,
-		state.Deaths, state.PlayedSeconds, nowText, nowText,
+		state.LastCombatAtMS, state.Deaths, state.PlayedSeconds, nowText, nowText,
 		characterID, accountID,
 	)
 	if err != nil {
@@ -520,19 +523,21 @@ func loadCharacter(
 		dodgeCharges int
 		rechargeAt   int64
 		cooldownAt   int64
+		lastCombatAt int64
 	)
 	err := tx.QueryRowContext(ctx, `
 		SELECT id, name, body_color, created_at, health,
 		       position_x, position_y, position_z, equipped_weapon_id,
 		       cooldowns_json, dodge_charges, dodge_recharge_at_ms,
-		       dodge_cooldown_at_ms, deaths, played_seconds
+		       dodge_cooldown_at_ms, last_combat_at_ms, deaths, played_seconds
 		FROM living_characters
 		WHERE id = ? AND account_id = ?`,
 		characterID, accountID,
 	).Scan(
 		&character.ID, &character.Name, &character.BodyColor, &createdAt,
 		&character.State.Health, &positionX, &positionY, &positionZ, &weapon,
-		&cooldowns, &dodgeCharges, &rechargeAt, &cooldownAt, &deaths, &played,
+		&cooldowns, &dodgeCharges, &rechargeAt, &cooldownAt, &lastCombatAt,
+		&deaths, &played,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Character{}, ErrCharacterNotFound
@@ -559,6 +564,7 @@ func loadCharacter(
 	character.State.DodgeCharges = dodgeCharges
 	character.State.DodgeRechargeAtMS = rechargeAt
 	character.State.DodgeCooldownAtMS = cooldownAt
+	character.State.LastCombatAtMS = lastCombatAt
 	character.State.Deaths = deaths
 	character.State.PlayedSeconds = played
 	return character, nil
@@ -593,6 +599,9 @@ func ValidateState(state State) error {
 	if state.DodgeRechargeAtMS < 0 || state.DodgeRechargeAtMS > MaxTimestampMS ||
 		state.DodgeCooldownAtMS < 0 || state.DodgeCooldownAtMS > MaxTimestampMS {
 		return fmt.Errorf("%w: dodge timing", ErrInvalidState)
+	}
+	if state.LastCombatAtMS < 0 || state.LastCombatAtMS > MaxTimestampMS {
+		return fmt.Errorf("%w: last combat time", ErrInvalidState)
 	}
 	if state.Deaths < 0 || state.Deaths > MaxDeaths {
 		return fmt.Errorf("%w: deaths", ErrInvalidState)

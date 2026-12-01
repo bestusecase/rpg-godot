@@ -2393,6 +2393,14 @@ func capture_persistent_state(now_ms: int) -> Dictionary:
 		"dodge_cooldown_at_ms": (
 			now_ms + int(_dodge_cooldown * 1000.0) if _dodge_cooldown > 0.0 else 0
 		),
+		# Absolute time of the last hit dealt or taken. Offline restoration
+		# replays the normal out-of-combat delay and regen rate from this
+		# instant. `_combat_timer` counts seconds since that hit while alive.
+		"last_combat_at_ms": (
+			maxi(0, now_ms - int(maxf(0.0, _combat_timer) * 1000.0))
+			if now_ms > 0
+			else 0
+		),
 	}
 
 
@@ -2410,8 +2418,27 @@ func apply_persistent_state(
 	var desired_health := float(state.get("health", max_health))
 	if not is_finite(desired_health) or desired_health <= 0.0:
 		desired_health = max_health
+	# Offline out-of-combat regeneration. The last combat instant is absolute,
+	# so the same delay and per-second rate used by `_tick_regen` apply to the
+	# entire offline gap. A zero/unknown timestamp means the record predates
+	# offline progression, and no time is invented. A dead value is never
+	# regenerated here; temporary death already restores a living health value
+	# before it is persisted.
+	var last_combat_at := int(state.get("last_combat_at_ms", 0))
+	var offline_seconds := 0.0
+	if now_ms > 0 and last_combat_at > 0 and now_ms > last_combat_at:
+		offline_seconds = float(now_ms - last_combat_at) / 1000.0
+		if desired_health < max_health and offline_seconds > regen_delay:
+			desired_health = minf(
+				max_health,
+				desired_health
+					+ (offline_seconds - regen_delay) * regen_per_second
+			)
 	health = clampf(desired_health, 1.0, max_health)
-	_combat_timer = 0.0
+	# Resume the out-of-combat timer where the offline gap left it instead of
+	# restarting the full delay on every login. It never exceeds the delay, so
+	# in-game regeneration continues the same rule from the spawn frame.
+	_combat_timer = minf(offline_seconds, regen_delay)
 	health_changed.emit(health, max_health)
 
 	var position: Variant = state.get("position", [])
@@ -2428,12 +2455,24 @@ func apply_persistent_state(
 	_dodge_recharge_timer = 0.0
 	if _dodge_charges < dodge_max_charges and recharge_at > 0:
 		# The stored value is the absolute completion time of the next charge.
-		# Clamping to one charge interval means a deadline that passed while the
-		# character was offline grants at most the next charge, not a burst.
+		# No dodge can be spent while the character is offline, so every whole
+		# charge interval that elapsed after that deadline also completed. This
+		# lets a long offline gap, or a simulated time jump, refill more than
+		# one charge without a burst beyond the maximum.
 		var remaining := float(recharge_at - now_ms) / 1000.0
-		_dodge_recharge_timer = clampf(
-			dodge_charge_time - remaining, 0.0, maxf(dodge_charge_time, 0.0)
-		)
+		if remaining > 0.0:
+			_dodge_recharge_timer = clampf(
+				dodge_charge_time - remaining, 0.0, maxf(dodge_charge_time, 0.0)
+			)
+		elif now_ms > 0 and dodge_charge_time > 0.0:
+			var overdue_ms := float(now_ms - recharge_at)
+			var interval_ms := dodge_charge_time * 1000.0
+			var granted := 1 + int(overdue_ms / interval_ms)
+			_dodge_charges = mini(
+				dodge_max_charges, _dodge_charges + granted
+			)
+			if _dodge_charges < dodge_max_charges:
+				_dodge_recharge_timer = fmod(overdue_ms, interval_ms) / 1000.0
 	var cooldown_at := int(state.get("dodge_cooldown_at_ms", 0))
 	_dodge_cooldown = maxf(0.0, float(cooldown_at - now_ms) / 1000.0)
 

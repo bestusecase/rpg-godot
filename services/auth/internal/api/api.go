@@ -231,6 +231,7 @@ type gameState struct {
 	DodgeCharges      int              `json:"dodge_charges"`
 	DodgeRechargeAtMS int64            `json:"dodge_recharge_at_ms"`
 	DodgeCooldownAtMS int64            `json:"dodge_cooldown_at_ms"`
+	LastCombatAtMS    int64            `json:"last_combat_at_ms"`
 	Deaths            int64            `json:"deaths"`
 	PlayedSeconds     float64          `json:"played_seconds"`
 }
@@ -244,6 +245,7 @@ func (state gameState) toDomain() gamesession.State {
 		DodgeCharges:      state.DodgeCharges,
 		DodgeRechargeAtMS: state.DodgeRechargeAtMS,
 		DodgeCooldownAtMS: state.DodgeCooldownAtMS,
+		LastCombatAtMS:    state.LastCombatAtMS,
 		Deaths:            state.Deaths,
 		PlayedSeconds:     state.PlayedSeconds,
 	}
@@ -294,6 +296,7 @@ func gameCharacterDTO(value gamesession.Character) gameCharacterResponse {
 			DodgeCharges:      value.State.DodgeCharges,
 			DodgeRechargeAtMS: value.State.DodgeRechargeAtMS,
 			DodgeCooldownAtMS: value.State.DodgeCooldownAtMS,
+			LastCombatAtMS:    value.State.LastCombatAtMS,
 			Deaths:            value.State.Deaths,
 			PlayedSeconds:     value.State.PlayedSeconds,
 		},

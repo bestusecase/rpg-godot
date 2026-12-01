@@ -126,6 +126,13 @@ var simulation: LevelSimulation = null
 ## behaviour where existing harness clients join without an account.
 var character_store: CharacterStore = null
 
+## Absolute server-time source for durable deadlines and offline progression.
+## Durable timestamps are Unix-epoch milliseconds so they survive a restart;
+## connection cadence and the reconnect grace keep using the monotonic tick
+## clock. Tests inject their own instance and advance it to simulate a time
+## jump without sleeping.
+var clock := ServerClock.new()
+
 ## Stable identity for this game server process. Stored with the online lease
 ## for operator diagnostics; it is not a security boundary.
 var server_id := ""
@@ -851,7 +858,7 @@ func _spawn_character_body(
 		body.apply_persistent_state(
 			CharacterStore.whitelist_state(stored),
 			simulation.content,
-			Time.get_ticks_msec()
+			clock.now_ms()
 		)
 		connection.entered_ms = Time.get_ticks_msec()
 		connection.last_save_ms = connection.entered_ms
@@ -972,11 +979,13 @@ func _capture_character_state(connection: Connection) -> Dictionary:
 	var base: Dictionary = CharacterStore.whitelist_state(
 		(connection.character.get("state", {}) as Dictionary)
 	)
+	# Lifetime playtime is a process-local delta and keeps the monotonic clock.
 	var now := Time.get_ticks_msec()
 	var state := base
 	var body: PlayerCharacter = connection.body
 	if body != null and is_instance_valid(body):
-		state = body.capture_persistent_state(now)
+		# Durable deadlines are absolute server time, never process uptime.
+		state = body.capture_persistent_state(clock.now_ms())
 		state["deaths"] = int(base.get("deaths", 0)) + connection.session_deaths
 		state["played_seconds"] = (
 			float(base.get("played_seconds", 0.0))

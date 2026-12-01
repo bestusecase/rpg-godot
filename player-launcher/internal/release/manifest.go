@@ -377,24 +377,34 @@ func findTrustedKey(keys []TrustedKey, id string) (TrustedKey, error) {
 // VerifyArtifacts checks every artifact's size and SHA-256 in dir.
 func VerifyArtifacts(manifest Manifest, dir string) error {
 	for _, artifact := range manifest.Artifacts {
-		path := filepath.Join(dir, artifact.Name)
-		info, err := os.Stat(path)
-		if err != nil {
-			return fmt.Errorf("artifact %q: %w", artifact.Name, err)
+		if err := VerifyArtifact(artifact, dir); err != nil {
+			return err
 		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("artifact %q is not a regular file", artifact.Name)
-		}
-		if info.Size() != artifact.Size {
-			return fmt.Errorf("artifact %q size is %d, manifest says %d", artifact.Name, info.Size(), artifact.Size)
-		}
-		digest, err := fileSHA256(path)
-		if err != nil {
-			return fmt.Errorf("artifact %q: %w", artifact.Name, err)
-		}
-		if digest != artifact.SHA256 {
-			return fmt.Errorf("artifact %q SHA-256 is %s, manifest says %s", artifact.Name, digest, artifact.SHA256)
-		}
+	}
+	return nil
+}
+
+// VerifyArtifact checks one artifact's size and SHA-256 in dir. An updater
+// downloads only the artifacts for its platform, so it verifies a subset of
+// the signed manifest.
+func VerifyArtifact(artifact Artifact, dir string) error {
+	path := filepath.Join(dir, artifact.Name)
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("artifact %q: %w", artifact.Name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("artifact %q is not a regular file", artifact.Name)
+	}
+	if info.Size() != artifact.Size {
+		return fmt.Errorf("artifact %q size is %d, manifest says %d", artifact.Name, info.Size(), artifact.Size)
+	}
+	digest, err := fileSHA256(path)
+	if err != nil {
+		return fmt.Errorf("artifact %q: %w", artifact.Name, err)
+	}
+	if digest != artifact.SHA256 {
+		return fmt.Errorf("artifact %q SHA-256 is %s, manifest says %s", artifact.Name, digest, artifact.SHA256)
 	}
 	return nil
 }

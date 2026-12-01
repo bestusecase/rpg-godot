@@ -5,9 +5,10 @@ single executable for Windows and Linux. It owns the player-facing navigation
 scaffold, registration/verification/resend, password reset, and login/logout
 against the auth API, the private local session file, and the token handoff that
 starts Godot. Remembered passwords are opt-in and live only in the operating
-system credential store. Launcher self-update is deliberately a later issue;
-signed release-manifest verification ships now in `internal/release` and the
-`release verify` command.
+system credential store. Signed self-update and rollback live in
+`internal/update`: the launcher verifies a release manifest, downloads the
+matching launcher and optional client, checks every size and SHA-256, installs
+atomically, and retains the previous build.
 
 The existing C# launcher under `launcher/` remains active and untouched. This
 document covers only `player-launcher/`.
@@ -24,7 +25,8 @@ player-launcher (Go)
   internal/launcher   starts Godot, waits for the handoff, reaps the child
   internal/offline    isolated local auth + authoritative server lifecycle
   internal/release    signed release manifest parsing, ed25519 verification, artifact hashes
-  internal/app        CLI rendering, account/session commands, self-test, `run`, `release`
+  internal/update     signed discovery, verified download, atomic install, rollback
+  internal/app        CLI rendering, account/session commands, self-test, `run`, `release`, `update`, `rollback`
   cmd/player-launcher main entry point
   cmd/release-tool    CI/operator tool to sign, verify, and inspect release manifests
 ```
@@ -40,7 +42,7 @@ diagnostics.
 | ------------- | -------------------------------------------------- | ------- |
 | `account`     | `continue`, `diagnostics`                          | Login/logout and registration commands live in the CLI. |
 | `character`   | `online`, `offline`, `back`, `diagnostics`         | Choose play mode after character selection. |
-| `online`      | `start`, `back`, `diagnostics`                     | Start online co-op (auth and update flow later). |
+| `online`      | `start`, `back`, `diagnostics`                     | Start online co-op; the account and diagnostics screens point at `update`/`rollback`. |
 | `offline`     | `start`, `back`, `diagnostics`                     | Start the isolated local service stack. |
 | `diagnostics` | `back`                                             | Environment, protocol, and support information. |
 
@@ -396,6 +398,135 @@ public key. The release workflow refuses to sign with a key the embedded trust
 store does not match. See [`RELEASES.md`](RELEASES.md) for the manifest schema,
 artifact names, provisioning, and rotation.
 
+## Self-update and rollback
+
+`player-launcher update` discovers a signed release, verifies it, and installs
+the launcher for the current platform. `player-launcher rollback` restores the
+build that the last update replaced.
+
+```sh
+# Check the GitHub "latest" release without changing anything.
+player-launcher update --check
+
+# Install the newer launcher (and the matching game client with --with-client).
+player-launcher update
+
+# Use an operator mirror or a local test server.
+player-launcher update --release-url https://releases.example.com/rpg-godot
+
+# Restore the previous launcher after a bad update.
+player-launcher rollback
+```
+
+`--release-url` is also read from `RPG_GODOT_RELEASE_URL`; the default is
+`https://github.com/bestusecase/rpg-godot/releases/latest/download`. The
+install root defaults to the directory containing the running launcher and can
+be overridden with `--install-dir` or `RPG_GODOT_LAUNCHER_DIR`. Plain `http` is
+accepted only for loopback addresses so the local test server works without
+weakening real releases.
+
+### Order of checks
+
+Nothing is installed until every check below succeeds:
+
+1. Fetch `release-manifest.json` and `release-manifest.json.sig` from the
+   release base URL.
+2. Verify the detached ed25519 signature with the embedded trust store, the
+   manifest schema, and the SHA-256 binding between signature and manifest.
+3. Require a consistent release: `tag == "v" + version`, launcher version
+   equal to the release version, target newer than the installed version, and
+   target at or above `compatibility.min_launcher` and `launcher.min_version`.
+4. Require the release's `compatibility.protocol` and
+   `compatibility.content_schema` to equal the values this launcher supports.
+5. Select the `launcher` artifact (and optionally `client`) for the current
+   `platform`/`arch`. A missing artifact is an incompatible release.
+6. Download each artifact into a private staging directory, enforcing the
+   signed size (a transfer larger than the manifest size is truncated and
+   rejected) and computing SHA-256 while streaming.
+7. Re-read the staged manifest and signature, verify them again, and re-check
+   every staged artifact with `release.VerifyArtifact`. The bytes on disk, not
+   just the network response, are what get installed.
+
+A signature failure returns `release manifest rejected`; a wrong size or hash
+returns `artifact integrity check failed`; an older or mismatched version
+returns `release version is not newer` or `release manifest rejected`; a
+protocol/content-schema/missing-artifact problem returns `release is
+incompatible with this launcher`. In every case the current launcher file and
+install state are untouched.
+
+### Atomic install and retained build
+
+Managed files live under the install root:
+
+```text
+<install>/player-launcher(.exe)          # entry the player runs
+<install>/<client artifact name>          # only with --with-client
+<install>/.rpg-update/state.json          # atomic current/previous pointer
+<install>/.rpg-update/releases/<id>/      # verified copies + manifest/signature
+<install>/.rpg-update/recovery/           # stable copy of the last known-good build
+<install>/.rpg-update/staging/            # per-attempt temp dir, removed on failure
+```
+
+Before replacing anything, the updater copies the running launcher (and an
+installed client) into a `previous-*` release directory, records its size and
+SHA-256 in `state.json`, and only then stages the new release. The new release
+is downloaded and fully verified in `staging/`, renamed into `releases/`, and
+the entry files are replaced through a same-directory temporary file plus
+rename. `state.json` is written with the same temp-plus-rename pattern. A
+network drop, disk-full error, or interrupted download therefore leaves the old
+entry file and the old state in place, and a crash at any point leaves either
+the old or the new pointer rather than a truncated file.
+
+Rollback reads `state.json`, re-checks the retained file's recorded size and
+SHA-256 (and re-verifies the signed manifest when one was recorded), then
+replaces the entry the same way. The build being replaced is retained as the
+new `previous`, so a rollback can itself be rolled back. `rollback` with no
+retained build reports `no previous installation to roll back to` and changes
+nothing. Old unreferenced `releases/` directories are pruned after a successful
+install or rollback.
+
+Because an update could install a build that cannot start at all, the build
+being replaced is also copied to the stable path
+`<install>/.rpg-update/recovery/player-launcher(.exe)` (and the client, if
+installed). Run that file directly if the new launcher will not start, then run
+`player-launcher rollback` from it.
+
+### Windows
+
+On Unix, renaming a new file over a running executable is atomic and the
+running process keeps its old inode. Windows holds an exclusive lock on a
+running `.exe`, so when the direct rename fails the updater:
+
+1. copies the verified new file beside the target as
+   `<entry>.pending-<pid>`;
+2. writes `.rpg-update/pending-swap.json` with the source, target, and expected
+   SHA-256;
+3. writes `.rpg-update/finish-update.ps1` and starts PowerShell with the
+   launcher's PID;
+4. reports `staged launcher ...; it will replace the running launcher when this
+   process exits`.
+
+The helper waits for the launcher to exit, re-checks each staged file's
+SHA-256, moves it over the target, removes the plan, and restarts the launcher.
+If the launcher is not locked (for example an update run before first start, or
+a client file), the normal atomic rename is used. `rollback` cancels any
+pending plan and restores the retained build.
+
+### Progress and recoverable errors
+
+Downloads print the artifact name, total size, and 10% progress steps.
+Verification and installation print their own lines, ending with
+`installed launcher <version> (previous <version> retained); restart the
+launcher to use it` (or the staged/restart message on Windows). Failures are
+reported on standard error with the `player-launcher: update:` or
+`player-launcher: rollback:` prefix and a non-zero exit code; the current
+launcher remains runnable and the next `update` starts from a clean staging
+directory.
+
+`--public-key` and `--allow-test-key` exist for local development and tests,
+mirroring `release verify`. Production update and rollback use only the
+embedded trust store.
+
 ## Threat model
 
 Assumed boundary: the operating-system user account is trusted, and local
@@ -436,11 +567,18 @@ Residual risks:
   the operating-system user profile; the launcher adds no plaintext file of its
   own. A same-user process can still ask the credential store for the item, so
   the OS user boundary remains the trust boundary.
-- Release verification is only as strong as the protection around the private
-  signing key. The key lives only in the protected release environment secret;
-  a compromised key or an unreviewed rotation defeats the manifest signature.
-  Self-update is a later issue, so this release already exposes the trust
-  primitive but no automatic install path.
+- Release verification and self-update are only as strong as the protection
+  around the private signing key. The key lives only in the protected release
+  environment secret; a compromised key or an unreviewed rotation defeats the
+  manifest signature and can therefore authorize a malicious launcher update.
+- A same-user process can modify the local install state or retained files. The
+  updater re-checks recorded hashes and re-verifies the signed manifest before
+  rollback, so corruption is detected, but a hostile process with write access
+  to the install directory is outside the assumed trust boundary (it could also
+  replace the launcher directly).
+- The Windows swap helper runs as the same user and is written under the
+  install directory; it re-checks the staged SHA-256 but relies on the same OS
+  user boundary.
 
 ## Tests and builds
 
@@ -505,6 +643,18 @@ keys, and hash mismatches fail. `release_commands_test.go` covers the CLI
 `release verify` command. The auth service's `internal/releases` tests serve a
 fake signed release directory and assert content types, cache headers, method
 rejection, and traversal rejection.
+
+Update tests live in `internal/update`. They publish a signed fake release over
+a local **HTTPS** `httptest` server with the client trusting its test
+certificate, and cover: successful download/verify/install, signature failure,
+SHA-256 failure, size failure, interrupted download (the server aborts after a
+partial body), wrong/older/mismatched versions, protocol/content-schema/minimum
+launcher incompatibility, a missing platform artifact, `--check` leaving the
+install untouched, client installation, rollback, rollback without a previous
+build, a tampered retained build, and the generated Windows swap helper. Each
+rejection assertion also checks that the running launcher file and install state
+did not change. `update_commands_test.go` covers the CLI commands over a
+loopback test server.
 
 CI is `.github/workflows/player-launcher.yml`: Ubuntu and Windows matrix,
 Go 1.27.x, vet, tests, native build, headless `--self-test`, and artifact

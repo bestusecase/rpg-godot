@@ -220,10 +220,55 @@ sets `application/json` for the manifest and signature,
 for `.exe`) for binaries, and uses `no-cache` for the mutable manifest/signature
 and `public, max-age=3600` for artifacts.
 
+## Launcher self-update
+
+The player launcher consumes the manifest directly:
+
+```sh
+player-launcher update --check          # discover and verify, change nothing
+player-launcher update                  # install the newer launcher
+player-launcher update --with-client    # also install the matching game client
+player-launcher rollback                # restore the retained previous build
+```
+
+The default base URL is
+`https://github.com/bestusecase/rpg-godot/releases/latest/download`; override it
+with `--release-url` or `RPG_GODOT_RELEASE_URL` to use the portal, a mirror, or
+a local HTTPS test server. Plain `http` is accepted only for loopback.
+
+The launcher fetches `release-manifest.json` and
+`release-manifest.json.sig`, verifies the signature with the embedded key, then
+requires:
+
+- `tag == "v" + version`;
+- the launcher version to equal the release version;
+- the target to be newer than the installed launcher;
+- the target to satisfy `compatibility.min_launcher` and
+  `launcher.min_version`;
+- `compatibility.protocol` and `compatibility.content_schema` to match the
+  launcher build;
+- a `launcher` artifact (and optional `client` artifact) for its platform/arch.
+
+Only then does it download, checking the signed size and SHA-256 while
+streaming. A wrong size, hash, signature, version, or compatibility value is
+rejected before any entry file or install pointer changes.
+
+Installs are staged under `<install>/.rpg-update/staging`, published into
+`<install>/.rpg-update/releases/<id>`, and selected by the atomically written
+`state.json`. The running launcher, and an installed client, are copied into a
+retained `previous-*` release before the swap. `rollback` re-checks the retained
+size/hash (and the signed manifest when stored) and restores it atomically.
+The build being replaced is also copied to
+`<install>/.rpg-update/recovery/` so a launcher that cannot start can be
+recovered without the new binary. On Windows the running `.exe` is locked, so
+the verified replacement and a
+PowerShell helper are staged; the helper waits for exit, re-checks the SHA-256,
+moves the file into place, and restarts the launcher. The full design, error
+messages, and threat-model notes are in
+[`LAUNCHER.md`](LAUNCHER.md#self-update-and-rollback).
+
 ## Out of scope
 
-- Launcher self-update/download orchestration (#111). The verification package
-  and CLI ship now; the updater can consume them later.
 - Windows Authenticode / macOS notarization. The manifest signature is the
   release trust root; OS-level code signing is separate operational work.
 - Reproducible builds. The signed manifest binds the exact published bytes.

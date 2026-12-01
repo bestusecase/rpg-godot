@@ -18,9 +18,20 @@ authority, prediction, and channel contract live in
 | Town rules | `scripts/town.gd` | Coastal geometry, spawn layout, fountain animation, harbour kill plane |
 | Arena rules | `scripts/arena.gd` | Tier geometry, spawn layout |
 | Local client | `scripts/client/local_presentation.gd` | HUD wiring, end overlay, client-local hitstop, mouse capture, `R` reset |
+| Player actor | `scripts/player.gd` | CharacterBody integration, health/regen, collision, camera and aim point, HitZone host, visual-node host, actor signals, intent sampling |
+| Player runtime | `scripts/player_move_set.gd` | Combo, finisher, air slash, jump/coyote/buffer, dodge, weapon swap and loadout, skill casting, storm aiming, cooldowns, cancel/priority matrix |
+| Skill cast | `scripts/skill_cast.gd` | Shared skill phase machine and the handler table covering every `SkillDef.Behavior` |
+| Storm aim | `scripts/storm_aim.gd` | Aiming mode, floor search, marker lifecycle, confirmation, cancellation, cooldown spending |
+| Target policy | `scripts/target_picker.gd` | Candidate enemies, alive filtering, aim assist, vertical band, line of sight (shape queries stay in `HitZone`) |
+| Player feedback | `scripts/player_feedback.gd` | Flash, camera shake, weapon tweens, visual facing, driven by move-set events |
+| Combat seam | `scripts/actor_intent.gd`, `scripts/actor_locomotion.gd`, `scripts/combat_snapshot.gd` | Per-tick input value, per-tick locomotion request, and the read-only combat snapshot |
+| Enemy body | `scripts/enemy.gd`, `scripts/enemy_snapshot.gd` | Collision, health, awareness/action state, telegraph, strike, carry, and a read-only enemy snapshot |
 
 `LevelSimulation` never reads the HUD, never pauses the scene tree, and never
-reloads a scene. It emits `run_ended(outcome, title, color)` and
+reloads a scene. The player actor samples one `ActorIntent` per physics tick
+and the private `PlayerMoveSet` returns every decision as domain state or a
+locomotion request, so a headless or future server body can reuse the same
+combat runtime without camera nodes, local input, or presentation. It emits `run_ended(outcome, title, color)` and
 `run_reset`. The local adapter turns those into an overlay and a fresh HUD bind.
 
 ## Actor slots

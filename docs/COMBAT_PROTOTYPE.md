@@ -469,9 +469,19 @@ scripts/town.gd           # coastal site, districts, water kill plane
 scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
 scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
-scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
+scripts/player.gd         # actor body: collision, health/regen, camera, HitZone and visual host
+scripts/player_move_set.gd # private combat runtime: combo, jump, dodge, swap, skills, storm
+scripts/actor_intent.gd   # one tick of sampled actor input (held + edge-pressed)
+scripts/actor_locomotion.gd # per-tick locomotion request applied by the actor body
+scripts/combat_snapshot.gd# read-only combat observation surface (fresh copy)
+scripts/combat_enums.gd   # canonical state/phase values shared by actor and runtime
+scripts/skill_cast.gd     # skill phase machine + behavior-handler table
+scripts/storm_aim.gd      # Arrow Storm aiming, marker, confirmation, cooldown
+scripts/target_picker.gd  # candidates, alive filter, aim assist, vertical band, LOS
+scripts/player_feedback.gd# flash, shake, weapon tweens, visual facing
 scripts/player_loadout.gd # stable-ID saved equipment capture and restore
 scripts/enemy.gd          # navmesh chase, awareness, behaviour, telegraph/strike, stun/carry
+scripts/enemy_snapshot.gd # read-only enemy awareness/action observation surface
 scripts/hit_zone.gd       # attack-shape module: derive, draw, and query volumes
 scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
@@ -485,6 +495,7 @@ resources/weapons/        # greatsword and bow WeaponDefs
 tests/town_smoke.tscn     # headless town layout, navmesh, and end-flow checks
 tests/combat_smoke.tscn   # headless combat and arena integration checks
 tests/hit_zone_smoke.tscn # headless shape table, target filtering, and path checks
+tests/moveset_smoke.tscn  # headless move-set runtime, intent, snapshot, and handler table
 tests/loadout_smoke.tscn  # headless runtime loadout and saved-equipment checks
 tests/flat_arena.tscn     # flat mechanics fixture derived from arena.tscn
 ```
@@ -500,6 +511,7 @@ are named constants in `scripts/arena.gd` and `scripts/town.gd`.
 ```sh
 godot --headless --path . res://tests/combat_smoke.tscn
 godot --headless --path . res://tests/hit_zone_smoke.tscn
+godot --headless --path . res://tests/moveset_smoke.tscn
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/loadout_smoke.tscn
 ```

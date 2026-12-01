@@ -106,6 +106,28 @@ type GameToken struct {
 	ExpiresAt time.Time
 }
 
+// Character is one living character in the account roster.
+type Character struct {
+	ID        int64
+	Name      string
+	BodyColor string
+	CreatedAt time.Time
+}
+
+// CharacterList is an account's roster and saved selection.
+type CharacterList struct {
+	Characters []Character
+	SelectedID int64
+	Limit      int
+}
+
+// CharacterDeleteResult is the successful response to a deletion.
+type CharacterDeleteResult struct {
+	Name       string
+	SelectedID int64
+	Message    string
+}
+
 // APIError is a non-2xx response. Status is the service's stable status string
 // such as "rejected" or "rate_limited".
 type APIError struct {
@@ -345,6 +367,105 @@ func (c *Client) GameToken(ctx context.Context, token string) (GameToken, error)
 		return GameToken{}, fmt.Errorf("decode game token expiry: %w", err)
 	}
 	return GameToken{Token: wire.Token, ExpiresAt: expiresAt}, nil
+}
+
+// ListCharacters returns the account's living characters and saved selection.
+func (c *Client) ListCharacters(ctx context.Context, token string) (CharacterList, error) {
+	var wire struct {
+		Status     string          `json:"status"`
+		Characters []characterWire `json:"characters"`
+		SelectedID int64           `json:"selected_id"`
+		Limit      int             `json:"limit"`
+	}
+	if err := c.postAuthed(ctx, "/api/v1/characters/list", token, struct{}{}, &wire); err != nil {
+		return CharacterList{}, err
+	}
+	list := CharacterList{
+		Characters: make([]Character, 0, len(wire.Characters)),
+		SelectedID: wire.SelectedID,
+		Limit:      wire.Limit,
+	}
+	for _, item := range wire.Characters {
+		character, err := item.decode()
+		if err != nil {
+			return CharacterList{}, err
+		}
+		list.Characters = append(list.Characters, character)
+	}
+	return list, nil
+}
+
+// CreateCharacter adds a living character with the given display name and body
+// colour. The service validates both values and returns a stable error status.
+func (c *Client) CreateCharacter(ctx context.Context, token, name, bodyColor string) (Character, error) {
+	var wire struct {
+		Status    string        `json:"status"`
+		Character characterWire `json:"character"`
+	}
+	if err := c.postAuthed(ctx, "/api/v1/characters/create", token, struct {
+		Name      string `json:"name"`
+		BodyColor string `json:"body_color"`
+	}{Name: name, BodyColor: bodyColor}, &wire); err != nil {
+		return Character{}, err
+	}
+	return wire.Character.decode()
+}
+
+// SelectCharacter saves the account's chosen character.
+func (c *Client) SelectCharacter(ctx context.Context, token string, characterID int64) (Character, error) {
+	var wire struct {
+		Status    string        `json:"status"`
+		Character characterWire `json:"character"`
+	}
+	if err := c.postAuthed(ctx, "/api/v1/characters/select", token, struct {
+		CharacterID int64 `json:"character_id"`
+	}{CharacterID: characterID}, &wire); err != nil {
+		return Character{}, err
+	}
+	return wire.Character.decode()
+}
+
+// DeleteCharacter removes a living character after the caller types its name.
+// The service checks the name again; a mismatch returns an APIError with the
+// stable status "name_mismatch".
+func (c *Client) DeleteCharacter(ctx context.Context, token string, characterID int64, typedName string) (CharacterDeleteResult, error) {
+	var wire struct {
+		Status     string `json:"status"`
+		Name       string `json:"name"`
+		SelectedID int64  `json:"selected_id"`
+		Message    string `json:"message"`
+	}
+	if err := c.postAuthed(ctx, "/api/v1/characters/delete", token, struct {
+		CharacterID int64  `json:"character_id"`
+		Name        string `json:"name"`
+	}{CharacterID: characterID, Name: typedName}, &wire); err != nil {
+		return CharacterDeleteResult{}, err
+	}
+	return CharacterDeleteResult{
+		Name:       wire.Name,
+		SelectedID: wire.SelectedID,
+		Message:    wire.Message,
+	}, nil
+}
+
+type characterWire struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	BodyColor string `json:"body_color"`
+	CreatedAt string `json:"created_at"`
+}
+
+func (w characterWire) decode() (Character, error) {
+	createdAt, err := parseTimestamp(w.CreatedAt)
+	if err != nil {
+		return Character{}, fmt.Errorf("decode character creation time: %w", err)
+	}
+	return Character{
+		ID:        w.ID,
+		Name:      w.Name,
+		BodyColor: w.BodyColor,
+		CreatedAt: createdAt,
+	}, nil
 }
 
 func parseTimestamp(value string) (time.Time, error) {

@@ -8,12 +8,23 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential/credentialtest"
 )
 
 func runCLI(t *testing.T, stdin string, args ...string) (int, string, string) {
 	t.Helper()
+	return runCLIWithStore(t, credentialtest.New(), stdin, args...)
+}
+
+func runCLIWithStore(t *testing.T, store credential.Store, stdin string, args ...string) (int, string, string) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := MainWithIO(nil, args, strings.NewReader(stdin), &stdout, &stderr)
+	code := MainWithOptions(nil, args, Options{
+		Stdin:           strings.NewReader(stdin),
+		CredentialStore: store,
+	}, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 

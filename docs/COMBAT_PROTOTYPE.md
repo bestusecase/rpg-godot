@@ -43,7 +43,7 @@ scene:
 |---|---|
 | Health | 100 |
 | Out-of-combat regen | 10 HP/s after 10 s without dealing or taking damage |
-| Walk / sprint | 5.5 / 8.0 m/s |
+| Walk / sprint | 5.5 / 12.0 m/s |
 | Ground jump | ~1.5 m apex |
 | Air jump | one per airtime, ~1.2 m additional apex |
 | Double jump | ~2.7 m total; resets only on landing |
@@ -61,6 +61,9 @@ scene:
   relative to the camera. It exits with the dodge's horizontal speed so normal
   air control and drag take over, and a dodge that touches down early keeps
   sliding for its remaining duration.
+- Holding Shift with a movement direction through a ground dodge does not stop
+  at the end: the 16 m/s dodge peak eases into 12 m/s sprint over 0.15 s. A tap
+  dodge with no held sprint still stops at its normal endpoint.
 - Combo window is 0.6 s after recovery; attack inputs buffer for 0.3 s.
 - The camera yaw pivot sits on the character and the shoulder offset is applied
   to the spring arm, so the character stays anchored to the lower-left of the

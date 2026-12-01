@@ -4,9 +4,10 @@ Issue #80 adds the network transport foundation for persistent online co-op:
 a real headless server, a real client mode, version negotiation, connection
 limits, and a process-level test harness. Issue #81 adds the stable actor
 registry, reliable lifecycle events, full world state on join, and
-interpolated snapshots. Client prediction, movement authority, HUD presence UI,
-authentication, persistence, and reconnect grace remain follow-up work
-(#82/#95 and later).
+interpolated snapshots. Issue #82 adds sequenced movement/look/button
+commands, server movement authority, client prediction with smooth
+reconciliation, and HUD presence for the local character and teammates.
+Authentication, persistence, and reconnect grace remain follow-up work.
 
 ## Modes
 
@@ -39,11 +40,12 @@ godot --headless --path . -- \
   --client --connect=wss://game.example.com --tls-unsafe
 ```
 
-The client mode currently owns the transport, handshake, 30 Hz input,
-snapshot/world-state tracking, and the actor registry. It exposes actor IDs,
-counts, and interpolation targets to a future presentation layer. It does not
-yet spawn a predicted local character, apply movement authority, or render
-remote actors; that is the #82/#95 work.
+The client mode owns the transport, handshake, 30 Hz command stream,
+snapshot/world-state tracking, the actor registry, local prediction, and the
+presence HUD. It predicts the local character's planar movement, reconciles
+server corrections with a decaying render offset, and samples remote actors at
+the interpolation buffer. The dedicated server owns every authoritative
+position and applies only validated intent.
 
 ### Server arguments
 
@@ -130,7 +132,7 @@ An actor record carries:
  "pos":[44.0,0.05,14.0],"vel":[0.0,0.0,0.0],
  "target":[44.0,0.05,15.0],"alive":true,"state":"normal",
  "health":100.0,"max_health":100.0,
- "player_slot":0,"weapon_id":"greatsword"}
+ "player_slot":0,"weapon_id":"greatsword","player_name":"Ayla"}
 ```
 
 | Field | Meaning |
@@ -143,6 +145,7 @@ An actor record carries:
 | `alive`, `state` | Lowercase runtime state (`normal`, `dodge`, `skill`, `dead`, `idle`, `chase`, `windup`, `active`, `recover`, `stun`, `carried`, `return`, `flying`). |
 | `health`, `max_health` | Present for players and enemies. |
 | `player_slot`, `weapon_id` | Optional player metadata; never used as identity. |
+| `player_name` | Optional player display name for the teammate HUD. It is the sanitized join name, never a node name. |
 
 ## World state and late join
 
@@ -199,6 +202,87 @@ before the snapshot that reflects them. A client applies a snapshot only when
 `seq` is newer, updates each actor by `actor_id`, and removes any known actor
 missing from a valid snapshot so it converges without replaying old state.
 
+Each snapshot also carries `input_acks`, a map from player `actor_id` to the
+newest input sequence the server has applied for that character. The client
+rewinds only commands newer than its ack; the map is per-recipient data but is
+safe to broadcast because it contains no session secret.
+
+## Input commands
+
+Movement is intent, never position. The client sends one `input` message at
+30 Hz on the reliable channel:
+
+```json
+{"t":"input","ch":"reliable","seq":101,"tick":4620,
+ "cmd":{"seq":101,"tick":4620,"move":[0.0,1.0],"look":[1.20,-0.10],"buttons":8},
+ "cmds":[{"seq":101,...},{"seq":100,...},{"seq":99,...}]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `seq` | Monotonically increasing command sequence. The server applies each sequence at most once. |
+| `tick` | Client simulation tick. The server rejects commands too far ahead. |
+| `move` | Raw axes: `x` strafes right, `y` moves forward. Length is bounded to 1.0. |
+| `look` | Absolute camera yaw and pitch in radians. The server clamps pitch to the body's limits. |
+| `buttons` | Bit mask: attack 1, jump 2, dodge 4, sprint 8, swap 16, skills 1-5 32/64/128/256/512. |
+| `cmds` | The newest `seq` plus up to five predecessors, newest first. Redundancy survives one or more lost messages without losing a jump, dodge, attack, or sprint transition. |
+
+The legacy single-command form (`seq`/`move`/`look`/`buttons` at the top level)
+is still accepted, so the change is additive within protocol 1. There is no
+position field. Any command carrying `pos`, `position`, `client_pos`, or
+`server_pos` is rejected with `untrusted_position`, because the server never
+trusts a client's final position.
+
+The server validates each new sequence:
+
+- the sequence must advance and stay within the redundancy/gap window,
+- the tick must not run far ahead of the authoritative simulation,
+- the move vector must be unit length or shorter,
+- look angles must be finite and within the allowed range,
+- buttons must fit the documented mask,
+- the message rate must stay inside the 30 Hz token bucket.
+
+Duplicates, retransmissions, and commands reordered behind a newer sequence are
+ignored instead of disconnecting a lossy client. They do not consume the rate
+budget because they advance no state. A message that carries a new sequence and
+exceeds the sustained rate is rejected with `input_rate`; malformed or
+impossible commands are rejected with `bad_input`, `impossible_movement`,
+`untrusted_position`, `input_sequence_gap`, `input_tick_ahead`, `invalid_look`,
+or `bad_buttons`. Rejections close the connection, so a client cannot keep
+probing after a hard validation failure.
+
+## Client prediction and reconciliation
+
+`NetworkClient.prediction` is a `MovementPrediction` for the local actor. It
+integrates the same planar locomotion model as the authoritative body
+(walk/sprint target speed, acceleration, camera-relative axes) for every new
+command and keeps the unacknowledged command history.
+
+On each snapshot the client:
+
+1. reads its ack from `input_acks`,
+2. rewinds to the server's authoritative `pos`,
+3. replays only commands newer than the ack,
+4. converts the difference between the old rendered position and the
+   reconciled position into a render offset that decays over 120 ms.
+
+Local movement and camera stay responsive because commands apply immediately;
+a server correction can never appear as a visible snap because the offset is
+always spread over the smoothing window. Vertical motion, collisions, dodge,
+jump, and skill state remain authoritative. A healthy link keeps the
+correction inside a few centimetres; the scripted loss test asserts the
+rendered position is continuous at the instant a correction is applied.
+
+## Presence HUD
+
+`ClientPresence` classifies replicated players into exactly one local actor and
+a teammate roster. `NetworkClient.get_local_presence()` returns only the local
+actor record; `get_teammates()` excludes it and carries each teammate's
+replicated `player_name`, health, max health, and alive state. The HUD health
+bar and skill bar bind to the local actor only, while `Hud.set_presence()`
+renders the teammate rows with names and health. In local play the roster is
+empty and the existing single-player HUD is unchanged.
+
 ## Client registry and interpolation
 
 `NetworkClient.actor_registry` is a `ClientActorRegistry` keyed by `actor_id`.
@@ -231,8 +315,9 @@ every 20 Hz snapshot. The delay defaults to 100 ms
 (`NetProtocol.INTERPOLATION_DELAY_MS`) and is configurable per connection with
 the `interpolation_delay_ms` option. `get_interpolation()` returns
 `previous`, `current`, `target`, segment `from`/`to`, sampled `position`, and
-`alpha`. This ticket only exposes those targets; rendering remote actors and
-predicting the local body are #82/#95.
+`alpha`. Remote players are sampled from this buffer for rendering; the local
+body uses `MovementPrediction` instead of the remote interpolation path, so the
+local HUD never lags its own input.
 
 ## Limits
 
@@ -242,12 +327,13 @@ predicting the local body are #82/#95.
 | Message size | 16 KiB | WebSocket inbound buffer closes with code 1009; the parser also checks. |
 | Handshake deadline | 5 s default | Pending connection is rejected and closed. |
 | Input rate | 30 Hz | Token bucket (45-message burst, 30/s refill); excess gets `input_rate`. |
+| Input redundancy | 6 commands | Newest-first window; oversized windows get `bad_input`. |
+| Input tick window | 240 ticks ahead | Commands further ahead get `input_tick_ahead`. |
 | Snapshot rate | 20 Hz | Server accumulator; clients ignore stale sequences. |
 | Simulation | 60 Hz | The existing `LevelSimulation` physics tick. |
 
-Input messages currently carry only a sequence number and a placeholder
-intent payload. The server validates the rate and monotonic sequence; movement
-authority and gameplay application are #82.
+Redundant retransmissions of already-applied sequences are ignored and do not
+consume input tokens. Only messages that advance the sequence are rate-limited.
 
 ## Lifecycle
 
@@ -319,10 +405,21 @@ town, and checks reliable spawn/death/despawn and leave behavior:
 godot --headless --path . res://tests/actor_replication_smoke.tscn
 ```
 
+The movement authority acceptance test starts the same real server and drives a
+client with delayed, duplicated, and out-of-order commands. It proves the
+authoritative body moves, prediction converges without a rendered snap, remote
+players interpolate at the intended buffer, the presence roster excludes the
+local actor, and position/impossible-movement commands are rejected:
+
+```sh
+godot --headless --path . res://tests/movement_authority_smoke.tscn
+```
+
 ## Out of scope
 
-- Client prediction, movement authority, and remote actor rendering (#82).
-- HUD presence UI and party/social features (#95 and later).
+- Party/social features beyond the teammate presence roster (#95 and later).
 - Authentication and session tokens (the launcher handoff stub remains).
 - Persistence, reconnect grace, and the dead archive.
 - Public Caddy configuration, VPS deployment, systemd, and monitoring.
+- Rendering a full 3D client world; the client mode exposes prediction and
+  presence data to presentation while the headless harness proves the paths.

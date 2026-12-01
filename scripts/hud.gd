@@ -24,6 +24,11 @@ var controls_label: Label
 var aim_prompt: Label
 var dodge_label: Label
 var dodge_pips: Control
+## Online presence roster (teammates only), top-right. The local health bar is
+## never driven by these rows.
+var presence_panel: VBoxContainer
+var presence_rows: Dictionary = {}
+var local_name_label: Label
 
 var _root: Control
 
@@ -286,6 +291,25 @@ func _build() -> void:
 	controls_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(controls_label)
 
+	local_name_label = Label.new()
+	local_name_label.text = ""
+	local_name_label.position = Vector2(24, 42)
+	local_name_label.add_theme_font_size_override("font_size", 15)
+	local_name_label.add_theme_color_override("font_color", Color(0.62, 0.86, 1.0, 0.9))
+	local_name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(local_name_label)
+
+	presence_panel = VBoxContainer.new()
+	presence_panel.anchor_left = 1.0
+	presence_panel.anchor_right = 1.0
+	presence_panel.offset_left = -300.0
+	presence_panel.offset_right = -24.0
+	presence_panel.offset_top = 64.0
+	presence_panel.add_theme_constant_override("separation", 8)
+	presence_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	presence_panel.visible = false
+	_root.add_child(presence_panel)
+
 	aim_prompt = Label.new()
 	aim_prompt.text = "ARROW STORM — LMB place      Esc / 3 cancel"
 	aim_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -492,6 +516,105 @@ func set_health(current: float, maximum: float) -> void:
 		health_fill_style.bg_color = Color(0.86, 0.60, 0.18)
 	else:
 		health_fill_style.bg_color = Color(0.80, 0.18, 0.18)
+
+
+## Shows the local character's own name. The local health bar and skill bar are
+## the only widgets bound to this character; teammates live in `set_presence`.
+func set_local_identity(name: String) -> void:
+	if local_name_label == null:
+		return
+	local_name_label.text = name
+	local_name_label.visible = not name.is_empty()
+
+
+## Replaces the teammate roster. Entries are `{actor_id, name, health,
+## max_health, alive}` and must exclude the local actor. The local health bar is
+## intentionally untouched here.
+func set_presence(entries: Array) -> void:
+	if presence_panel == null:
+		return
+	var live_ids := {}
+	for entry in entries:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var actor_id := int(entry.get("actor_id", -1))
+		if actor_id < 0:
+			continue
+		live_ids[actor_id] = true
+		var row: Dictionary = presence_rows.get(actor_id, {})
+		if row.is_empty():
+			row = _build_presence_row(actor_id)
+			presence_rows[actor_id] = row
+		_update_presence_row(row, entry)
+	for actor_id in presence_rows.keys():
+		if not live_ids.has(actor_id):
+			var row: Dictionary = presence_rows[actor_id]
+			(row["root"] as Control).queue_free()
+			presence_rows.erase(actor_id)
+	presence_panel.visible = not presence_rows.is_empty()
+
+
+func _build_presence_row(actor_id: int) -> Dictionary:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var name_label := Label.new()
+	name_label.text = "Player"
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	name_label.add_theme_font_size_override("font_size", 14)
+	name_label.add_theme_color_override("font_color", Color(0.90, 0.93, 0.98, 0.92))
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(name_label)
+
+	var bar := ProgressBar.new()
+	bar.custom_minimum_size = Vector2(250.0, 12.0)
+	bar.max_value = 100.0
+	bar.value = 100.0
+	bar.show_percentage = false
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.03, 0.04, 0.06, 0.9)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color(0.34, 0.68, 0.42)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fill)
+	row.add_child(bar)
+
+	presence_panel.add_child(row)
+	return {
+		"root": row,
+		"name": name_label,
+		"bar": bar,
+		"fill": fill,
+		"actor_id": actor_id,
+	}
+
+
+func _update_presence_row(row: Dictionary, entry: Dictionary) -> void:
+	var name := String(entry.get("name", "Player"))
+	var alive := bool(entry.get("alive", true))
+	var name_label: Label = row["name"]
+	name_label.text = name if alive else "%s (down)" % name
+	name_label.add_theme_color_override(
+		"font_color",
+		Color(0.90, 0.93, 0.98, 0.92) if alive else Color(0.72, 0.42, 0.42, 0.92)
+	)
+	var bar: ProgressBar = row["bar"]
+	var maximum := float(entry.get("max_health", 100.0))
+	var current := maxf(float(entry.get("health", maximum)), 0.0)
+	bar.max_value = maxf(maximum, 1.0)
+	bar.value = current if alive else 0.0
+	var ratio := current / maxf(maximum, 1.0)
+	var fill: StyleBoxFlat = row["fill"]
+	if not alive:
+		fill.bg_color = Color(0.45, 0.18, 0.18)
+	elif ratio > 0.5:
+		fill.bg_color = Color(0.34, 0.68, 0.42)
+	elif ratio > 0.25:
+		fill.bg_color = Color(0.86, 0.60, 0.18)
+	else:
+		fill.bg_color = Color(0.80, 0.18, 0.18)
 
 
 func show_end(title: String, color: Color) -> void:

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential/credentialtest"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
 )
@@ -191,13 +192,13 @@ func TestLogoutCommandRevokesAndRemovesTheSessionIdempotently(t *testing.T) {
 func TestRunOnlineRequiresASavedSession(t *testing.T) {
 	sessionPath := filepath.Join(t.TempDir(), "missing.json")
 	var stdout, stderr bytes.Buffer
-	code := MainWithIO(nil, []string{
+	code := MainWithOptions(nil, []string{
 		"run",
 		"--godot", filepath.Join(t.TempDir(), "unused-godot"),
 		"--game=",
 		"--mode", "online",
 		"--session-file", sessionPath,
-	}, nil, &stdout, &stderr)
+	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 	if code != ExitError {
 		t.Fatalf("exit = %d, want %d", code, ExitError)
 	}
@@ -235,13 +236,13 @@ func TestRunOnlineClearsARejectedSavedSessionAndPromptsForLogin(t *testing.T) {
 			}
 
 			var stdout, stderr bytes.Buffer
-			code := MainWithIO(nil, []string{
+			code := MainWithOptions(nil, []string{
 				"run",
 				"--godot", filepath.Join(t.TempDir(), "unused-godot"),
 				"--game=",
 				"--mode", "online",
 				"--session-file", sessionPath,
-			}, nil, &stdout, &stderr)
+			}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 			if code != ExitError {
 				t.Fatalf("exit = %d, want %d", code, ExitError)
 			}
@@ -275,13 +276,13 @@ func TestRunOnlineClearsAnExpiredSavedSession(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := MainWithIO(nil, []string{
+	code := MainWithOptions(nil, []string{
 		"run",
 		"--godot", filepath.Join(t.TempDir(), "unused-godot"),
 		"--game=",
 		"--mode", "online",
 		"--session-file", sessionPath,
-	}, nil, &stdout, &stderr)
+	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 	if code != ExitError {
 		t.Fatalf("exit = %d, want %d", code, ExitError)
 	}
@@ -297,13 +298,13 @@ func TestRunOnlineClearsAnExpiredSavedSession(t *testing.T) {
 
 func TestRunOfflineDoesNotRequireASession(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := MainWithIO(nil, []string{
+	code := MainWithOptions(nil, []string{
 		"run",
 		"--godot", filepath.Join(t.TempDir(), "missing-godot"),
 		"--game=",
 		"--mode", "offline",
 		"--session-file", filepath.Join(t.TempDir(), "missing.json"),
-	}, nil, &stdout, &stderr)
+	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 	if code != ExitError {
 		t.Fatalf("exit = %d, want %d", code, ExitError)
 	}
@@ -452,14 +453,14 @@ func TestRunOnlineDeliversAFreshGameTokenToTheDescriptor(t *testing.T) {
 	t.Setenv("APP_GODOT_CAPTURE", capturePath)
 
 	var stdout, stderr lockedBuffer
-	code := MainWithIO(nil, []string{
+	code := MainWithOptions(nil, []string{
 		"run",
 		"--godot", os.Args[0],
 		"--game=",
 		"--mode", "online",
 		"--session-file", sessionPath,
 		"--", "-test.run=TestAppGodotHelperProcess",
-	}, nil, &stdout, &stderr)
+	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 	if code != ExitOK {
 		t.Fatalf("exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}

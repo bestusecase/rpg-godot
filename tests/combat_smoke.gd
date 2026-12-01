@@ -50,6 +50,7 @@ func _run() -> void:
 	await _test_hotbar()
 	await _test_dodge_iframes()
 	await _test_dodge_charges()
+	await _test_dodge_into_sprint()
 	await _test_health_regen()
 	await _test_enemy_attack()
 	await _test_enemy_friendly_fire()
@@ -617,6 +618,65 @@ func _test_dodge_charges() -> void:
 	_check(hud.dodge_pips.charges == 2, "HUD shows both charges when full")
 
 	player.dodge_charge_time = default_charge_time
+
+
+func _test_dodge_into_sprint() -> void:
+	await _reset_all()
+	Input.action_release("move_forward")
+	Input.action_release("dodge")
+	player._dodge_cooldown = 0.0
+	player._dodge_charges = player.dodge_max_charges
+
+	Input.action_press("move_forward")
+	Input.action_press("dodge")
+	var waited := 0
+	while player.state != PlayerScript.State.DODGE and waited < 20:
+		await get_tree().physics_frame
+		waited += 1
+	_check(
+		player.state == PlayerScript.State.DODGE,
+		"holding Shift and movement starts a dodge"
+	)
+
+	var speeds: Array[float] = []
+	for _i in range(42):
+		await get_tree().physics_frame
+		speeds.append(Vector2(player.velocity.x, player.velocity.z).length())
+	Input.action_release("move_forward")
+	Input.action_release("dodge")
+
+	var peak := 0.0
+	var lowest := INF
+	for speed in speeds:
+		peak = maxf(peak, speed)
+		lowest = minf(lowest, speed)
+	_check(peak > 15.0, "the dodge keeps its 16 m/s peak (%.2f)" % peak)
+	_check(
+		lowest >= player.sprint_speed - 0.1,
+		"the body never stops between dodge and sprint (min %.2f)" % lowest
+	)
+	_check(
+		absf(speeds[speeds.size() - 1] - player.sprint_speed) < 0.5,
+		"the dodge exits at sprint speed (%.2f)" % speeds[speeds.size() - 1]
+	)
+
+	var monotonic := true
+	for i in range(1, speeds.size()):
+		if speeds[i] > speeds[i - 1] + 0.05:
+			monotonic = false
+	_check(monotonic, "dodge exit speed only eases down into sprint")
+	_check(player.state == PlayerScript.State.NORMAL, "the dodge returns to the normal state")
+
+	# A tap-dodge with no held sprint still stops at its endpoint.
+	await _reset_all()
+	player._dodge_cooldown = 0.0
+	await _tap("dodge")
+	await _wait(0.35)
+	_check(
+		Vector2(player.velocity.x, player.velocity.z).length() < 0.5,
+		"a tap-dodge without held sprint still stops"
+	)
+	await _reset_all()
 
 
 func _test_health_regen() -> void:

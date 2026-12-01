@@ -5,6 +5,8 @@ extends "res://scripts/simulation/level_simulation.gd"
 ## The occupying force is fixed; clearing all thirteen enemies ends the run.
 
 const BuildingKit = preload("res://scripts/building_kit.gd")
+const FriendlyBlobScript = preload("res://scripts/friendly_blob.gd")
+const TRAINING_DUMMY_SCENE = preload("res://scenes/training_dummy.tscn")
 
 const WORLD_SIZE := Vector2(110.0, 80.0)
 const LAND_MIN := Vector3(-34.0, 0.0, -40.0)
@@ -29,16 +31,31 @@ const PLAYER_SPAWN_OFFSETS := [
 	Vector3(0.0, 0.0, 2.0),
 	Vector3(2.0, 0.0, 2.0),
 ]
+
+## A three-sided practice yard immediately north of the east-gate spawn. The
+## south side is open to the spawn so the blob and dummies are the first things
+## the player sees, and the yard never gates the route into town.
+const TRAINING_YARD_CENTER := Vector3(47.5, 0.0, 9.5)
+const TRAINING_YARD_SIZE := Vector2(7.0, 8.0)
+const TRAINING_BLOB_POSITION := Vector3(45.5, 0.065, 12.0)
+const TRAINING_DUMMY_POSITIONS := [
+	Vector3(47.5, 0.065, 7.5),
+	Vector3(49.5, 0.065, 9.5),
+	Vector3(47.0, 0.065, 10.5),
+]
+
 const PLAZA_GRUNT_SPAWNS := [
 	Vector3(3.0, 0.05, -2.0),
 	Vector3(13.0, 0.05, -2.0),
 	Vector3(8.0, 0.05, -13.0),
 ]
 const PLAZA_BRUTE_SPAWN := Vector3(8.0, 0.05, 1.0)
+## One grunt is posted forward on the east approach as a lone first fight; the
+## other two hold the market street together.
 const MARKET_GRUNT_SPAWNS := [
+	Vector3(26.0, 0.05, 18.0),
 	Vector3(7.0, 0.05, 9.0),
 	Vector3(10.0, 0.05, 14.0),
-	Vector3(6.0, 0.05, 19.0),
 ]
 const DOCKS_GRUNT_SPAWNS := [
 	Vector3(-20.0, 0.25, 30.0),
@@ -179,6 +196,7 @@ func _build_level_geometry() -> void:
 	_build_towers()
 	_build_docks()
 	_build_fields()
+	_build_training_yard()
 
 
 func _build_ground_and_water() -> void:
@@ -374,6 +392,73 @@ func _build_fields() -> void:
 		Blockout.visual_box(self, Vector3(0.12, 1.0, 0.12), Vector3(x, 0.5, -15.0), fence_mat)
 	Blockout.visual_box(self, Vector3(20.0, 0.1, 0.1), Vector3(40.0, 0.78, -15.0), fence_mat)
 	Blockout.visual_box(self, Vector3(20.0, 0.1, 0.1), Vector3(40.0, 0.42, -15.0), fence_mat)
+
+
+func _build_training_yard() -> void:
+	Blockout.visual_box(
+		self,
+		Vector3(TRAINING_YARD_SIZE.x, 0.02, TRAINING_YARD_SIZE.y),
+		TRAINING_YARD_CENTER + Vector3.UP * 0.055,
+		_sand_mat
+	)
+	_build_yard_fence(Blockout.solid_material(Color(0.38, 0.25, 0.14)))
+
+	var blob := FriendlyBlobScript.new()
+	blob.name = "FriendlyBlob"
+	blob.position = TRAINING_BLOB_POSITION
+	add_child(blob)
+
+	for i in range(TRAINING_DUMMY_POSITIONS.size()):
+		var dummy: Node3D = TRAINING_DUMMY_SCENE.instantiate()
+		dummy.name = "TrainingDummy%d" % (i + 1)
+		dummy.position = TRAINING_DUMMY_POSITIONS[i]
+		dummy.rotation.y = PI
+		add_child(dummy)
+
+
+func _build_yard_fence(mat: Material) -> void:
+	var half := TRAINING_YARD_SIZE * 0.5
+	var min_x := TRAINING_YARD_CENTER.x - half.x
+	var max_x := TRAINING_YARD_CENTER.x + half.x
+	var min_z := TRAINING_YARD_CENTER.z - half.y
+	var max_z := TRAINING_YARD_CENTER.z + half.y
+
+	for y in [0.45, 0.85]:
+		_yard_rail(
+			Vector3(TRAINING_YARD_SIZE.x, 0.12, 0.12),
+			Vector3(TRAINING_YARD_CENTER.x, y, min_z),
+			mat
+		)
+		_yard_rail(
+			Vector3(0.12, 0.12, TRAINING_YARD_SIZE.y),
+			Vector3(min_x, y, TRAINING_YARD_CENTER.z),
+			mat
+		)
+		_yard_rail(
+			Vector3(0.12, 0.12, TRAINING_YARD_SIZE.y),
+			Vector3(max_x, y, TRAINING_YARD_CENTER.z),
+			mat
+		)
+
+	for pos in [
+		Vector3(min_x, 0.0, min_z),
+		Vector3(max_x, 0.0, min_z),
+		Vector3(min_x, 0.0, max_z),
+		Vector3(max_x, 0.0, max_z),
+		Vector3(TRAINING_YARD_CENTER.x, 0.0, min_z),
+		Vector3(min_x, 0.0, TRAINING_YARD_CENTER.z),
+		Vector3(max_x, 0.0, TRAINING_YARD_CENTER.z),
+	]:
+		Blockout.visual_box(
+			self,
+			Vector3(0.18, 1.25, 0.18),
+			pos + Vector3.UP * 0.625,
+			mat
+		)
+
+
+func _yard_rail(size: Vector3, pos: Vector3, mat: Material) -> void:
+	Blockout.visual_box(self, size, pos, mat)
 
 
 func get_player_spawn_position(slot_id: int) -> Vector3:

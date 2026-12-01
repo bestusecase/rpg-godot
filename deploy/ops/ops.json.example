@@ -11,5 +11,18 @@
     "database_timeout": "3s",
     "worker_stale_after": "2m",
     "autosave_stale_after": "45s"
+  },
+  "deployment": {
+    "release_dir": "/srv/rpg-releases/current",
+    "server_binary": "/usr/local/bin/rpg-godot-server",
+    "auth_binary": "/usr/local/bin/portal",
+    "snapshot_dir": "/var/lib/rpg-godot/snapshots",
+    "backup_dir": "/var/lib/rpg-godot/builds",
+    "journal_path": "/var/lib/rpg-godot/deploy-journal.jsonl",
+    "auth_service": "rpg-godot-auth.service",
+    "game_service": "rpg-godot-server.service",
+    "deploy_timeout": "2m",
+    "autosave_timeout": "45s",
+    "health_timeout": "30s"
   }
 }

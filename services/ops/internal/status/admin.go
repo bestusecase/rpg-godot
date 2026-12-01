@@ -116,6 +116,13 @@ func adminStatus(ctx context.Context, address string, timeout time.Duration) (ga
 	return payload, nil
 }
 
+// ProbeGame performs one exchange with the loopback game admin socket and
+// returns the same game report the status command publishes. It is exported so
+// the code-deploy orchestrator can reuse the single fail-closed player probe.
+func ProbeGame(ctx context.Context, address string, timeout time.Duration, now time.Time) GameReport {
+	return gameReport(ctx, address, timeout, now)
+}
+
 func gameReport(ctx context.Context, address string, timeout time.Duration, now time.Time) GameReport {
 	report := GameReport{
 		Status:       "unavailable",

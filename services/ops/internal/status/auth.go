@@ -31,6 +31,12 @@ type healthBody struct {
 	} `json:"schema"`
 }
 
+// ProbeAuth performs one auth health exchange. Deployment orchestration uses
+// the same probe as the status report so there is one health contract.
+func ProbeAuth(ctx context.Context, baseURL string, timeout time.Duration) AuthReport {
+	return probeAuth(ctx, baseURL, timeout)
+}
+
 func probeAuth(ctx context.Context, baseURL string, timeout time.Duration) AuthReport {
 	report := AuthReport{
 		Status: "unavailable",

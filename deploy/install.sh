@@ -113,6 +113,13 @@ ensure_dir /var/lib/rpg-godot-server rpg-godot rpg-godot 0750
 # The worker writes here; the game server reads the active pack through the
 # shared rpg-godot group.
 ensure_dir /var/lib/rpg-deploy rpg-godot-client rpg-godot 0750
+# Code-deploy snapshots and previous-build backups. The orchestrator runs with
+# local service-control privileges; the auth database keeps its owner on
+# restore.
+ensure_dir /var/lib/rpg-godot/snapshots rpg-godot rpg-godot 0750
+ensure_dir /var/lib/rpg-godot/builds rpg-godot rpg-godot 0750
+# Verified signed release directories are prepared by the operator.
+ensure_dir /srv/rpg-releases root rpg-godot 0750
 ensure_dir /etc/rpg-godot root rpg-godot 0750
 ensure_dir /var/log/rpg-godot rpg-godot rpg-godot 0750
 

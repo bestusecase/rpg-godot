@@ -32,10 +32,66 @@ ops stop --config /etc/rpg-godot/ops.json worker
 # Content rollback delegates to the data-deploy worker, which owns state.json
 # and its cross-process lock. Running it again rolls forward.
 ops rollback content --config /etc/rpg-godot/ops.json --json
+
+# Empty-server code deploy. Refused unless the authoritative player count is
+# known and zero. --yes is required before any destructive step.
+ops deploy code --config /etc/rpg-godot/ops.json \
+  --release-dir /srv/rpg-releases/v0.2.0 --yes
+
+# Inspect the append-only journal, then roll an interrupted deploy back.
+ops deploy status --config /etc/rpg-godot/ops.json
+ops deploy recover --config /etc/rpg-godot/ops.json --yes
 ```
 
-Flags may appear before or after the service name or rollback target. `--force`
-on `stop`/`restart` kills a process that ignores the graceful stop signal.
+Flags may appear before or after the service name, deploy target, or rollback
+target. `--force` on `stop`/`restart` kills a process that ignores the graceful
+stop signal.
+
+## Code deploy and rollback
+
+`ops deploy code` is the code-deploy orchestrator. It is fail-closed:
+
+1. **Guard.** Probe the game server's loopback admin socket once. Any connected
+   player refuses the deploy. An unreachable socket or a document without a
+   player count is treated as **occupied**, not as zero.
+2. **Autosave.** Wait for a completed town autosave with no pending or
+   in-flight write. A player joining during this wait refuses the deploy.
+3. **Snapshot.** Write a consistent SQLite snapshot with `VACUUM INTO`, verify
+   `PRAGMA integrity_check`, and compare its schema version with the live
+   database. A raw file copy would miss uncheckpointed WAL frames.
+4. **Stop.** Stop the game server first, then auth. No player can enter auth
+   during the gap.
+5. **Install.** Back up the installed binaries and atomically install the
+   server and auth artifacts from the release directory.
+6. **Migrate.** Run the new auth binary with `-migrate-only` against the
+   stopped database. The auth service remains the only migration authority.
+7. **Start.** Start auth, then the game server.
+8. **Health.** Probe the auth health endpoint and game admin socket and assert
+   the expected `build`, `protocol`, and `content_version`.
+
+A migration failure or a failed health check restores the previous binaries
+**and** the SQLite snapshot, starts the services, and verifies the restored
+identity. A failed rollback is reported as `failed`, never as a successful
+deploy. Every destructive step is written and fsynced to the journal before it
+runs.
+
+The release directory may contain a signed `release-manifest.json`, the Linux
+server artifact named by its `server` entry, and an optional `portal` auth
+artifact. When a manifest is present, selected artifacts are checked against
+its recorded size and SHA-256, and the expected build/protocol/content come
+from it; `--expected-build`, `--expected-protocol`, and
+`--expected-content-version` override those values for rehearsals.
+
+`ops deploy code` exits `0` when the new build is healthy, `1` when the deploy
+failed (including a failed rollback), `2` when it refused because players may be
+connected, and `3` for usage or configuration errors. `deploy recover` exits
+`0` when recovery succeeds and `1` when it does not.
+
+The journal is append-only JSON Lines. `deploy status` prints the latest
+operation and its stages. If a deploy is interrupted, `deploy code` refuses to
+start another one and points at `deploy recover`, which uses the recorded
+snapshot and binary backups. The journal records paths, never credentials or
+secrets.
 
 ## Configuration
 
@@ -57,6 +113,22 @@ directory.
     "database_timeout": "3s",
     "worker_stale_after": "2m",
     "autosave_stale_after": "45s"
+  },
+  "deployment": {
+    "release_dir": "/srv/rpg-releases/v0.2.0",
+    "manifest_path": "/srv/rpg-releases/v0.2.0/release-manifest.json",
+    "server_artifact": "/srv/rpg-releases/v0.2.0/RpgGodotServer-linux-x86_64",
+    "auth_artifact": "/srv/rpg-releases/v0.2.0/portal",
+    "server_binary": "/usr/local/bin/rpg-godot-server",
+    "auth_binary": "/usr/local/bin/portal",
+    "snapshot_dir": "/var/lib/rpg-godot/snapshots",
+    "backup_dir": "/var/lib/rpg-godot/builds",
+    "journal_path": "/var/lib/rpg-godot/deploy-journal.jsonl",
+    "auth_service": "rpg-godot-auth.service",
+    "game_service": "rpg-godot-server.service",
+    "deploy_timeout": "2m",
+    "autosave_timeout": "45s",
+    "health_timeout": "30s"
   },
   "services": {
     "auth": {
@@ -96,7 +168,8 @@ directory.
 Environment overrides exist for CI and one-off shells:
 `RPG_OPS_CONFIG`, `RPG_OPS_AUTH_URL`, `RPG_OPS_GAME_ADMIN`,
 `RPG_OPS_DB_PATH`, `RPG_OPS_DEPLOY_DATA_DIR`, `RPG_OPS_DEPLOY_BINARY`,
-`RPG_OPS_WORKER_STALE_AFTER`, and `RPG_OPS_AUTOSAVE_STALE_AFTER`.
+`RPG_OPS_WORKER_STALE_AFTER`, `RPG_OPS_AUTOSAVE_STALE_AFTER`,
+`RPG_OPS_RELEASE_DIR`, and `RPG_OPS_DEPLOY_JOURNAL`.
 
 ## JSON contract
 
@@ -286,8 +359,20 @@ GOOS=windows go build ./...
 ```
 
 Unit tests cover config resolution, deploy-state parsing, migration/autosave/
-content verdicts, fail-closed admin responses, process start/stop/restart, and
-rollback delegation. The integration test starts the **real** auth/portal
+content verdicts, fail-closed admin responses, process start/stop/restart,
+rollback delegation, and the code-deploy state machine. The deploy tests use a
+fake systemd supervisor, fake migration and health commands, and a temporary
+SQLite database to prove:
+
+- refusal while a player is connected,
+- refusal when the admin socket is unavailable or the count is missing,
+- a successful empty-server deploy with build/protocol/content assertions,
+- migration-failure rollback of both binaries and the database snapshot,
+- health-failure rollback and a failed rollback not being reported as success,
+- snapshot consistency with uncheckpointed WAL frames,
+- journal-based recovery of an interrupted deploy.
+
+The integration test starts the **real** auth/portal
 binary, the **real** Godot dedicated server (with the real admin socket), and a
 real SQLite database, then proves:
 

@@ -35,6 +35,9 @@ mono_crash.*.json
 /tests/.content_registry_tmp/
 /tests/.content_pack_store_tmp/
 
+# Data deploy worker runtime when launched from the repository root
+/data/data-deploy/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

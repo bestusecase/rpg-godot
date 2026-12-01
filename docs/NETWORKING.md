@@ -1253,6 +1253,11 @@ Every scenario prints named `PASS`/`FAIL` lines. The script prints
 `WSS HARNESS: PASS` or `WSS HARNESS: FAIL (n)` and exits nonzero on failure.
 Logs are kept in `build/wss-harness/` for CI uploads.
 
+The class-level gameplay scenarios below plus this process harness are wired
+into the full-stack CI gate; run one category or everything with
+`./scripts/integration/run.sh --category net` (see
+[`INTEGRATION.md`](INTEGRATION.md)).
+
 The protocol, registry, and channel policy also have a fast unit smoke:
 
 ```sh

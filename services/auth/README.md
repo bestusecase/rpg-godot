@@ -895,8 +895,12 @@ go vet ./...
 go test ./...
 ```
 
-The suite uses real temporary SQLite files, an `httptest` server, a fake clock,
-and `email.Fake`. It covers migration apply/reapply/checksum and concurrent-start
+The suite uses real temporary SQLite files, real `httptest` HTTP and TLS
+listeners, a fake clock, and `email.Fake`. The HTTPS integration journey in
+`internal/api/https_integration_test.go` drives one account through
+registration, email verification, login, session validation, password reset,
+character creation, permanent death, and the public archive cap over TLS. It
+covers migration apply/reapply/checksum and concurrent-start
 behavior, table and WAL/foreign-key setup, case-insensitive email and
 character-name uniqueness, the three-character limit, one-active-session
 enforcement, transactional rollback, the dead-archive cap, content-version

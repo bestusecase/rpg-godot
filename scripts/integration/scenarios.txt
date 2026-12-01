@@ -1,0 +1,78 @@
+# Full-stack integration suite manifest.
+#
+# Format, one scenario per line, fields separated by a single TAB:
+#   category<TAB>name<TAB>timeout<TAB>workdir<TAB>command<TAB>description
+#
+# - category groups scenarios for the CI matrix and `run.sh --category`.
+# - name is the stable PASS/FAIL identifier and the log file name.
+# - timeout is passed to GNU timeout (for example 180s).
+# - workdir is relative to the repository root.
+# - command runs through bash from that workdir. It may use "$GODOT_BIN" and
+#   "$ROOT", which run.sh exports. It may contain "|" because TAB separates
+#   fields.
+# - description is printed by `run.sh --list` and by docs/INTEGRATION.md.
+#
+# Fake only external providers and OS effects. These scenarios use real TLS,
+# SQLite, filesystems, Git, processes, WSS, and HTTP; tests fake email delivery,
+# systemd/health/migration commands, S3, and OS credential/password managers.
+#
+# --- Netcode: real server + scripted clients ---------------------------------
+
+net	net.wss_process_harness	240s	.	./scripts/net/wss_harness.sh	Real headless WSS server with four scripted clients; join, actors, rate limits, reconnect, content reload
+net	net.prediction_movement_authority	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/movement_authority_smoke.tscn	Client prediction reconciles with authoritative movement and latency shaping
+net	net.shared_combat_targeting	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/shared_melee_smoke.tscn	Shared melee, first-attacker claim, LOS retarget, no friendly fire
+net	net.projectile_authority	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/projectile_smoke.tscn	Server-owned arrows, cover, first hit, and shared projectile state
+net	net.bow_skills	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/bow_skills_smoke.tscn	Server-authoritative bow skills, cooldowns, status, and Arrow Storm
+net	net.greatsword_skills	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/greatsword_skills_smoke.tscn	Server-authoritative greatsword kit, weakness, stun, carry
+net	net.per_player_death	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/death_flow_smoke.tscn	One player dies without pausing the town; others keep playing
+net	net.reconnect_grace	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/reconnect_grace_smoke.tscn	Ten-second slot reservation, ephemeral reconnect, offline invulnerability
+net	net.town_clear_respawn	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/town_clear_smoke.tscn	Shared clear countdown and timed roster respawn across reconnect
+net	net.actor_replication	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/actor_replication_smoke.tscn	Stable actor IDs, lifecycle events, and late-join world state
+
+# --- Auth/portal: real HTTPS + temporary SQLite + Fake email ----------------
+
+auth	auth.https_api_journey	300s	services/auth	go test ./internal/api -count=1 -v	HTTPS registration, verification, login, reset, sessions, characters, permadeath, archive cap
+auth	auth.account_sessions	180s	services/auth	go test ./internal/account -count=1 -v	Join-code policy, token expiry, sessions, reset, rate limits
+auth	auth.character_roster	180s	services/auth	go test ./internal/character -count=1 -v	Three-character cap, unique names, typed deletion, ownership isolation
+auth	auth.database_migrations	180s	services/auth	go test ./internal/database -count=1 -v	WAL/foreign keys, migrations, checksums, archive cap, transactions
+auth	auth.townstate	180s	services/auth	go test ./internal/townstate -count=1 -v	Town timeline validation and transactional persistence
+auth	auth.offline_parity	180s	services/auth	go test . -count=1 -v	Online/offline databases share rules but stay isolated
+
+# --- Persistence: restart, offline progression, archives, backups ------------
+
+persistence	persistence.character_restart_offline	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/character_persistence_smoke.tscn	Character save/rejoin/server restart plus offline cooldown and health regeneration
+persistence	persistence.town_timeline_restart	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/town_persistence_smoke.tscn	Town clear deadline and roster survive a server restart
+persistence	persistence.gamesession_restart	180s	services/auth	go test ./internal/gamesession -run 'TestSavePersistsDurableStateAcrossRestartAndTimeJump|TestEnterUsesSelectionAndEnforcesOneOnlineCharacter|TestDieArchivesExactlyOnceAndFreesTheLease' -count=1 -v	Durable state across a reopened database and one-online lease rules
+persistence	persistence.transactional_archive	180s	services/auth	go test ./internal/api -run 'TestGameSaveSwitchLeavePersistsDurableState|TestGameDeathRemovesTheCharacterAndPublishesOnlyNameAndTime|TestDeadArchiveKeepsTheNewestFiftyAndEvictsTheOldest|TestArchiveEntryHasOnlyNameAndDeathTime' -count=1 -v	Atomic save/switch/death and exactly-once archive updates
+persistence	persistence.backup_restore	240s	services/ops	go test ./internal/backup -run 'TestBackupIncludesUncheckpointedWAL|TestEncryptionRoundTripAndRestoreDrill|TestLiveRestoreReplacesTargetAndKeepsSafetyCopy|TestWrongKeyFailsClearlyAndAlerts|TestCorruptBackupFailsClearlyAndAlerts|TestRestoreDrillReportsManifestMismatch' -count=1 -v	Encrypted backup round trip, restore drill, live restore, and corrupt/wrong-key refusal
+
+# --- Content: packs, scalar updates, staging, agreement, rollback ------------
+
+content	content.manifest_validation	120s	.	"$GODOT_BIN" --headless --path "$ROOT" -s res://scripts/content/validate_content_cli.gd	Checked-in content manifest and stable IDs validate
+content	content.registry_valid_invalid	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/content_registry_smoke.tscn	Valid and invalid packs, schema/reference/range validation
+content	content.pack_store	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/content_pack_store_smoke.tscn	Pack install, cache isolation, and fingerprinting
+content	content.scalar_updates	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/content_applier_smoke.tscn	Scalar live updates preserve ratios and cooldown progress at a safe boundary
+content	content.client_server_agreement	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/content_sync_smoke.tscn	Two clients stage and activate the same pack; incompatible packs stay staged
+content	content.worker_staging_rollback	180s	services/data-deploy	go test ./internal/worker -count=1 -v	Temporary Git repository: valid activation, invalid rejection, feature staging, previous-pack rollback
+content	content.content_worker_state	180s	services/data-deploy	go test ./internal/state ./internal/version ./internal/manifest ./internal/validate -count=1 -v	Monotonic state, locking, version ordering, manifest stamping, validator boundaries
+
+# --- Launcher: releases, updates, credentials, offline, handoff --------------
+
+launcher	launcher.release_verification	180s	player-launcher	go test ./internal/release -count=1 -v	Signed manifest, artifact hash, test-key refusal, download-and-verify
+launcher	launcher.release_cli	120s	player-launcher	go test ./internal/app -run '^TestReleaseVerifyCommand' -count=1 -v	`release verify` CLI against a signed local release
+launcher	launcher.update_rollback	240s	player-launcher	go test ./internal/update -count=1 -v	HTTPS signed update, tamper refusal, interrupted download, previous-build rollback
+launcher	launcher.credential_storage	180s	player-launcher	go test ./internal/credential -count=1 -v	Opt-in credential records and fake Secret Service/secret-tool seam
+launcher	launcher.offline_startup	180s	player-launcher	go test ./internal/offline -count=1 -v	Loopback auth/server startup, isolated database, session and process handling
+launcher	launcher.token_handoff	180s	player-launcher	go test ./internal/handoff -count=1 -v	Single-use token, 0600 descriptor, TTL, denial paths, no argv/env exposure
+launcher	launcher.app_cli	240s	player-launcher	go test ./internal/app -count=1 -v	Login/register/reset, remembered password, offline run, token handoff, redaction
+
+# --- Deployment: guards, snapshots, rollback, health, config -----------------
+
+deployment	deployment.empty_server_guard	240s	services/ops	go test ./internal/deploy -run 'TestDeployRefusesWhilePlayersConnected|TestDeployRefusesWhenPlayerCountUnknown|TestDeployRefusesWhenAdminUnavailable|TestDeployRequiresConfirmation' -count=1 -v	Occupied, unknown, unreachable, and unconfirmed deploys refuse before side effects
+deployment	deployment.autosave_barrier	240s	services/ops	go test ./internal/deploy -run 'TestDeployRefusesWhenAutosaveNeverCompletes|TestDeployRefusesWhenPlayerJoinsDuringAutosave' -count=1 -v	Autosave must complete with no pending write and no late join
+deployment	deployment.snapshot	240s	services/ops	go test ./internal/deploy -run 'TestSnapshotIncludesUncheckpointedWAL|TestVerifySnapshotRejectsCorruptFile|TestTakeSnapshotRequiresDatabase|TestDeploySuccess' -count=1 -v	VACUUM INTO snapshot includes WAL, integrity-checked before deploy
+deployment	deployment.migration_rollback	240s	services/ops	go test ./internal/deploy -run 'TestMigrationFailureRollsBackBuildAndDatabase' -count=1 -v	Failed migration restores previous binaries and database snapshot
+deployment	deployment.health_rollback	240s	services/ops	go test ./internal/deploy -run 'TestHealthFailureRollsBackBuildAndDatabase|TestHealthFailureWithFailingRollbackIsNotReportedAsSuccess' -count=1 -v	Unhealthy build rolls back; a failed rollback is never reported as success
+deployment	deployment.recovery_journal	240s	services/ops	go test ./internal/deploy -run 'TestRecoverRestoresJournaledBuildAndSnapshot|TestRunRefusesWhenJournalHasInterruptedOperation|TestRecoverAfterSnapshotBeforeStopDoesNotTouchServices|TestRecoverAfterStopWithoutMigrationKeepsLiveDatabase|TestRecoverWithoutSnapshotReportsNothingToRestore' -count=1 -v	Interrupted deploy refusal and journaled recovery
+deployment	deployment.config_caddy_systemd_tls	300s	tests/deploy	go test ./... -count=1 -v	Systemd restart policy, Caddy policy, local TLS/WSS proxy, install script syntax
+deployment	deployment.ops_live_services	420s	services/ops	go test . -run '^TestOpsAgainstRealServices$' -count=1 -v -timeout 10m	Real auth, real Godot server, real SQLite, ops status/control/content rollback

@@ -8,9 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"strings"
 
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/shell"
@@ -37,18 +39,38 @@ func MainContext(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	return MainWithIO(ctx, args, nil, stdout, stderr)
 }
 
+// Options provides the CLI's standard input and its credential-store seam.
+type Options struct {
+	// Stdin carries passwords. It defaults to os.Stdin.
+	Stdin io.Reader
+	// CredentialStore defaults to the operating system's credential store.
+	CredentialStore credential.Store
+}
+
 // MainWithIO runs the CLI with explicit standard input. Account commands read
 // the password from stdin so it never appears in process arguments.
 func MainWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return MainWithOptions(ctx, args, Options{Stdin: stdin}, stdout, stderr)
+}
+
+// MainWithOptions runs the CLI with caller-provided inputs and seams. Tests use
+// it to supply an in-memory credential store instead of the operating system's.
+func MainWithOptions(ctx context.Context, args []string, options Options, stdout, stderr io.Writer) int {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if options.Stdin == nil {
+		options.Stdin = os.Stdin
+	}
+	if options.CredentialStore == nil {
+		options.CredentialStore = credential.New()
 	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "run":
-			return runCommand(ctx, args[1:], stdout, stderr)
+			return runCommand(ctx, args[1:], options, stdout, stderr)
 		case "register":
-			return registerCommand(ctx, args[1:], stdin, stdout, stderr)
+			return registerCommand(ctx, args[1:], options.Stdin, stdout, stderr)
 		case "verify":
 			return verifyCommand(ctx, args[1:], stdout, stderr)
 		case "resend":
@@ -56,11 +78,13 @@ func MainWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		case "forgot-password":
 			return forgotPasswordCommand(ctx, args[1:], stdout, stderr)
 		case "reset-password":
-			return resetPasswordCommand(ctx, args[1:], stdin, stdout, stderr)
+			return resetPasswordCommand(ctx, args[1:], options.Stdin, stdout, stderr)
 		case "login":
-			return loginCommand(ctx, args[1:], stdin, stdout, stderr)
+			return loginCommand(ctx, args[1:], options, stdout, stderr)
 		case "logout":
-			return logoutCommand(ctx, args[1:], stdout, stderr)
+			return logoutCommand(ctx, args[1:], options, stdout, stderr)
+		case "credential":
+			return credentialCommand(ctx, args[1:], options, stdout, stderr)
 		case "character":
 			return characterCommand(ctx, args[1:], stdout, stderr)
 		}
@@ -118,7 +142,7 @@ func MainWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	return ExitOK
 }
 
-func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runCommand(ctx context.Context, args []string, options Options, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("player-launcher run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
@@ -142,7 +166,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	handoffOptions := handoff.Options{}
 	if *mode == string(shell.ModeOnline) {
 		var err error
-		handoffOptions, err = onlineHandoffOptions(ctx, *sessionFile)
+		handoffOptions, err = onlineHandoffOptions(ctx, *sessionFile, options.CredentialStore)
 		if err != nil {
 			fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 			return ExitError
@@ -175,6 +199,7 @@ func renderScreen(w io.Writer, state *shell.State) {
 	case shell.ScreenAccount:
 		fmt.Fprintln(w, "Login or manage the account with: player-launcher login|logout|register|verify|resend|forgot-password|reset-password --help")
 		fmt.Fprintln(w, "Forgotten password: request a reset code, then set a new password.")
+		fmt.Fprintln(w, "Remember password is off by default: add --remember-password to login. Forget it with: player-launcher credential forget")
 	case shell.ScreenCharacter:
 		fmt.Fprintln(w, "List, create, select, or delete living characters with: player-launcher character list|create|select|delete")
 		fmt.Fprintln(w, "An account owns at most three living characters. Deletion requires typing the character name.")
@@ -185,7 +210,7 @@ func renderScreen(w io.Writer, state *shell.State) {
 	case shell.ScreenDiagnostics:
 		fmt.Fprintf(w, "Launcher: %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		fmt.Fprintln(w, "Handoff: loopback-only, single-use, 60-second token lifetime and handshake deadline")
-		fmt.Fprintln(w, "Credentials: passwords are read from stdin and sent only in auth request bodies")
+		fmt.Fprintln(w, "Credentials: passwords are read from stdin and sent only in auth request bodies; remembered passwords live only in the operating-system credential store")
 	}
 	if state.Started() {
 		fmt.Fprintf(w, "Selected mode: %s\n", state.Mode())
@@ -200,8 +225,9 @@ func printUsage(w io.Writer) {
   player-launcher --self-test
   player-launcher --version
   player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [-- <extra godot args>]
-  player-launcher login --email <address> [--auth-url <url>] [--session-file <path>]
+  player-launcher login --email <address> [--remember-password] [--auth-url <url>] [--session-file <path>]
   player-launcher logout [--session-file <path>]
+  player-launcher credential forget
   player-launcher register --email <address> [--join-code <code>] [--auth-url <url>]
   player-launcher verify --token <verification-code> [--auth-url <url>]
   player-launcher resend --email <address> [--auth-url <url>]
@@ -213,6 +239,9 @@ register, login, and reset-password read the password from standard input. The d
 is the offline loopback service; online play expects the public HTTPS URL.
 login saves an opaque session under the per-user config directory with 0600
 permissions. RPG_GODOT_SESSION_FILE overrides that path.
+--remember-password is opt-in and stores the login only in the operating-system
+credential store (Windows Credential Manager or Linux Secret Service); no
+plaintext credential file is written. "credential forget" revokes it.
 `, strings.Join(screenNames(), "|"))
 }
 

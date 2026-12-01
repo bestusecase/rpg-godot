@@ -81,12 +81,14 @@ checkout, re-reads the committed manifest, and verifies the cached engine. A
 completed setup therefore reopens as `Ready`, not `SetupNeeded`, without
 downloading or installing anything again.
 
-The four ports — `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort` —
-all expose `Describe()` for diagnostics. `IGitPort` also exposes discovery,
-read-only repository inspection, clone, and the guarded fast-forward;
-`IFileSystemPort` also exposes the safe default folder, the saved choice, and
-the rolling log; `IProcessPort` launches and tracks game/editor processes. Those
-operations were added to the same interfaces without changing the facade's shape.
+The five ports — `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort`, and
+`IShellPort` — all expose `Describe()` for diagnostics. `IGitPort` also exposes
+discovery, read-only repository inspection, clone, and the guarded
+fast-forward; `IFileSystemPort` also exposes the safe default folder, the saved
+choice, and the rolling log; `IProcessPort` launches and tracks game/editor
+processes; `IShellPort` opens folders in Explorer and URLs/files with the OS
+default handler. Those operations were added to the same interfaces without
+changing the facade's shape.
 
 ## Engine manifest and install (issue #56)
 
@@ -215,8 +217,10 @@ operation facts, and the committed engine manifest. The window calls it on
 `Activated`, so work done in GitHub Desktop appears without a restart and a
 changed engine pin surfaces `EngineUpgradeRequired`; an in-progress setup is
 left alone and a failure is never silently cleared. `OpenFolder()` asks
-`IProcessPort` to open `Status.RepositoryPath` in Explorer only while
+`IShellPort` to open `Status.RepositoryPath` in Explorer only while
 `OpenFolder` is enabled; setup and failed states offer it whenever a checkout
-already exists, so a broken setup can still be inspected. Status, disabled
-reasons, and Open Folder are covered by `StatusScenarioTests` through the facade
-with fake ports.
+already exists, so a broken setup can still be inspected. The same shell port
+opens the prerequisite download link and the diagnostics log, so no UI code
+starts a shell directly. Status, disabled reasons, and Open Folder are covered
+by `StatusScenarioTests` through the facade with fake ports;
+`ShellScenarioTests` pins the download-link and log routes.

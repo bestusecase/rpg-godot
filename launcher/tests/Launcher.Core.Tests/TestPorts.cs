@@ -6,7 +6,7 @@ using Launcher.Core.Ports;
 
 namespace Launcher.Core.Tests
 {
-    // Fakes for the four narrow ports. Later tickets add operations to these
+    // Fakes for the five narrow ports. Later tickets add operations to these
     // interfaces; the fakes grow with them. The Git fake now also answers
     // discovery, inspection, and clone so core scenarios can simulate a machine
     // with or without Git and every folder/clone outcome without real IO.
@@ -17,6 +17,7 @@ namespace Launcher.Core.Tests
         public readonly FakeHttpPort Http = new FakeHttpPort();
         public readonly FakeFileSystemPort FileSystem = new FakeFileSystemPort();
         public readonly FakeProcessPort Processes = new FakeProcessPort();
+        public readonly FakeShellPort Shell = new FakeShellPort();
 
         public TestPorts()
         {
@@ -26,11 +27,12 @@ namespace Launcher.Core.Tests
             Http.Operations = Operations;
             FileSystem.Operations = Operations;
             Processes.Operations = Operations;
+            Shell.Operations = Operations;
         }
 
         public LauncherPorts ToPorts()
         {
-            return new LauncherPorts(Git, Http, FileSystem, Processes);
+            return new LauncherPorts(Git, Http, FileSystem, Processes, Shell);
         }
     }
 
@@ -396,20 +398,6 @@ namespace Launcher.Core.Tests
         public int StatusChecks { get; private set; }
         public bool GameHasExited { get; set; }
         public int GameExitCode { get; set; }
-        public int OpenFolderCalls { get; private set; }
-        public string LastOpenedFolder { get; private set; }
-        public bool OpenFolderThrows { get; set; }
-
-        public void OpenFolder(string path)
-        {
-            Operations.Add("open-folder");
-            OpenFolderCalls++;
-            LastOpenedFolder = path;
-            if (OpenFolderThrows)
-            {
-                throw new InvalidOperationException("simulated explorer failure");
-            }
-        }
 
         public string ReadEngineVersion(string executablePath)
         {
@@ -438,6 +426,61 @@ namespace Launcher.Core.Tests
             return GameHasExited
                 ? GameProcessStatus.Exited(GameExitCode)
                 : GameProcessStatus.Running();
+        }
+
+        public string Describe()
+        {
+            DescribeCalls++;
+            return Description;
+        }
+    }
+
+    internal sealed class FakeShellPort : IShellPort
+    {
+        public List<string> Operations { get; set; } = new List<string>();
+        public int DescribeCalls { get; private set; }
+        public string Description { get; set; } = "DIAG-SHELL: fake shell probe";
+        public int OpenFolderCalls { get; private set; }
+        public string LastOpenedFolder { get; private set; }
+        public bool OpenFolderThrows { get; set; }
+        public int OpenUrlCalls { get; private set; }
+        public string LastOpenedUrl { get; private set; }
+        public bool OpenUrlThrows { get; set; }
+        public int OpenFileCalls { get; private set; }
+        public string LastOpenedFile { get; private set; }
+        public bool OpenFileThrows { get; set; }
+
+        public void OpenFolder(string path)
+        {
+            Operations.Add("open-folder");
+            OpenFolderCalls++;
+            LastOpenedFolder = path;
+            if (OpenFolderThrows)
+            {
+                throw new InvalidOperationException("simulated explorer failure");
+            }
+        }
+
+        public void OpenUrl(string url)
+        {
+            Operations.Add("open-url");
+            OpenUrlCalls++;
+            LastOpenedUrl = url;
+            if (OpenUrlThrows)
+            {
+                throw new InvalidOperationException("simulated browser failure");
+            }
+        }
+
+        public void OpenFile(string path)
+        {
+            Operations.Add("open-file");
+            OpenFileCalls++;
+            LastOpenedFile = path;
+            if (OpenFileThrows)
+            {
+                throw new InvalidOperationException("simulated file handler failure");
+            }
         }
 
         public string Describe()

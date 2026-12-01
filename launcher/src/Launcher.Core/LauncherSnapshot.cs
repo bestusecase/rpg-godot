@@ -46,7 +46,7 @@ namespace Launcher.Core
         public string LauncherVersion { get; private set; }
 
         // Only populated while a prerequisite is missing. The window renders
-        // this as a link; the core never performs the navigation itself.
+        // this as a link and asks the core to open it through the shell port.
         public string PrerequisiteDownloadLabel { get; private set; }
         public string PrerequisiteDownloadUrl { get; private set; }
 

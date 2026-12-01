@@ -53,6 +53,7 @@ namespace Launcher.Core.Tests
             ports.Http.Description = "http DIAG-MARKER-HTTP";
             ports.FileSystem.Description = "fs DIAG-MARKER-FS";
             ports.Processes.Description = "proc DIAG-MARKER-PROC";
+            ports.Shell.Description = "shell DIAG-MARKER-SHELL";
             LauncherCore core = CreateCore(ports);
 
             string text = core.BuildDiagnostics().ToText();
@@ -61,6 +62,7 @@ namespace Launcher.Core.Tests
             Assert.Contains("DIAG-MARKER-HTTP", text);
             Assert.Contains("DIAG-MARKER-FS", text);
             Assert.Contains("DIAG-MARKER-PROC", text);
+            Assert.Contains("DIAG-MARKER-SHELL", text);
             Assert.Equal(1, ports.Git.DescribeCalls);
         }
 

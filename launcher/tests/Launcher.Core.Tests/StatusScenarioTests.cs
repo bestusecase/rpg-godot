@@ -143,8 +143,8 @@ namespace Launcher.Core.Tests
 
             LauncherSnapshot opened = core.OpenFolder();
 
-            Assert.Equal(1, ports.Processes.OpenFolderCalls);
-            Assert.Equal(RepositoryPath, ports.Processes.LastOpenedFolder);
+            Assert.Equal(1, ports.Shell.OpenFolderCalls);
+            Assert.Equal(RepositoryPath, ports.Shell.LastOpenedFolder);
             Assert.Equal(LauncherState.Ready, opened.State);
             Assert.Null(opened.Failure);
             Assert.Contains("open-folder", string.Join("|", ports.Operations));
@@ -152,7 +152,7 @@ namespace Launcher.Core.Tests
             core.ApplyFacts(FactBuilders.SetupNeeded());
             LauncherSnapshot blocked = core.OpenFolder();
 
-            Assert.Equal(1, ports.Processes.OpenFolderCalls);
+            Assert.Equal(1, ports.Shell.OpenFolderCalls);
             Assert.False(blocked.IsEnabled(LauncherAction.OpenFolder));
             Assert.False(string.IsNullOrWhiteSpace(blocked.WhyDisabled(LauncherAction.OpenFolder)));
         }
@@ -161,7 +161,7 @@ namespace Launcher.Core.Tests
         public void OpenFolderFailure_NamesTheStepAndKeepsTheStatusVisible()
         {
             TestPorts ports = new TestPorts();
-            ports.Processes.OpenFolderThrows = true;
+            ports.Shell.OpenFolderThrows = true;
             LauncherCore core = CreateCore(ports);
             core.ApplyFacts(FactBuilders.Ready());
 

@@ -291,13 +291,39 @@ namespace Launcher.Core
 
             try
             {
-                _ports.Processes.OpenFolder(path.Trim());
+                _ports.Shell.OpenFolder(path.Trim());
             }
             catch (Exception ex)
             {
                 return ReportFailure("open-folder", "Could not open the repository folder: " + ex.Message);
             }
             return snapshot;
+        }
+
+        // Opens the prerequisite download link in the OS browser. An empty link
+        // is a no-op; the window owns the warning when the shell rejects the
+        // launch, matching the previous direct call from the link handler.
+        public void OpenDownloadUrl()
+        {
+            string url = BuildSnapshot().PrerequisiteDownloadUrl;
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return;
+            }
+            _ports.Shell.OpenUrl(url);
+        }
+
+        // Opens the rolling launcher log with the OS default handler. An empty
+        // path is a no-op; the window owns the warning when the shell rejects
+        // the launch, matching the previous direct call from DiagnosticsForm.
+        public void OpenLog()
+        {
+            string path = LogPath;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+            _ports.Shell.OpenFile(path);
         }
 
         // -- Transitions ----------------------------------------------------
@@ -1432,7 +1458,9 @@ namespace Launcher.Core
 
             AddSection(sections, "Network", _ports.Http.Describe());
             AddSection(sections, "Storage", _ports.FileSystem.Describe());
-            AddSection(sections, "Processes", _ports.Processes.Describe());
+            AddSection(sections, "Processes",
+                _ports.Processes.Describe() + Environment.NewLine +
+                "Shell: " + _ports.Shell.Describe());
 
             AddSection(sections, "Log",
                 "Log path: " + Display(LogPath) + Environment.NewLine +

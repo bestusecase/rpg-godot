@@ -14,10 +14,10 @@ namespace Launcher.Core.Tests
 
         private static string ActionNames(LauncherSnapshot snapshot)
         {
-            string[] names = new string[snapshot.EnabledActions.Count];
+            string[] names = new string[snapshot.Actions.EnabledActions.Count];
             for (int i = 0; i < names.Length; i++)
             {
-                names[i] = snapshot.EnabledActions[i].ToString();
+                names[i] = snapshot.Actions.EnabledActions[i].ToString();
             }
             return string.Join(",", names);
         }
@@ -31,11 +31,11 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.PrerequisitesMissing, snapshot.State);
             Assert.Equal("Diagnostics", ActionNames(snapshot));
-            Assert.False(snapshot.IsEnabled(LauncherAction.Setup));
-            Assert.False(snapshot.IsEnabled(LauncherAction.Play));
-            Assert.Contains("Git", snapshot.Reason);
-            Assert.Contains("Godot 4.7.2", snapshot.Reason);
-            Assert.Contains("86 MB", snapshot.Reason);
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Play));
+            Assert.Contains("Git", snapshot.Actions.Reason);
+            Assert.Contains("Godot 4.7.2", snapshot.Actions.Reason);
+            Assert.Contains("86 MB", snapshot.Actions.Reason);
         }
 
         [Fact]
@@ -46,10 +46,10 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.ApplyFacts(FactBuilders.SetupNeeded());
 
             Assert.Equal(LauncherState.SetupNeeded, snapshot.State);
-            Assert.True(snapshot.IsEnabled(LauncherAction.Setup));
-            Assert.False(snapshot.IsEnabled(LauncherAction.Play));
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.Contains("Setup", snapshot.Reason);
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("Setup", snapshot.Actions.Reason);
         }
 
         [Fact]
@@ -64,7 +64,7 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.ApplyFacts(facts);
 
             Assert.Equal(LauncherState.SetupNeeded, snapshot.State);
-            Assert.True(snapshot.IsEnabled(LauncherAction.Setup));
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.Setup));
         }
 
         [Fact]
@@ -75,10 +75,10 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.ApplyFacts(FactBuilders.NewerEngineRequired());
 
             Assert.Equal(LauncherState.EngineUpgradeRequired, snapshot.State);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Play));
-            Assert.False(snapshot.IsEnabled(LauncherAction.OpenEditor));
-            Assert.True(snapshot.IsEnabled(LauncherAction.Setup));
-            Assert.Contains("newer", snapshot.Reason.ToLowerInvariant());
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.Contains("newer", snapshot.Actions.Reason.ToLowerInvariant());
         }
 
         [Fact]
@@ -89,12 +89,12 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.ApplyFacts(FactBuilders.Ready());
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
-            Assert.True(snapshot.IsEnabled(LauncherAction.Play));
-            Assert.True(snapshot.IsEnabled(LauncherAction.OpenEditor));
-            Assert.True(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.True(snapshot.IsEnabled(LauncherAction.OpenFolder));
-            Assert.Equal("main", snapshot.Status.Branch);
-            Assert.Equal("4.7.2", snapshot.Status.InstalledEngineVersion);
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.OpenFolder));
+            Assert.Equal("main", snapshot.Status.Checkout.Branch);
+            Assert.Equal("4.7.2", snapshot.Status.Engine.InstalledVersion);
         }
 
         [Fact]
@@ -108,9 +108,9 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.Snapshot;
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
-            Assert.True(snapshot.IsEnabled(LauncherAction.Play));
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.Contains("clean", snapshot.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("clean", snapshot.Actions.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
         }
 
         [Fact]
@@ -125,8 +125,8 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.Snapshot;
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.Contains("main", snapshot.WhyDisabled(LauncherAction.Update));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("main", snapshot.Actions.WhyDisabled(LauncherAction.Update));
         }
 
         [Fact]
@@ -139,9 +139,9 @@ namespace Launcher.Core.Tests
 
             LauncherSnapshot snapshot = core.Snapshot;
 
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.Contains("operation", snapshot.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
-            Assert.Contains("GitHub Desktop", snapshot.WhyDisabled(LauncherAction.Update));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("operation", snapshot.Actions.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
+            Assert.Contains("GitHub Desktop", snapshot.Actions.WhyDisabled(LauncherAction.Update));
         }
 
         [Fact]
@@ -153,10 +153,10 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.BeginClone();
 
             Assert.Equal(LauncherState.Cloning, snapshot.State);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Play));
-            Assert.False(snapshot.IsEnabled(LauncherAction.Setup));
-            Assert.True(snapshot.IsEnabled(LauncherAction.Diagnostics));
-            Assert.Contains("Clon", snapshot.Reason);
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.Diagnostics));
+            Assert.Contains("Clon", snapshot.Actions.Reason);
         }
 
         [Fact]
@@ -168,8 +168,8 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.BeginEngineInstall();
 
             Assert.Equal(LauncherState.InstallingEngine, snapshot.State);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Play));
-            Assert.Contains("engine", snapshot.Reason.ToLowerInvariant());
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Play));
+            Assert.Contains("engine", snapshot.Actions.Reason.ToLowerInvariant());
         }
 
         [Fact]
@@ -181,8 +181,8 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.BeginUpdateCheck();
 
             Assert.Equal(LauncherState.CheckingForUpdates, snapshot.State);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.Contains("update", snapshot.Reason.ToLowerInvariant());
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("update", snapshot.Actions.Reason.ToLowerInvariant());
         }
 
         [Fact]
@@ -195,14 +195,14 @@ namespace Launcher.Core.Tests
             LauncherSnapshot running = core.MarkRunning();
 
             Assert.Equal(LauncherState.Running, running.State);
-            Assert.False(running.IsEnabled(LauncherAction.Update));
-            Assert.False(running.IsEnabled(LauncherAction.Play));
-            Assert.Contains("GitHub Desktop", running.WhyDisabled(LauncherAction.Update));
+            Assert.False(running.Actions.IsEnabled(LauncherAction.Update));
+            Assert.False(running.Actions.IsEnabled(LauncherAction.Play));
+            Assert.Contains("GitHub Desktop", running.Actions.WhyDisabled(LauncherAction.Update));
             Assert.Equal(LauncherState.Running, core.BeginLaunch().State);
 
             LauncherSnapshot readyAgain = core.CompleteTransient();
             Assert.Equal(LauncherState.Ready, readyAgain.State);
-            Assert.True(readyAgain.IsEnabled(LauncherAction.Update));
+            Assert.True(readyAgain.Actions.IsEnabled(LauncherAction.Update));
         }
 
         [Fact]
@@ -227,16 +227,16 @@ namespace Launcher.Core.Tests
             LauncherSnapshot failed = core.ReportFailure("engine-install", "checksum mismatch");
 
             Assert.Equal(LauncherState.Failed, failed.State);
-            Assert.Equal("4.7.2", failed.Status.InstalledEngineVersion);
+            Assert.Equal("4.7.2", failed.Status.Engine.InstalledVersion);
             Assert.Equal("engine-install", failed.Failure.Step);
-            Assert.False(failed.IsEnabled(LauncherAction.Play));
-            Assert.True(failed.IsEnabled(LauncherAction.Setup));
-            Assert.True(failed.IsEnabled(LauncherAction.Diagnostics));
+            Assert.False(failed.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(failed.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.True(failed.Actions.IsEnabled(LauncherAction.Diagnostics));
 
             LauncherSnapshot resumed = core.ApplyFacts(FactBuilders.Ready());
             Assert.Equal(LauncherState.Ready, resumed.State);
             Assert.Null(resumed.Failure);
-            Assert.True(resumed.IsEnabled(LauncherAction.Play));
+            Assert.True(resumed.Actions.IsEnabled(LauncherAction.Play));
         }
 
         [Fact]
@@ -249,13 +249,13 @@ namespace Launcher.Core.Tests
             LauncherSnapshot first = core.Assess();
             LauncherSnapshot second = core.Assess();
             Assert.Equal(first.State, second.State);
-            Assert.Equal(first.Reason, second.Reason);
+            Assert.Equal(first.Actions.Reason, second.Actions.Reason);
             Assert.Equal(ActionNames(first), ActionNames(second));
 
             LauncherSnapshot clone1 = core.BeginClone();
             LauncherSnapshot clone2 = core.BeginClone();
             Assert.Equal(clone1.State, clone2.State);
-            Assert.Equal(clone1.Reason, clone2.Reason);
+            Assert.Equal(clone1.Actions.Reason, clone2.Actions.Reason);
             Assert.Equal(ActionNames(clone1), ActionNames(clone2));
         }
 

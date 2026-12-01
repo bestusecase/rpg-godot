@@ -47,15 +47,21 @@ observable output is `LauncherSnapshot`:
 - `State` — one of `PrerequisitesMissing`, `SetupNeeded`, `Cloning`,
   `InstallingEngine`, `Ready`, `CheckingForUpdates`, `EngineUpgradeRequired`,
   `Launching`, `Running`, `Failed`.
-- `EnabledActions` / `IsEnabled(action)` — `ChooseFolder`, `Setup`, `Play`,
-  `OpenEditor`, `Update`, `OpenFolder`, `Diagnostics`.
-- `Reason` / `WhyDisabled(action)` — user-facing explanation, including why
-  `Update` is blocked (branch, dirty tree, in-progress operation, running process).
-- `Status` — repository path, branch, clean/dirty, installed and required engine.
+- `Actions` — the state's `Reason`, `EnabledActions` / `IsEnabled(action)`
+  (`ChooseFolder`, `Setup`, `Play`, `OpenEditor`, `Update`, `OpenFolder`,
+  `Diagnostics`), and `WhyDisabled(action)` — user-facing explanation, including
+  why `Update` is blocked (branch, dirty tree, in-progress operation, running
+  process).
+- `Status` — grouped observations: `Checkout` (repository path, branch,
+  clean/dirty, ahead/behind), `Engine` (installed and required versions),
+  `Process` (running flag plus the last command, log, and exit code), and
+  `GitDiscovery`.
 - `Failure` — failed step and message (including the rolling log path) when `Failed`.
-- `RepositorySource` — `None`, `Cloned`, or `Reused`; `RepositoryFolderIsSuggested`
-  marks the un-chosen default so the window shows the one-time picker.
-- `ProgressMessage` / `LogPath` — latest clone update and the log failures point at.
+- `Setup` — `Source` (`None`, `Cloned`, or `Reused`), `FolderIsSuggested`
+  (marks the un-chosen default so the window shows the one-time picker),
+  `ProgressMessage` (latest clone update), and `LogPath` (the log failures point at).
+- `Prerequisite` — `DownloadLabel` / `DownloadUrl` for the optional prerequisite link.
+- `LauncherVersion` — the embedded launcher build version.
 
 Facts come in through `ApplyFacts(LauncherFacts)`. `Assess()` re-derives stable
 states from those facts; `BeginClone`, `BeginEngineInstall`, `BeginUpdateCheck`,
@@ -137,7 +143,7 @@ engine, or a checkout without a configured main scene.
 Engine stdout/stderr are redirected to a fresh per-launch log under
 `%LOCALAPPDATA%\RPG.Godot.Launcher\logs`. The exact command, process id, exit
 code, and log path are appended to the rolling launcher log and exposed through
-`LauncherStatus.GameCommand`, `GameLogPath`, and `GameExitCode`.
+`LauncherStatus.Process.Command`, `Process.LogPath`, and `Process.ExitCode`.
 `RefreshGameProcess()` polls the launcher-started process: while it runs the
 state is `Running` and both Play and Update are disabled; on exit the launcher
 returns to `Ready` with the code and log still recorded. The window polls once a
@@ -200,21 +206,21 @@ re-derives the prerequisite state from it. The window calls it on load; headless
 `--diagnose` calls it too, while `--self-test` keeps the offline initial state.
 The real adapter searches PATH, standard Git for Windows locations, then the
 versioned GitHub Desktop application directory, and reports the source, path,
-and version through `LauncherStatus.GitSummary`. It never bundles or installs
+and version through `LauncherStatus.GitDiscovery.Summary`. It never bundles or installs
 Git. If no usable Git is found, the snapshot stays in `PrerequisitesMissing`,
 setup is disabled (and setup steps refuse to start), and
-`PrerequisiteDownloadLabel` / `PrerequisiteDownloadUrl` carry the GitHub Desktop
+`Prerequisite.DownloadLabel` / `Prerequisite.DownloadUrl` carry the GitHub Desktop
 link so the window can offer it before any download begins.
 
 ## Live status and Open Folder (issue #61)
 
-`LauncherStatus` now carries `AheadBy` / `BehindBy` (both `null` when Git cannot
-report an upstream, with `HasAheadBehind` for a single check) alongside the
-branch, clean/dirty flag, repository path, installed/required engine versions,
-and `LauncherSnapshot.LauncherVersion`. Every disabled action has a sentence
-through `WhyDisabled(action)`: the state's general reason with the action name,
-or a specific reason such as the Update guard's branch/dirty/operation/running
-explanation.
+`LauncherStatus.Checkout` now carries `AheadBy` / `BehindBy` (both `null` when
+Git cannot report an upstream, with `HasAheadBehind` for a single check) alongside
+the branch, clean/dirty flag, and repository path; `Engine` carries the
+installed/required engine versions, and `LauncherSnapshot.LauncherVersion` stays
+top-level. Every disabled action has a sentence through `Actions.WhyDisabled(action)`:
+the state's general reason with the action name, or a specific reason such as the
+Update guard's branch/dirty/operation/running explanation.
 
 `RefreshStatus()` re-reads the checkout through `IGitPort.InspectRepository`
 (read-only) and updates branch, clean/dirty, tracking counts, in-progress
@@ -222,7 +228,7 @@ operation facts, and the committed engine manifest. The window calls it on
 `Activated`, so work done in GitHub Desktop appears without a restart and a
 changed engine pin surfaces `EngineUpgradeRequired`; an in-progress setup is
 left alone and a failure is never silently cleared. `OpenFolder()` asks
-`IShellPort` to open `Status.RepositoryPath` in Explorer only while
+`IShellPort` to open `Status.Checkout.RepositoryPath` in Explorer only while
 `OpenFolder` is enabled; setup and failed states offer it whenever a checkout
 already exists, so a broken setup can still be inspected. The same shell port
 opens the prerequisite download link and the diagnostics log, so no UI code

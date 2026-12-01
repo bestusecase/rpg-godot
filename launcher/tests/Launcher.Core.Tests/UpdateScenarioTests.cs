@@ -79,12 +79,12 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Ready, updated.State);
             Assert.Equal(1, ports.Git.FastForwardCalls);
             Assert.Equal(RepositoryPath, ports.Git.LastFastForwardPath);
-            Assert.Equal((int?)0, updated.Status.BehindBy);
-            Assert.Contains("Fast-forwarded main", updated.ProgressMessage);
+            Assert.Equal((int?)0, updated.Status.Checkout.BehindBy);
+            Assert.Contains("Fast-forwarded main", updated.Setup.ProgressMessage);
             Assert.Contains("Fetching origin", string.Join("|", progress.Values));
             Assert.Contains("update:", LogText(ports));
-            Assert.True(updated.IsEnabled(LauncherAction.Play));
-            Assert.True(updated.IsEnabled(LauncherAction.Update));
+            Assert.True(updated.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(updated.Actions.IsEnabled(LauncherAction.Update));
             AssertNoDestructiveGitOperation(ports);
         }
 
@@ -100,8 +100,8 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
             Assert.Equal(0, ports.Git.FastForwardCalls);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            string reason = snapshot.WhyDisabled(LauncherAction.Update);
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            string reason = snapshot.Actions.WhyDisabled(LauncherAction.Update);
             Assert.Contains("clean", reason.ToLowerInvariant());
             Assert.Contains("GitHub Desktop", reason);
             AssertNoDestructiveGitOperation(ports);
@@ -119,8 +119,8 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
             Assert.Equal(0, ports.Git.FastForwardCalls);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            string reason = snapshot.WhyDisabled(LauncherAction.Update);
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            string reason = snapshot.Actions.WhyDisabled(LauncherAction.Update);
             Assert.Contains("main branch", reason);
             Assert.Contains("GitHub Desktop", reason);
         }
@@ -137,8 +137,8 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
             Assert.Equal(0, ports.Git.FastForwardCalls);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.Contains("main branch", snapshot.WhyDisabled(LauncherAction.Update));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("main branch", snapshot.Actions.WhyDisabled(LauncherAction.Update));
         }
 
         [Fact]
@@ -153,8 +153,8 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
             Assert.Equal(0, ports.Git.FastForwardCalls);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.Contains("Git operation", snapshot.WhyDisabled(LauncherAction.Update));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("Git operation", snapshot.Actions.WhyDisabled(LauncherAction.Update));
         }
 
         [Fact]
@@ -172,8 +172,8 @@ namespace Launcher.Core.Tests
                 new ProgressCapture(), CancellationToken.None);
 
             Assert.Equal(0, ports.Git.FastForwardCalls);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            Assert.Contains("running", snapshot.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("running", snapshot.Actions.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
         }
 
         [Fact]
@@ -189,7 +189,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Ready, snapshot.State);
             Assert.Null(snapshot.Failure);
             Assert.Equal(1, ports.Git.FastForwardCalls);
-            Assert.Contains("already up to date", snapshot.ProgressMessage.ToLowerInvariant());
+            Assert.Contains("already up to date", snapshot.Setup.ProgressMessage.ToLowerInvariant());
         }
 
         [Fact]
@@ -214,8 +214,8 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.Ready, retried.State);
             Assert.Null(retried.Failure);
-            Assert.Equal(RepositoryPath, retried.Status.RepositoryPath);
-            Assert.Equal("main", retried.Status.Branch);
+            Assert.Equal(RepositoryPath, retried.Status.Checkout.RepositoryPath);
+            Assert.Equal("main", retried.Status.Checkout.Branch);
         }
 
         [Fact]
@@ -230,7 +230,7 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
             Assert.Null(snapshot.Failure);
-            Assert.Contains("canceled", snapshot.ProgressMessage.ToLowerInvariant());
+            Assert.Contains("canceled", snapshot.Setup.ProgressMessage.ToLowerInvariant());
             Assert.Contains("update: canceled", LogText(ports));
         }
 
@@ -267,12 +267,12 @@ namespace Launcher.Core.Tests
                 new ProgressCapture(), CancellationToken.None);
 
             Assert.Equal(LauncherState.EngineUpgradeRequired, updated.State);
-            Assert.Equal("4.8.0", updated.Status.RequiredEngineVersion);
-            Assert.Equal("4.7.2", updated.Status.InstalledEngineVersion);
-            Assert.False(updated.IsEnabled(LauncherAction.Play));
-            Assert.False(updated.IsEnabled(LauncherAction.OpenEditor));
-            Assert.True(updated.IsEnabled(LauncherAction.Setup));
-            Assert.Contains("4.8.0", updated.ProgressMessage);
+            Assert.Equal("4.8.0", updated.Status.Engine.RequiredVersion);
+            Assert.Equal("4.7.2", updated.Status.Engine.InstalledVersion);
+            Assert.False(updated.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(updated.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.True(updated.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.Contains("4.8.0", updated.Setup.ProgressMessage);
 
             LauncherSnapshot playPressed = core.Play();
 
@@ -305,9 +305,9 @@ namespace Launcher.Core.Tests
                 new ProgressCapture(), CancellationToken.None);
 
             Assert.Equal(LauncherState.Ready, installed.State);
-            Assert.Equal("4.8.0", installed.Status.InstalledEngineVersion);
-            Assert.True(installed.IsEnabled(LauncherAction.Play));
-            Assert.True(installed.IsEnabled(LauncherAction.OpenEditor));
+            Assert.Equal("4.8.0", installed.Status.Engine.InstalledVersion);
+            Assert.True(installed.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(installed.Actions.IsEnabled(LauncherAction.OpenEditor));
             Assert.Equal(0, ports.Http.DownloadCalls);
             Assert.DoesNotContain(oldEnginePath, string.Join("|", ports.FileSystem.DeletedDirectories));
         }

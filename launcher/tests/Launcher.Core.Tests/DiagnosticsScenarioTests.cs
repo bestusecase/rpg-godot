@@ -163,8 +163,8 @@ namespace Launcher.Core.Tests
             string text = core.BuildDiagnostics().ToText();
 
             Assert.Null(initialized.Failure);
-            Assert.Equal(ports.FileSystem.DefaultRepositoryFolder, initialized.Status.RepositoryPath);
-            Assert.True(initialized.RepositoryFolderIsSuggested);
+            Assert.Equal(ports.FileSystem.DefaultRepositoryFolder, initialized.Status.Checkout.RepositoryPath);
+            Assert.True(initialized.Setup.FolderIsSuggested);
             Assert.Contains(ports.FileSystem.DefaultRepositoryFolder, text);
             Assert.Contains("== Log ==", text);
             Assert.Contains("log unavailable", text);

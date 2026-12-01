@@ -59,12 +59,12 @@ namespace Launcher.Core.Tests
             LauncherSnapshot restored = core.Rehydrate();
 
             Assert.Equal(LauncherState.Ready, restored.State);
-            Assert.True(restored.IsEnabled(LauncherAction.Play));
-            Assert.True(restored.IsEnabled(LauncherAction.OpenEditor));
-            Assert.True(restored.IsEnabled(LauncherAction.Update));
-            Assert.True(restored.IsEnabled(LauncherAction.OpenFolder));
-            Assert.Equal("4.7.2", restored.Status.RequiredEngineVersion);
-            Assert.Equal("4.7.2", restored.Status.InstalledEngineVersion);
+            Assert.True(restored.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(restored.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.True(restored.Actions.IsEnabled(LauncherAction.Update));
+            Assert.True(restored.Actions.IsEnabled(LauncherAction.OpenFolder));
+            Assert.Equal("4.7.2", restored.Status.Engine.RequiredVersion);
+            Assert.Equal("4.7.2", restored.Status.Engine.InstalledVersion);
             Assert.Equal(1, ports.Git.InspectCalls);
             Assert.Equal(0, ports.Http.DownloadCalls);
             Assert.Contains("verify-version", string.Join("|", ports.Operations));
@@ -79,10 +79,10 @@ namespace Launcher.Core.Tests
             LauncherSnapshot restored = core.Rehydrate();
 
             Assert.Equal(LauncherState.SetupNeeded, restored.State);
-            Assert.Equal("4.7.2", restored.Status.RequiredEngineVersion);
-            Assert.True(restored.IsEnabled(LauncherAction.Setup));
-            Assert.True(restored.IsEnabled(LauncherAction.OpenFolder));
-            Assert.False(restored.IsEnabled(LauncherAction.Play));
+            Assert.Equal("4.7.2", restored.Status.Engine.RequiredVersion);
+            Assert.True(restored.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.True(restored.Actions.IsEnabled(LauncherAction.OpenFolder));
+            Assert.False(restored.Actions.IsEnabled(LauncherAction.Play));
             Assert.Equal(0, ports.Http.DownloadCalls);
         }
 
@@ -97,8 +97,8 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.SetupNeeded, restored.State);
             Assert.Null(restored.Failure);
-            Assert.True(string.IsNullOrEmpty(restored.Status.RequiredEngineVersion));
-            Assert.False(restored.IsEnabled(LauncherAction.OpenFolder));
+            Assert.True(string.IsNullOrEmpty(restored.Status.Engine.RequiredVersion));
+            Assert.False(restored.Actions.IsEnabled(LauncherAction.OpenFolder));
             Assert.Null(ports.FileSystem.LastManifestPath);
             Assert.Equal(0, ports.Http.DownloadCalls);
         }

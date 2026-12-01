@@ -35,8 +35,8 @@ namespace Launcher.Core.Tests
             LauncherSnapshot playing = core.Play();
 
             Assert.Equal(LauncherState.Running, playing.State);
-            Assert.Equal("feat/launcher-play", playing.Status.Branch);
-            Assert.True(playing.Status.IsGameOrEditorRunning);
+            Assert.Equal("feat/launcher-play", playing.Status.Checkout.Branch);
+            Assert.True(playing.Status.Process.IsRunning);
             Assert.Equal(1, ports.Processes.LaunchCalls);
 
             GameLaunchRequest request = ports.Processes.LastLaunchRequest;
@@ -88,8 +88,8 @@ namespace Launcher.Core.Tests
             // and the engine's own output is redirected to the per-launch log.
             Assert.Contains(ports.Processes.LastLaunchRequest.Command, LogText(ports));
             Assert.Contains(GameLogPath, LogText(ports));
-            Assert.Equal(ports.Processes.LastLaunchRequest.Command, playing.Status.GameCommand);
-            Assert.Equal(GameLogPath, playing.Status.GameLogPath);
+            Assert.Equal(ports.Processes.LastLaunchRequest.Command, playing.Status.Process.Command);
+            Assert.Equal(GameLogPath, playing.Status.Process.LogPath);
         }
 
         [Fact]
@@ -111,16 +111,16 @@ namespace Launcher.Core.Tests
             LauncherSnapshot exited = core.RefreshGameProcess();
 
             Assert.Equal(LauncherState.Ready, exited.State);
-            Assert.False(exited.Status.IsGameOrEditorRunning);
-            Assert.Equal((int?)134, exited.Status.GameExitCode);
-            Assert.Equal(command, exited.Status.GameCommand);
-            Assert.Equal(GameLogPath, exited.Status.GameLogPath);
-            Assert.Contains("134", exited.ProgressMessage);
-            Assert.Contains(GameLogPath, exited.ProgressMessage);
+            Assert.False(exited.Status.Process.IsRunning);
+            Assert.Equal((int?)134, exited.Status.Process.ExitCode);
+            Assert.Equal(command, exited.Status.Process.Command);
+            Assert.Equal(GameLogPath, exited.Status.Process.LogPath);
+            Assert.Contains("134", exited.Setup.ProgressMessage);
+            Assert.Contains(GameLogPath, exited.Setup.ProgressMessage);
             Assert.Contains("134", LogText(ports));
             Assert.Contains("exit", LogText(ports).ToLowerInvariant());
-            Assert.True(exited.IsEnabled(LauncherAction.Play));
-            Assert.True(exited.IsEnabled(LauncherAction.Update));
+            Assert.True(exited.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(exited.Actions.IsEnabled(LauncherAction.Update));
         }
 
         [Fact]
@@ -135,9 +135,9 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Running, first.State);
             Assert.Equal(LauncherState.Running, duplicate.State);
             Assert.Equal(1, ports.Processes.LaunchCalls);
-            Assert.False(duplicate.IsEnabled(LauncherAction.Play));
-            Assert.False(duplicate.IsEnabled(LauncherAction.Update));
-            Assert.Contains("running", duplicate.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
+            Assert.False(duplicate.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(duplicate.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("running", duplicate.Actions.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
 
             ports.Processes.GameHasExited = true;
             ports.Processes.GameExitCode = 0;
@@ -164,7 +164,7 @@ namespace Launcher.Core.Tests
             Assert.Contains("Setup", missing.Failure.Message);
             Assert.Contains(LauncherLogPath, missing.Failure.Message);
             Assert.Equal(0, noManifest.Processes.LaunchCalls);
-            Assert.False(missing.IsEnabled(LauncherAction.Play));
+            Assert.False(missing.Actions.IsEnabled(LauncherAction.Play));
 
             // An engine that no longer reports the pinned version is refused
             // even when setup previously completed.

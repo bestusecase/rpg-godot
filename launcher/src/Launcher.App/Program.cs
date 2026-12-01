@@ -59,10 +59,10 @@ namespace Launcher.App
                 // and therefore cannot assert the missing-Git state.
                 ok &= Check("core reports a state", snapshot.State == LauncherState.PrerequisitesMissing);
                 ok &= Check("prerequisites gate offers only diagnostics",
-                    snapshot.EnabledActions.Count == 1
-                    && snapshot.IsEnabled(LauncherAction.Diagnostics));
+                    snapshot.Actions.EnabledActions.Count == 1
+                    && snapshot.Actions.IsEnabled(LauncherAction.Diagnostics));
             }
-            ok &= Check("state has a user-facing reason", !string.IsNullOrWhiteSpace(snapshot.Reason));
+            ok &= Check("state has a user-facing reason", !string.IsNullOrWhiteSpace(snapshot.Actions.Reason));
             ok &= Check("launcher version is embedded", !string.IsNullOrWhiteSpace(core.LauncherVersion));
 
             DiagnosticsReport report = core.BuildDiagnostics();

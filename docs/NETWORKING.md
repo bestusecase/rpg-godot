@@ -10,7 +10,10 @@ reconciliation, and HUD presence for the local character and teammates.
 Issue #83 makes melee swings, damage, and death server-authoritative. Issue #84
 extends the same authority to basic bow arrows: the server owns the projectile
 actor, travel, cover, first hit, damage, and per-weapon cooldowns, while clients
-render smooth tracers and reconcile presentation-only hit feedback.
+render smooth tracers and reconcile presentation-only hit feedback. Issue #86
+extends that contract to every bow skill and to Arrow Storm: shared cooldowns and
+charges, status effects, server-owned storm ticks/lifetime/cleanup, local aiming
+with server validation, and client-side cosmetic storm arrows.
 Authenticated character entry and durable state persistence land in issue #95;
 issue #89 adds the disconnect grace window and single-use ephemeral reconnect;
 issue #96 replays offline progression from absolute server-time timestamps.
@@ -603,6 +606,96 @@ smooth tracer sampling, and hit/expiry/disconnect cleanup:
 
 ```sh
 godot --headless --path . res://tests/projectile_smoke.tscn
+```
+
+## Authoritative bow skills and Arrow Storm
+
+Issue #86 keeps the same input contract for the full bow kit. The client still
+sends only movement, look, and button intent; it never sends a skill cooldown, a
+charge value, a storm position, a tick, or damage. The authoritative body runs
+the skill phase machine for Evasive Shot, Triple Volley, Concussive Shot, and
+Charged Shot, owns the cooldown spend and the charge time, spawns every skill
+arrow through the #84 projectile path, and applies damage, stun, knockback,
+death, and cooldowns on the server. Concussive status effects therefore reach
+every client through the same reliable `damage`/`death` events as any other hit.
+
+The player actor record gains three additive objects so presentation can mirror
+the authoritative state without owning gameplay rules:
+
+```json
+{"actor_id":14,"kind":"player", ...,
+ "skills":[
+   {"slot":0,"id":"evasive_shot","behavior":5,"cooldown_ms":4000,
+    "remaining_ms":0,"radius":2.4,"storm_radius":5.0,"cast_range":30.0},
+   {"slot":2,"id":"arrow_storm","behavior":8,"cooldown_ms":14000,
+    "remaining_ms":3200,"radius":2.4,"storm_radius":5.0,"cast_range":30.0}
+ ],
+ "dodge":{"charges":1,"max":2,"recharge_ratio":0.4,
+          "recharge_ms":1600,"gate_ms":0},
+ "cast":{"kind":"skill","slot":4,"id":"charged_shot","behavior":7,
+         "phase":1,"phase_name":"charge","timer_ms":540}}
+```
+
+`skills` is the active weapon's ordered skill set; `remaining_ms` is the server
+cooldown at record time. `dodge` is the shared charge resource and gate.
+`cast` is present only while a skill or storm aim is in progress, so a client can
+animate the server's Charged Shot charge without running a second rules engine.
+All three are optional: a protocol-1 client that does not know them ignores
+them, and an older server simply omits them.
+
+The client mirror (`ClientSkills`) may spend a predicted cooldown on the input
+edge so the hotbar reacts immediately. Every subsequent authoritative actor
+record corrects that prediction; a second press inside the cooldown is counted
+as a rejected prediction and never produces a local cast. The server's cooldown
+check remains the only gate, so a lying or delayed client cannot cast early.
+
+Arrow Storm keeps the same authority and adds two reliable combat events. The
+zone is world-owned by the server, which assigns its stable actor id and its
+absolute lifetime before the event is sent:
+
+```json
+{"t":"combat_event","ch":"reliable","event":"storm","actor_id":52,
+ "attacker":14,"content_id":"arrow_storm","pos":[44.75,0.0,9.48],
+ "radius":5.0,"duration_ms":5000,"tick_interval_ms":500,
+ "tick_damage":14.0,"ticks_total":10,"tick":4622}
+{"t":"combat_event","ch":"reliable","event":"storm_tick","actor_id":52,
+ "attacker":14,"swing_id":91,"tick_index":3,"ticks_total":10,
+ "hits":[{"actor_id":9,"health":44.0}],"tick":4624}
+```
+
+`storm` is the reliable placement and carries the authoritative geometry and
+cadence; the actor's `spawn` event precedes it and its record repeats `radius`,
+`caster`, `duration_ms`, `remaining_ms`, `tick_interval_ms`, `tick_damage`,
+`ticks_total`, and `ticks_done` in every snapshot and world state. Each applied
+tick emits `storm_tick` after the per-target `damage`/`death` events, with a
+stable `swing_id` allocated independently of the caster's melee or arrow swing.
+Overlapping storms therefore cannot suppress each other's damage, and duplicate
+or replayed reports are counted and ignored.
+
+The zone's ticks, damage, and lifetime are exhausted by the authoritative
+fixed-step simulation. On expiry the server unregisters the actor and broadcasts
+one reliable `despawn`, exactly like an arrow or enemy; a disconnect or character
+switch retires the connection's still-active zones. A late joiner receives the
+live zone in the normal `world_state` actor set. Clients draw the zone from the
+replicated record and spawn falling-arrow particles locally; those particles are
+cosmetic only and never enter the registry, collide, or deal damage.
+
+Aiming is local so it never waits for a round trip. On the storm input edge the
+client (`ClientStormAim`) starts its own marker, intersects the look ray with the
+ground plane, and draws the predicted zone. The attack edge creates a
+presentation-only placement. The reliable `storm` event confirms it, records the
+positional correction, and the authoritative zone then replaces the prediction.
+Pressing the storm skill again, jumping, dodging, or cancelling the UI ends the
+local aim; the client also sends one skill edge so the server-side aim cancels in
+the same command stream.
+
+The focused two-client scenario covers all four bow skills, shared damage and
+concussive status, server-owned cooldowns and charge phase, authoritative storm
+placement/ticks/lifetime/cleanup, replicated dodge charges, prediction
+correction, both clients rendering the same zone, and disconnect cleanup:
+
+```sh
+godot --headless --path . res://tests/bow_skills_smoke.tscn
 ```
 
 ## Co-op enemy targeting

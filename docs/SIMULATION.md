@@ -84,6 +84,12 @@ staging verbs (`stage_at_post`, `force_target`, `force_state`,
   storm a stable `actor_id` and replicates them in world state, reliable actor
   events, and snapshots. The simulation itself never depends on network IDs;
   see [`NETWORKING.md`](NETWORKING.md).
+- Bow skill casts and Arrow Storm zones always run on the authoritative body,
+  including cooldowns, dodge charges, the Charged Shot charge phase, storm
+  ticks, damage, status effects, lifetime, and cleanup. The online client keeps
+  aim/storm-aim local for responsiveness, mirrors cooldown/charge data from the
+  actor record, and renders the same replicated zone plus cosmetic falling
+  arrows; it never resolves a cast, tick, or damage value.
 - A restored character body replays offline progression before it spawns.
   `PlayerCharacter.apply_persistent_state` receives the absolute server time,
   keeps skill cooldowns and the dodge gate at their stored deadlines, refills

@@ -102,6 +102,12 @@ namespace Launcher.App
                 new GitPort(),
                 new HttpPort(),
                 new FileSystemPort(),
+                new SettingsPort(),
+                new RollingLogPort(),
+                new RepositoryFilesPort(),
+                new EngineCachePort(),
+                new GameLogPort(),
+                new StorageDiagnosticsPort(),
                 new ProcessPort(),
                 new ShellPort());
         }

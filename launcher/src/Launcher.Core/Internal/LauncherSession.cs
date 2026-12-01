@@ -54,7 +54,7 @@ namespace Launcher.Core.Internal
         {
             try
             {
-                Ports.FileSystem.AppendLog(DateTime.Now.ToString("s") + " " + message);
+                Ports.RollingLog.AppendLog(DateTime.Now.ToString("s") + " " + message);
             }
             catch
             {
@@ -66,7 +66,7 @@ namespace Launcher.Core.Internal
         {
             get
             {
-                try { return Ports.FileSystem.LogPath ?? string.Empty; }
+                try { return Ports.RollingLog.LogPath ?? string.Empty; }
                 catch { return string.Empty; }
             }
         }
@@ -76,7 +76,7 @@ namespace Launcher.Core.Internal
             string folder = null;
             try
             {
-                folder = Ports.FileSystem.GetDefaultRepositoryFolder();
+                folder = Ports.Settings.GetDefaultRepositoryFolder();
             }
             catch
             {

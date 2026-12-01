@@ -33,7 +33,7 @@ namespace Launcher.Core.Internal
             string saved = null;
             try
             {
-                saved = _session.Ports.FileSystem.ReadRepositoryFolderSetting();
+                saved = _session.Ports.Settings.ReadRepositoryFolderSetting();
             }
             catch
             {
@@ -83,7 +83,7 @@ namespace Launcher.Core.Internal
 
             try
             {
-                _session.Ports.FileSystem.WriteRepositoryFolderSetting(chosen);
+                _session.Ports.Settings.WriteRepositoryFolderSetting(chosen);
             }
             catch (Exception ex)
             {
@@ -158,7 +158,7 @@ namespace Launcher.Core.Internal
                     string manifest;
                     try
                     {
-                        manifest = _session.Ports.FileSystem.ReadEngineManifest(folder);
+                        manifest = _session.Ports.RepositoryFiles.ReadEngineManifest(folder);
                     }
                     catch (Exception ex)
                     {

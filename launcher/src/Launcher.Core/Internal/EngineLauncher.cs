@@ -90,9 +90,9 @@ namespace Launcher.Core.Internal
                 // folder name comes from a parsed version, never raw text.
                 EngineVersion installedVersion = EngineVersion.Parse(
                     _session.Facts.InstalledEngineVersion);
-                string versionPath = _session.Ports.FileSystem.EngineInstallPath(
+                string versionPath = _session.Ports.EngineCache.EngineInstallPath(
                     installedVersion);
-                executable = _session.Ports.FileSystem.EngineExecutablePath(
+                executable = _session.Ports.EngineCache.EngineExecutablePath(
                     versionPath, executableName);
             }
             catch (Exception ex)
@@ -123,7 +123,7 @@ namespace Launcher.Core.Internal
             string logPath;
             try
             {
-                logPath = _session.Ports.FileSystem.CreateGameLogPath();
+                logPath = _session.Ports.GameLogs.CreateGameLogPath();
             }
             catch (Exception ex)
             {
@@ -150,7 +150,7 @@ namespace Launcher.Core.Internal
                 string scene;
                 try
                 {
-                    scene = _session.Ports.FileSystem.ReadMainScene(
+                    scene = _session.Ports.RepositoryFiles.ReadMainScene(
                         _session.Facts.RepositoryPath);
                 }
                 catch (Exception ex)

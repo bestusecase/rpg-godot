@@ -119,6 +119,12 @@ class ReconnectReservation:
 @export var tls_cert_path := ""
 @export var tls_key_path := ""
 
+## Loopback-only diagnostics listener. Disabled at `-1`; `0` asks the operating
+## system for an ephemeral port. It answers a read-only JSON `status` command
+## and never exposes a gameplay or control RPC.
+@export var admin_bind_address := "127.0.0.1"
+@export var admin_port := -1
+
 ## Disconnect grace. A dropped character keeps its admission slot and stable
 ## actor ID for exactly this long. The product default is ten seconds; tests may
 ## shorten it to keep persistence scenarios fast.
@@ -164,6 +170,12 @@ var actors := ActorRegistry.new()
 var combat := CombatAuthority.new()
 
 var _tcp: TCPServer
+var _admin := GameAdminSocket.new()
+var _started_at_ms := 0
+## Wall-clock completion of the most recent successful durable write. Autosave
+## telemetry is advisory diagnostics; durable state remains the database.
+var _last_character_save_at_ms := 0
+var _last_town_save_at_ms := 0
 var _tls_options: TLSOptions
 var _tls_certificate: X509Certificate
 var _tls_key: CryptoKey
@@ -284,6 +296,8 @@ func start(config: Dictionary = {}) -> Error:
 	)
 	tls_cert_path = str(config.get("tls_cert", tls_cert_path))
 	tls_key_path = str(config.get("tls_key", tls_key_path))
+	admin_bind_address = str(config.get("admin_bind", admin_bind_address))
+	admin_port = int(config.get("admin_port", admin_port))
 	reconnect_grace_ms = maxi(
 		0, int(config.get("reconnect_grace_ms", reconnect_grace_ms))
 	)
@@ -317,6 +331,25 @@ func start(config: Dictionary = {}) -> Error:
 		return listen_error
 
 	_actual_port = _tcp.get_local_port()
+	if admin_port >= 0:
+		if not GameAdminSocket.is_loopback_bind(admin_bind_address):
+			printerr(
+				"SERVER CONFIG FAIL: admin listener %q must be loopback"
+				% admin_bind_address
+			)
+			_tcp.stop()
+			_tcp = null
+			return ERR_INVALID_PARAMETER
+		var admin_error := _admin.start(admin_bind_address, admin_port)
+		if admin_error != OK:
+			printerr(
+				"SERVER CONFIG FAIL: could not listen on admin %s:%d (%s)"
+				% [admin_bind_address, admin_port, error_string(admin_error)]
+			)
+			_tcp.stop()
+			_tcp = null
+			return admin_error
+	_started_at_ms = _now_ms()
 	if server_id.is_empty():
 		server_id = "godot:%d" % _actual_port
 	_running = true
@@ -357,6 +390,7 @@ func stop() -> void:
 	_reservations.clear()
 	_reservation_by_slot.clear()
 	_disconnect_simulation_signals()
+	_admin.stop()
 	if _tcp != null:
 		_tcp.stop()
 		_tcp = null
@@ -387,6 +421,9 @@ func _physics_process(delta: float) -> void:
 	# Pick up actors spawned by the simulation before building this tick's
 	# snapshot, and announce every reliable spawn/death/despawn first.
 	_sync_actors()
+	# Answer loopback diagnostics independently of gameplay. The socket is
+	# disabled unless the operator asked for it.
+	_admin.poll(Time.get_ticks_msec(), Callable(self, "_admin_status"))
 	if _sessions.is_empty():
 		return
 	_snapshot_accumulator += delta
@@ -1142,6 +1179,7 @@ func _save_character(connection: Connection, explicit: bool) -> void:
 			connection.death_state = state.duplicate(true)
 			connection.death_captured_ms = connection.entered_ms
 	_metrics["character_saves"] = int(_metrics["character_saves"]) + 1
+	_last_character_save_at_ms = _now_ms()
 	if explicit:
 		_send(connection, NetProtocol.character_saved(true, _character_identity(connection)))
 
@@ -1578,6 +1616,7 @@ func _save_town_state() -> Dictionary:
 	_town_last_save_ms = Time.get_ticks_msec()
 	_town_save_retry_at_ms = 0
 	_metrics["town_saves"] = int(_metrics["town_saves"]) + 1
+	_last_town_save_at_ms = _now_ms()
 	return result
 
 
@@ -2561,11 +2600,63 @@ func _configure_tls() -> String:
 	return ""
 
 
+## Unix-epoch milliseconds from the system clock. Durable telemetry uses wall
+## time so an external operator can compare it with its own clock.
+func _now_ms() -> int:
+	return int(Time.get_unix_time_from_system() * 1000.0)
+
+
+## Payload served by the loopback admin socket. It is the same document the
+## SERVER READY line prints, so there is one status contract.
+func _admin_status() -> Dictionary:
+	return describe()
+
+
+func _content_description() -> Dictionary:
+	if simulation == null or simulation.content == null:
+		return {
+			"status": "unavailable",
+			"version": "",
+			"schema_version": 0,
+			"source_commit": "",
+			"error": simulation.content_error if simulation != null else "no simulation",
+		}
+	return {
+		"status": "ok",
+		"version": simulation.content.content_version,
+		"schema_version": simulation.content.content_schema_version,
+		"source_commit": simulation.content.source_commit,
+		"error": simulation.content_error,
+	}
+
+
+## Autosave cadences and the newest successful write. The absence of a write
+## is reported as zero rather than invented as healthy; the ops CLI combines
+## this with the connected-player count and the live lease rows.
+func _autosave_description() -> Dictionary:
+	return {
+		"character_interval_ms": AUTOSAVE_MS,
+		"town_interval_ms": TOWN_AUTOSAVE_MS,
+		"last_character_save_at_ms": _last_character_save_at_ms,
+		"last_town_save_at_ms": _last_town_save_at_ms,
+		"character_saves": int(_metrics.get("character_saves", 0)),
+		"town_saves": int(_metrics.get("town_saves", 0)),
+		"town_pending": _town_save_pending,
+		"town_in_flight": _town_save_in_flight,
+	}
+
+
 ## Stable diagnostics for the ready line and tests. Used by CI and operations.
 func describe() -> Dictionary:
 	return {
 		"bind": bind_address,
 		"port": _actual_port if _actual_port > 0 else port,
+		"pid": OS.get_process_id(),
+		"started_at_ms": _started_at_ms,
+		"uptime_ms": maxi(0, _now_ms() - _started_at_ms) if _started_at_ms > 0 else 0,
+		"admin": _admin.describe(),
+		"content": _content_description(),
+		"autosave": _autosave_description(),
 		"tls": _tls_options != null,
 		"tls_mode": _tls_mode,
 		"protocol": NetProtocol.PROTOCOL_VERSION,

@@ -55,6 +55,10 @@ func _parse_args() -> Dictionary:
 			config["tls_cert"] = argument.substr("--tls-cert=".length())
 		elif argument.begins_with("--tls-key="):
 			config["tls_key"] = argument.substr("--tls-key=".length())
+		elif argument.begins_with("--admin-port="):
+			config["admin_port"] = int(argument.substr("--admin-port=".length()))
+		elif argument.begins_with("--admin-bind="):
+			config["admin_bind"] = argument.substr("--admin-bind=".length())
 		elif argument.begins_with("--handshake-timeout="):
 			config["handshake_timeout"] = float(
 				argument.substr("--handshake-timeout=".length())

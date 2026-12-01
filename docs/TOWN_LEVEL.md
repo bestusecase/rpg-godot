@@ -1,10 +1,10 @@
 # Coastal Town
 
 The project's default level is a seeded coastal town blockout. It is a combat
-slice dressed as a settlement: an occupying force holds four districts, and
-killing all thirteen enemies shows **AREA CLEARED**. Falling into the harbour
-shows **YOU DIED**. Both end screens accept `R` to restart the town in
-place without pausing or reloading the shared simulation.
+slice dressed as a settlement: an occupying force holds four district
+identities, and killing all fifteen enemies shows **AREA CLEARED**. Falling into
+the harbour shows **YOU DIED**. Both end screens accept `R` to restart the town
+in place without pausing or reloading the shared simulation.
 
 Run it with `./run.sh`. The original arena remains available directly:
 
@@ -24,17 +24,18 @@ variation, so the same seed produces the same town.
 
 | Area | Contents |
 |---|---|
-| Central plaza | Animated fountain, lamps, and the plaza garrison |
-| Market street | Nine awned stalls and three grunts, one posted forward as a scout |
+| Central plaza | Animated fountain, lamps, and the summoner boss with two grunts |
+| Market street | Nine awned stalls, two dagger skirmishers, one archer, and one grunt |
 | Training yard | Three-sided practice yard, friendly blob, and three refilling dummies |
 | Towers | Two 8.5 m towers with exterior switchback stairs to parapets |
-| Docks | Two piers over the water, two grunts, and a brute |
-| Fields | Tree strip, crop rows, two grunts, and a brute |
+| Docks | Two piers over the water, an archer, two grunts, and a brute |
+| Fields | Tree strip, crop rows, an archer, a dagger skirmisher, a grunt, and a brute |
 | Streets | Thirty pastel and terracotta houses with prism roofs |
 
 The player spawns at the east gate, 18 m from the nearest enemy and well clear
-of the water. One market grunt is posted forward on the east approach as the
-first fight; the other two hold the stall street together.
+of the water. A market dagger skirmisher is posted forward on the east approach
+as the first fight; the rest of the market mixes a second dagger, an archer, and
+a grunt.
 
 North of the spawn is a three-sided training yard with a friendly blob and
 three static dummies. The dummies keep a health bar that drains under attack
@@ -43,17 +44,22 @@ and are always available.
 
 ## Occupying force
 
-| District | Grunts | Brutes | Posts |
-|---|---|---|---|
-| Plaza | 3 | 1 | Around the fountain |
-| Market | 3 | 0 | One forward scout, two along the stall street |
-| Docks | 2 | 1 | Piers and waterfront |
-| Fields | 2 | 1 | Tree strip |
-| **Total** | **10** | **3** | 13 leashed posts |
+| District | Grunts | Brutes | Daggers | Archers | Summoners | Posts |
+|---|---|---|---|---|---|---|
+| Plaza | 2 | 0 | 0 | 0 | 1 | Around the fountain |
+| Market | 1 | 0 | 2 | 1 | 0 | Forward scout and stall street |
+| Docks | 2 | 1 | 0 | 1 | 0 | Piers, waterfront, and cargo lane |
+| Fields | 1 | 1 | 1 | 1 | 0 | Tree strip and crop rows |
+| **Total** | **6** | **2** | **3** | **3** | **1** | **15 posts** |
 
-Grunts and brutes keep the arena's stats, attack timings, stun rules, and
-carry rules, resolved from the validated `grunt` and `brute` content IDs. Each
-enemy is leashed to the position where it spawned.
+Every enemy reads its stats, awareness timings, behaviour, and procedural props
+from a validated stable-ID `EnemyTunables` resource (`grunt`, `brute`, `dagger`,
+`archer`, `summoner`). There is no hard post leash: an engaged enemy keeps
+chasing while it has line of sight and gives up only after three seconds without
+it. The summoner flees rather than melees, summons a dagger skirmisher every five
+seconds while engaged up to four living minions, and lobs slow orbs between
+summons. Surviving minions count toward the clear and remain after the summoner
+dies. A reset removes every summoned body and restores the initial roster.
 
 ## Architecture
 
@@ -93,9 +99,11 @@ godot --headless --path . res://tests/combat_smoke.tscn
 ```
 
 The town smoke test covers a clean headless load, the safe spawn, the fountain
-animation, all thirteen enemies and their stats, the blob and three refilling
-dummies, camera collision at a house wall, navmesh paths from every leash post
-to the plaza, navmesh paths from
+animation, the fifteen-enemy roster and its district composition, procedural
+archetype props, archer kiting/telegraph/cover, dagger pressure and durability,
+the summoner cap and orb pressure, summoned minions counting toward the clear,
+the blob and three refilling dummies, camera collision at a house wall, navmesh
+paths from every post to the plaza, navmesh paths from
 street level to both tower parapets, the absence of walkable navmesh in the
 water, AREA CLEARED on a full clear, YOU DIED after falling into the harbour,
 the zero-player headless tick/reset path, and R restarting the town

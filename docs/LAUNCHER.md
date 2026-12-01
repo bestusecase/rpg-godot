@@ -4,8 +4,9 @@ The native player launcher is a standard-library Go shell that ships as a
 single executable for Windows and Linux. It owns the player-facing navigation
 scaffold, registration/verification/resend, password reset, and login/logout
 against the auth API, the private local session file, and the token handoff that
-starts Godot. Remembered credentials, self-update, and signed release
-verification are deliberately later issues.
+starts Godot. Remembered passwords are opt-in and live only in the operating
+system credential store; self-update and signed release verification are
+deliberately later issues.
 
 The existing C# launcher under `launcher/` remains active and untouched. This
 document covers only `player-launcher/`.
@@ -17,6 +18,7 @@ player-launcher (Go)
   internal/shell      GUI-independent screen and transition model
   internal/auth       HTTP client for accounts, login, sessions, game tokens
   internal/session    private per-user opaque session file (0600)
+  internal/credential opt-in OS credential store (Credential Manager / Secret Service)
   internal/handoff    random token, private descriptor, loopback TCP server
   internal/launcher   starts Godot, waits for the handoff, reaps the child
   internal/app        CLI rendering, account/session commands, self-test, `run`
@@ -81,11 +83,18 @@ printf '%s\n' "$NEW_PASSWORD" | player-launcher reset-password \
   --token "$RESET_CODE"
 
 # Login reads the password from stdin and saves the opaque session.
+# --remember-password is opt-in; it also stores the login in the OS credential
+# store after a successful sign-in.
 printf '%s\n' "$PASSWORD" | player-launcher login \
   --auth-url https://auth.example.com \
-  --email player@example.com
+  --email player@example.com \
+  --remember-password
 
-# Logout revokes the session and removes the local session file.
+# Forget the remembered password. The action is idempotent.
+player-launcher credential forget
+
+# Logout revokes the session, removes the local session file, and forgets any
+# remembered password.
 player-launcher logout
 ```
 
@@ -119,6 +128,35 @@ expiry has passed, when the file is malformed, or when the service answers the
 game-token exchange with HTTP 401 or 403. In each case it deletes the local
 session file and prints a `login required` prompt instead of retrying a dead
 token or launching the game unauthenticated.
+
+### Remembered password
+
+Remembering is opt-in and off by default. `login` without
+`--remember-password` does not store the password and revokes any older saved
+credential, so leaving the flag out is the explicit "do not remember" choice.
+
+With `--remember-password`, a successful login stores one record for the
+operating-system user: the account email, the auth base URL, and the password.
+The record goes only into the platform credential store:
+
+- **Windows**: Credential Manager through `CredWriteW`/`CredReadW`/
+  `CredDeleteW` as a generic credential for the current user.
+- **Linux**: the Secret Service through `secret-tool`. The secret is written to
+  `secret-tool`'s standard input; its arguments carry only the fixed `service`
+  and `purpose` attributes. If `secret-tool` or the Secret Service is
+  unavailable, the login still succeeds and prints a clear warning instead of
+  falling back to a plaintext file.
+
+No plaintext credential file is ever created. `credential forget` and `logout`
+delete the entry, and both are idempotent when nothing is saved. Logging in
+again without `--remember-password` also deletes it.
+
+When `run --mode online` has no usable saved session, it signs in with the
+remembered password and saves a fresh opaque session. If the service rejects
+that password, the launcher removes the stale entry and exits with a
+`login required` prompt that names the login command. It never hangs and never
+starts the game unauthenticated. The password is not written to launcher output,
+the session file, child arguments, or the child environment.
 
 `forgot-password` always prints the same accepted message whether or not the
 address is registered, because the server response is deliberately generic.
@@ -279,9 +317,12 @@ Residual risks:
 - A hard crash or forced kill can leave the descriptor until the OS cleans its
   temp directory. The token expires after the TTL and the listener dies with
   the process, so the file alone cannot complete a handshake.
-- Remembered-password storage in the OS credential store and release-signature
-  verification are separate follow-up issues. The launcher never stores the
-  password itself.
+- Remembered passwords are available only when the player opts in. They are held
+  by Windows Credential Manager or the Linux Secret Service and protected by
+  the operating-system user profile; the launcher adds no plaintext file of its
+  own. A same-user process can still ask the credential store for the item, so
+  the OS user boundary remains the trust boundary. Release-signature
+  verification is a separate follow-up issue.
 
 ## Tests and builds
 
@@ -310,6 +351,14 @@ session-file modes, no password or token leakage, login-required behavior for
 `run --mode online`, and that offline runs never consult the session file. They
 also prove a 401/403 session rejection or local expiry clears the saved file and
 prompts for login.
+
+Remembered-password tests use an in-memory `credential.Store` and assert the
+opt-in default, save/load/revoke, idempotent forget, store-failure warnings,
+auto-login fallback, and stale-credential clearing. They also assert the
+password never appears in launcher output or in the fake store's call log. A
+Linux credential-store test runs a fake `secret-tool` that records its
+arguments, proving the secret travels only on standard input, and covers a
+missing binary and an unavailable Secret Service.
 
 Account command tests run the CLI against an `httptest` fake auth API. They
 assert the exact request body, success and delayed-email output, join-code,

@@ -91,6 +91,21 @@ func _load_content() -> void:
 		)
 		return
 
+	# Every player slot is armed from these IDs before _ready. Checking the
+	# loadout here keeps a pack that lacks a weapon or its skill set from
+	# spawning half-configured actors.
+	var default_loadout := registry.resolve_weapon_loadout(
+		PlayerCharacter.DEFAULT_WEAPON_IDS,
+		String(PlayerCharacter.DEFAULT_ACTIVE_WEAPON_ID)
+	)
+	if not default_loadout.is_valid():
+		content_error = "invalid default weapon loadout:\n%s" % default_loadout.error_text()
+		push_error(
+			"LevelSimulation: content pack cannot arm player slots; actors were not spawned:\n%s"
+			% default_loadout.error_text()
+		)
+		return
+
 	content = registry
 
 
@@ -175,6 +190,16 @@ func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := t
 	body.player_slot = slot_id
 	body.local_control = local_control
 	body.apply_tunables(tunables)
+	if not body.apply_content_loadout(
+		content,
+		PlayerCharacter.DEFAULT_WEAPON_IDS,
+		PlayerCharacter.DEFAULT_ACTIVE_WEAPON_ID
+	):
+		body.free()
+		push_error(
+			"Player slot %d could not apply a validated weapon loadout" % slot_id
+		)
+		return null
 	add_child(body)
 	body.global_position = spawn_position
 	player_slots[slot_id] = body

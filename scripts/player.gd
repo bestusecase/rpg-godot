@@ -39,8 +39,18 @@ const ARROW_START_HEIGHT := 1.1
 const ARROW_AIM_DISTANCE := 300.0
 const STORM_MARKER_RAY_STEPS := 12
 
-const GREATSWORD_WEAPON = preload("res://resources/weapons/greatsword.tres")
-const BOW_WEAPON = preload("res://resources/weapons/bow.tres")
+## Standard starting loadout, resolved through the validated ContentRegistry by
+## LevelSimulation before each player's _ready. The order also defines the swap
+## order, so it matches the original greatsword-then-bow prototype.
+const DEFAULT_WEAPON_IDS: Array[StringName] = [&"greatsword", &"bow"]
+const DEFAULT_ACTIVE_WEAPON_ID := &"greatsword"
+
+## Compatibility fallback for standalone bodies that are not spawned through
+## LevelSimulation (editor preview, isolated fixtures). The gameplay path
+## applies validated registry weapons through apply_content_loadout. Issue #104
+## retires these preloads.
+const LEGACY_GREATSWORD_WEAPON = preload("res://resources/weapons/greatsword.tres")
+const LEGACY_BOW_WEAPON = preload("res://resources/weapons/bow.tres")
 const ArrowProjectileScript = preload("res://scripts/arrow.gd")
 const ArrowStormScript = preload("res://scripts/arrow_storm.gd")
 
@@ -58,6 +68,11 @@ const ArrowStormScript = preload("res://scripts/arrow_storm.gd")
 ## five weapon skills, the air-attack mode, and the placeholder visual.
 @export var weapons: Array[WeaponDef] = []
 @export var active_weapon_index: int = 0
+
+## Stable IDs recorded for the equipped weapons, in swap order. The simulation
+## fills these from the validated registry before _ready; standalone bodies fall
+## back to the legacy resources until #104 removes that path.
+var weapon_ids: Array[StringName] = []
 
 ## Retained for compatibility with existing tools and tests. Basic attacks
 ## never stun; the equipped weapon's profile is the actual source of truth.
@@ -257,6 +272,58 @@ func apply_tunables(tunables: PlayerTunables) -> void:
 	vertical_hit_band = tunables.vertical_hit_band
 
 
+## Resolves the starting loadout through a validated ContentRegistry and applies
+## it before the body enters the tree. LevelSimulation calls this for every
+## player slot, so gameplay never relies on the legacy preloads below.
+func apply_content_loadout(
+	registry: ContentRegistry,
+	requested_weapon_ids: Array = [],
+	equipped_weapon_id: StringName = &""
+) -> bool:
+	if registry == null:
+		push_error("PlayerCharacter: a content loadout needs a validated registry")
+		return false
+
+	var ids: Array = requested_weapon_ids
+	if ids.is_empty():
+		ids = DEFAULT_WEAPON_IDS
+	var equipped := String(equipped_weapon_id)
+	if equipped.is_empty():
+		equipped = String(DEFAULT_ACTIVE_WEAPON_ID)
+
+	var resolved := registry.resolve_weapon_loadout(ids, equipped)
+	if not resolved.is_valid():
+		push_error("PlayerCharacter: invalid content loadout:\n%s" % resolved.error_text())
+		return false
+
+	apply_weapons(resolved.weapons, resolved.active_index)
+	return true
+
+
+## Replaces the equipped weapons and the active selection. Applying before the
+## body enters the tree lets _ready observe the final loadout; applying to a
+## live body cancels transient combat state and rebuilds the hotbar and visuals.
+func apply_weapons(new_weapons: Array[WeaponDef], equipped_index := 0) -> void:
+	weapons = new_weapons.duplicate()
+	active_weapon_index = clampi(equipped_index, 0, maxi(weapons.size() - 1, 0))
+	_sync_weapon_ids()
+
+	if not is_node_ready():
+		return
+
+	if state != State.DEAD:
+		_cancel_storm_aim()
+		_cancel_skill()
+		_cancel_air_slash()
+		_cancel_attack()
+		state = State.NORMAL
+	_setup_weapons()
+	_init_skill_cooldowns()
+	_update_weapon_visuals()
+	_emit_skill_state()
+	skill_set_changed.emit(skill_set)
+
+
 func _ready() -> void:
 	health = max_health
 	_dodge_charges = dodge_max_charges
@@ -278,9 +345,12 @@ func _ready() -> void:
 
 func _setup_weapons() -> void:
 	if weapons.is_empty():
-		weapons = [GREATSWORD_WEAPON, BOW_WEAPON] as Array[WeaponDef]
+		# Standalone bodies only. LevelSimulation always applies registry weapons
+		# through apply_content_loadout before _ready. Issue #104 retires this.
+		weapons = [LEGACY_GREATSWORD_WEAPON, LEGACY_BOW_WEAPON] as Array[WeaponDef]
 	active_weapon_index = clampi(active_weapon_index, 0, maxi(weapons.size() - 1, 0))
 	_active_weapon = weapons[active_weapon_index] if not weapons.is_empty() else null
+	_sync_weapon_ids()
 	if _standalone_skill_set != null:
 		_skill_set_overrides[active_weapon_index] = _standalone_skill_set
 		_standalone_skill_set = null
@@ -293,6 +363,12 @@ func _setup_weapons() -> void:
 		cooldowns.fill(0.0)
 		_weapon_cooldowns.append(cooldowns)
 	_skill_cooldowns = _weapon_cooldowns[active_weapon_index] if not _weapon_cooldowns.is_empty() else []
+
+
+func _sync_weapon_ids() -> void:
+	weapon_ids.clear()
+	for weapon in weapons:
+		weapon_ids.append(weapon.id if weapon != null else &"")
 
 
 func _init_skill_cooldowns() -> void:
@@ -2158,6 +2234,58 @@ func is_attacking() -> bool:
 
 func get_active_weapon() -> WeaponDef:
 	return _active_weapon
+
+
+## Stable ID of the equipped weapon. Readable before _ready because the
+## simulation's content loadout may be inspected before the body enters the tree.
+func get_active_weapon_id() -> StringName:
+	var weapon := _active_weapon
+	if weapon == null and active_weapon_index >= 0 and active_weapon_index < weapons.size():
+		weapon = weapons[active_weapon_index]
+	return weapon.id if weapon != null else &""
+
+
+## Stable IDs of every equipped weapon in swap order.
+func get_weapon_ids() -> Array[StringName]:
+	_sync_weapon_ids()
+	var ids: Array[StringName] = []
+	ids.assign(weapon_ids)
+	return ids
+
+
+## Stable ID of the active weapon skill set. A per-player override set keeps its
+## own ID; an unregistered override returns an empty ID.
+func get_active_skill_set_id() -> StringName:
+	var active_set := skill_set
+	if active_set == null \
+		and active_weapon_index >= 0 and active_weapon_index < weapons.size():
+		var weapon := weapons[active_weapon_index]
+		if weapon != null:
+			active_set = weapon.skills
+	return active_set.id if active_set != null else &""
+
+
+## Captures only stable IDs for the equipped weapons and active selections.
+func capture_loadout() -> PlayerLoadout:
+	var loadout := PlayerLoadout.new()
+	for id in get_weapon_ids():
+		loadout.weapon_ids.append(String(id))
+	loadout.equipped_weapon_id = String(get_active_weapon_id())
+	loadout.skill_set_id = String(get_active_skill_set_id())
+	return loadout
+
+
+## Restores a saved equipment loadout through one validated registry. Returns
+## false and leaves every equipped weapon unchanged when any reference is
+## unknown, duplicated, or the wrong type.
+func restore_loadout(loadout: PlayerLoadout, registry: ContentRegistry) -> bool:
+	if loadout == null or registry == null:
+		return false
+	var resolved := loadout.resolve(registry)
+	if resolved == null or not resolved.is_valid():
+		return false
+	apply_weapons(resolved.weapons, resolved.active_index)
+	return true
 
 
 func get_active_skill_slot() -> int:

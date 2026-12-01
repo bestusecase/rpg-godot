@@ -392,6 +392,7 @@ scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
 scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
 scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
+scripts/player_loadout.gd # stable-ID saved equipment capture and restore
 scripts/enemy.gd          # navmesh chase, awareness, telegraph/strike, stun/carry
 scripts/hit_zone.gd       # shared cosmetic red damage-volume mesh and material
 scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
@@ -405,20 +406,22 @@ resources/skills/         # SkillDefs plus the greatsword and bow WeaponSkillSet
 resources/weapons/        # greatsword and bow WeaponDefs
 tests/town_smoke.tscn     # headless town layout, navmesh, and end-flow checks
 tests/combat_smoke.tscn   # headless combat and arena integration checks
+tests/loadout_smoke.tscn  # headless runtime loadout and saved-equipment checks
 tests/flat_arena.tscn     # flat mechanics fixture derived from arena.tscn
 ```
 
 Weapon combo values and skill balance live in the `WeaponDef` and `SkillDef`
-resources. Player and enemy base stats are exported on `player.tscn` /
-`enemy.tscn`. The brute overrides live on its instances in the level scenes.
-Arena ring dimensions, town district coordinates, and spawn points are named
-constants in `scripts/arena.gd` and `scripts/town.gd`.
+resources, resolved through the validated content registry instead of actor
+scene overrides. Player and enemy base stats come from the identified tunable
+resources. Arena ring dimensions, town district coordinates, and spawn points
+are named constants in `scripts/arena.gd` and `scripts/town.gd`.
 
 ## Validation
 
 ```sh
 godot --headless --path . res://tests/combat_smoke.tscn
 godot --headless --path . res://tests/town_smoke.tscn
+godot --headless --path . res://tests/loadout_smoke.tscn
 ```
 
 The scene-level combat smoke test loads a flat fixture for movement and combat

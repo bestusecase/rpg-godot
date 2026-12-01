@@ -166,6 +166,30 @@ class Result:
 		return "\n".join(PackedStringArray(errors))
 
 
+## Resolved result of a saved or configured equipment loadout. The weapons array
+## stays empty whenever any reference failed, so callers can never apply a
+## partially validated loadout.
+class WeaponLoadout:
+	extends RefCounted
+
+	var weapons: Array[WeaponDef] = []
+	var weapon_ids: Array[String] = []
+	var active_index := 0
+	var errors: Array[String] = []
+
+	func is_valid() -> bool:
+		return (
+			errors.is_empty()
+			and not weapons.is_empty()
+			and weapons.size() == weapon_ids.size()
+			and active_index >= 0
+			and active_index < weapons.size()
+		)
+
+	func error_text() -> String:
+		return "\n".join(PackedStringArray(errors))
+
+
 var manifest: ContentManifest = null
 
 var content_schema_version := 0
@@ -655,6 +679,14 @@ func _resource_stable_id(resource: Resource) -> String:
 	return ""
 
 
+## Saved references are strings (or StringNames when built in memory). Anything
+## else, including resource paths and object references, is rejected.
+func _saved_id(value: Variant) -> String:
+	if typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME:
+		return String(value).strip_edges()
+	return ""
+
+
 func _same_ids(left: Array[String], right: Array[String]) -> bool:
 	if left.size() != right.size():
 		return false
@@ -687,6 +719,67 @@ func get_ids(type_filter: String = "") -> Array[String]:
 
 func has_id(id: String) -> bool:
 	return _resources_by_id.has(id)
+
+
+## Returns the manifest type of a registered stable ID, or an empty string when
+## the ID is unknown.
+func get_id_type(id: String) -> String:
+	var entry := get_entry(id)
+	return String(entry.get("type", ""))
+
+
+## Resolves an ordered saved equipment loadout and its equipped selection
+## through this validated registry. IDs are checked for registration, duplicate
+## entries, and the expected `weapon` type before anything is returned. Invalid
+## results carry no weapons, so a caller cannot partially equip a corrupt save.
+func resolve_weapon_loadout(
+	weapon_ids: Array, equipped_weapon_id: String
+) -> WeaponLoadout:
+	var result := WeaponLoadout.new()
+
+	for value in weapon_ids:
+		var id := _saved_id(value)
+		if id.is_empty():
+			result.errors.append("loadout weapon reference must be a non-empty stable ID")
+			continue
+		if result.weapon_ids.has(id):
+			result.errors.append("loadout weapon '%s' is duplicated" % id)
+			continue
+		var entry := get_entry(id)
+		if entry.is_empty():
+			result.errors.append("loadout weapon '%s' is not registered" % id)
+			continue
+		var type := String(entry.get("type", ""))
+		if type != "weapon":
+			result.errors.append(
+				"loadout weapon '%s' is a %s, expected 'weapon'" % [id, type]
+			)
+			continue
+		var weapon := get_weapon(id)
+		if weapon == null:
+			result.errors.append("loadout weapon '%s' did not load as a WeaponDef" % id)
+			continue
+		result.weapon_ids.append(id)
+		result.weapons.append(weapon)
+
+	if result.weapons.is_empty() and result.errors.is_empty():
+		result.errors.append("loadout must contain at least one weapon")
+
+	var equipped := _saved_id(equipped_weapon_id)
+	if equipped.is_empty():
+		result.errors.append("loadout equipped_weapon_id must be a non-empty stable ID")
+	else:
+		result.active_index = result.weapon_ids.find(equipped)
+		if result.active_index < 0:
+			result.errors.append(
+				"loadout equipped weapon '%s' is not in weapon_ids" % equipped
+			)
+
+	if not result.errors.is_empty():
+		result.weapons.clear()
+		result.weapon_ids.clear()
+		result.active_index = 0
+	return result
 
 
 ## Returns a defensive copy of the manifest entry for id, or an empty dictionary.

@@ -20,6 +20,11 @@ func _ready() -> void:
 		# loopback HTTP; it never opens the auth database.
 		var store := HTTPCharacterStore.new(auth_url, str(config.get("server_id", "")))
 		game_server.character_store = store
+		# The town timeline uses the same loopback seam. A restart therefore
+		# resumes a cleared town and its absolute deadline in place.
+		game_server.town_store = HTTPTownStore.new(
+			auth_url, str(config.get("server_id", ""))
+		)
 	elif require_auth:
 		printerr("SERVER CONFIG FAIL: --require-auth needs --auth-url")
 		get_tree().quit(2)

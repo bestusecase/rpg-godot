@@ -76,6 +76,13 @@ jobs:
           grep -q "TOWN CLEAR SMOKE: PASS" town-clear-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" town-clear-smoke.log
 
+      - name: Town persistence and restart scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/town_persistence_smoke.tscn 2>&1 | tee town-persistence-smoke.log
+          grep -q "TOWN PERSISTENCE SMOKE: PASS" town-persistence-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" town-persistence-smoke.log
+
       - name: Combat smoke scenario
         run: |
           set -o pipefail

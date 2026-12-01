@@ -28,6 +28,7 @@ import (
 	"github.com/bestusecase/rpg-godot/services/auth/internal/health"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/portal"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/townstate"
 )
 
 var version = "dev"
@@ -131,7 +132,14 @@ func run(args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configure game session service: %w", err)
 	}
-	accountAPI := api.New(accounts, characters, games, logger)
+	towns, err := townstate.New(townstate.Options{
+		DB:    db,
+		Clock: clock.Real{},
+	})
+	if err != nil {
+		return fmt.Errorf("configure town state service: %w", err)
+	}
+	accountAPI := api.New(accounts, characters, games, towns, logger)
 
 	mux := http.NewServeMux()
 	mux.Handle("/health", healthHandler)

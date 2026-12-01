@@ -568,6 +568,16 @@ func is_alive() -> bool:
 	return not _dead
 
 
+## Restores authoritative health from a persisted town timeline. Used only for a
+## surviving placed enemy across a server restart; it never applies damage,
+## stun, knockback, death, aggro, or hit feedback.
+func restore_health(value: float) -> void:
+	if _dead or max_health <= 0.0:
+		return
+	health = clampf(value, 0.001, max_health)
+	_presentation.update_health_bar()
+
+
 func is_stunned() -> bool:
 	return _action != null and _action.state == State.STUN
 

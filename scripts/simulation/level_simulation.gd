@@ -74,7 +74,24 @@ func _load_content() -> void:
 			% content_error
 		)
 		return
-	content = result.registry
+
+	var registry: ContentRegistry = result.registry
+	var missing: Array[String] = []
+	if registry.get_player_tunables(PLAYER_TUNABLES_ID) == null:
+		missing.append(PLAYER_TUNABLES_ID)
+	if registry.get_enemy_tunables(GRUNT_TUNABLES_ID) == null:
+		missing.append(GRUNT_TUNABLES_ID)
+	if registry.get_enemy_tunables(BRUTE_TUNABLES_ID) == null:
+		missing.append(BRUTE_TUNABLES_ID)
+	if not missing.is_empty():
+		content_error = "missing required tunables: %s" % ", ".join(PackedStringArray(missing))
+		push_error(
+			"LevelSimulation: content pack is missing required stable IDs; actors were not spawned: %s"
+			% content_error
+		)
+		return
+
+	content = registry
 
 
 func _physics_process(delta: float) -> void:

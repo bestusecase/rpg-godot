@@ -5,8 +5,9 @@ single executable for Windows and Linux. It owns the player-facing navigation
 scaffold, registration/verification/resend, password reset, and login/logout
 against the auth API, the private local session file, and the token handoff that
 starts Godot. Remembered passwords are opt-in and live only in the operating
-system credential store; self-update and signed release verification are
-deliberately later issues.
+system credential store. Launcher self-update is deliberately a later issue;
+signed release-manifest verification ships now in `internal/release` and the
+`release verify` command.
 
 The existing C# launcher under `launcher/` remains active and untouched. This
 document covers only `player-launcher/`.
@@ -22,8 +23,10 @@ player-launcher (Go)
   internal/handoff    random token, private descriptor, loopback TCP server
   internal/launcher   starts Godot, waits for the handoff, reaps the child
   internal/offline    isolated local auth + authoritative server lifecycle
-  internal/app        CLI rendering, account/session commands, self-test, `run`
+  internal/release    signed release manifest parsing, ed25519 verification, artifact hashes
+  internal/app        CLI rendering, account/session commands, self-test, `run`, `release`
   cmd/player-launcher main entry point
+  cmd/release-tool    CI/operator tool to sign, verify, and inspect release manifests
 ```
 
 The shell has no GUI dependency yet. A future native toolkit or web view can
@@ -364,6 +367,35 @@ contents, handoff token, game token, account session token, password, child
 environment, or child arguments. The logger additionally redacts both tokens as
 defence in depth.
 
+## Signed release verification
+
+The launcher embeds only public ed25519 verification keys in
+`internal/release/trusted_keys.go`. It never contains a private key. A release
+is authenticated by a detached signature over the exact
+`release-manifest.json` bytes:
+
+```sh
+player-launcher release verify \
+  --manifest release-manifest.json \
+  --signature release-manifest.json.sig \
+  --artifact-dir .
+```
+
+The command checks the manifest schema, key id, manifest SHA-256, ed25519
+signature, every artifact size, and every artifact SHA-256. It prints
+`release verify: OK tag=... key=... artifacts=N` and exits nonzero on any
+failure. Production verification uses the embedded key; `--public-key` exists
+only for local development and tests. `--allow-test-key` is the explicit escape
+hatch for the checked-in test-vector placeholder.
+
+The checked-in trust store is a `TestOnly` placeholder so a checkout cannot
+pretend to verify a release. Before the first public release an operator runs
+`scripts/release/operator-setup.sh` to upload the private key to the protected
+`release` environment secret and rewrite `trusted_keys.go` with the matching
+public key. The release workflow refuses to sign with a key the embedded trust
+store does not match. See [`RELEASES.md`](RELEASES.md) for the manifest schema,
+artifact names, provisioning, and rotation.
+
 ## Threat model
 
 Assumed boundary: the operating-system user account is trusted, and local
@@ -385,6 +417,9 @@ Mitigations:
   also 60 seconds and single-use.
 - Descriptor and directory removed after success, denial, timeout, or normal
   shutdown.
+- Release manifests are ed25519-signed; the launcher trusts only public keys
+  embedded at build time and verifies every artifact size and SHA-256 before an
+  updater may use it.
 
 Residual risks:
 
@@ -400,8 +435,12 @@ Residual risks:
   by Windows Credential Manager or the Linux Secret Service and protected by
   the operating-system user profile; the launcher adds no plaintext file of its
   own. A same-user process can still ask the credential store for the item, so
-  the OS user boundary remains the trust boundary. Release-signature
-  verification is a separate follow-up issue.
+  the OS user boundary remains the trust boundary.
+- Release verification is only as strong as the protection around the private
+  signing key. The key lives only in the protected release environment secret;
+  a compromised key or an unreviewed rotation defeats the manifest signature.
+  Self-update is a later issue, so this release already exposes the trust
+  primitive but no automatic install path.
 
 ## Tests and builds
 
@@ -458,6 +497,17 @@ token, game-token exposure, and online bootstrap rejection of a missing or
 expired game token while offline still succeeds without one. It prints named
 `PASS`/`FAIL` lines and exits nonzero on failure.
 
+Release verification tests live in `internal/release`. They generate test-only
+ed25519 keys, sign manifests, publish a fake release over `httptest`, download
+the manifest/signature/artifacts, and verify the signature, sizes, and hashes.
+They also prove tampered manifests, tampered artifacts, unknown keys, test-only
+keys, and hash mismatches fail. `release_commands_test.go` covers the CLI
+`release verify` command. The auth service's `internal/releases` tests serve a
+fake signed release directory and assert content types, cache headers, method
+rejection, and traversal rejection.
+
 CI is `.github/workflows/player-launcher.yml`: Ubuntu and Windows matrix,
 Go 1.27.x, vet, tests, native build, headless `--self-test`, and artifact
-upload. The workflow also supports manual dispatch.
+upload. The workflow also supports manual dispatch. Signed releases and their
+download-and-verify check run in `.github/workflows/release.yml`; see
+[`RELEASES.md`](RELEASES.md).

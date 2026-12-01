@@ -12,7 +12,8 @@ An open-world, classless action RPG built in Godot.
 - [Data deploy worker](services/data-deploy/README.md) — pull-only polling, staging, validation, atomic activation, status, and rollback.
 - [Ops status and control CLI](services/ops/README.md) — fail-closed player count, health/autosave/migration/content/deploy status, and local service control.
 - [Dedicated server and WSS](docs/NETWORKING.md) — server/client modes, handshake, channels, limits, and the process harness.
-- [Player launcher](docs/LAUNCHER.md) — Go navigation shell, registration/verification commands, local IPC handoff, threat model, and build commands.
+- [Player launcher](docs/LAUNCHER.md) — Go navigation shell, registration/verification commands, local IPC handoff, signed release verification, threat model, and build commands.
+- [Signed releases](docs/RELEASES.md) — version-tag build, manifest schema, ed25519 signing, trust and rotation, portal serving, and download-and-verify checks.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
 ## Play the coastal town
@@ -112,6 +113,13 @@ all three presets,
 starts the Linux client, Linux dedicated server, and Windows client to verify
 their build identity, and uploads the artifacts. It runs on pull requests,
 pushes to `main`, and manually from the Actions tab.
+
+Version tags (`v*`) additionally run `.github/workflows/release.yml`, which
+builds the Windows/Linux clients, Linux server, and Go launcher, signs a
+release manifest with the protected `RELEASE_SIGNING_KEY`, publishes the
+artifacts to the GitHub Release, and downloads them again to verify the
+detached signature and every SHA-256 with the public key embedded in the
+launcher. See [`docs/RELEASES.md`](docs/RELEASES.md).
 
 ## Getting started
 

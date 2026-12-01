@@ -10,12 +10,13 @@ extends Node3D
 ## enemy arrows and orbs target `player`. World geometry always stops the path,
 ## so ranged enemies still need line of sight and cover works against them.
 
-const SPEED := 45.0
-const LIFETIME := 3.0
+## Geometry of the placeholder mesh. Speed, lifetime, damage, and hit kind are
+## runtime fields copied from the weapon, skill, or enemy content that fired
+## the shot.
 const SHAFT_LENGTH := 0.58
 
 var direction := Vector3.FORWARD
-var speed := SPEED
+var speed: float
 var damage := 0.0
 var stun_time := 0.0
 var knockback_speed := 0.0
@@ -30,13 +31,13 @@ var target_group: StringName = &"enemies"
 ## Draws a slow, visible sphere instead of an arrow. Damage and collision stay
 ## identical to an arrow's swept-path query.
 var orb := false
-var lifetime := LIFETIME
+var lifetime: float
 ## Server-only ownership tag: the GameServer connection that fired this shot,
 ## so a disconnect can retire every still-flying projectile it owns. It is
 ## never serialized; -1 means an enemy shot or an untracked fixture.
 var owner_connection_id := -1
 
-var _life := LIFETIME
+var _life: float
 var _hit_zone: HitZone
 
 

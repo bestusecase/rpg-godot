@@ -50,33 +50,28 @@ const ARROW_START_HEIGHT := 1.1
 const DEFAULT_WEAPON_IDS: Array[StringName] = [&"greatsword", &"bow"]
 const DEFAULT_ACTIVE_WEAPON_ID := &"greatsword"
 
-## Compatibility fallback for standalone bodies that are not spawned through
-## LevelSimulation (editor preview, isolated fixtures). The gameplay path
-## applies validated registry weapons through apply_content_loadout. Issue #104
-## retires these preloads.
-const LEGACY_GREATSWORD_WEAPON = preload("res://resources/weapons/greatsword.tres")
-const LEGACY_BOW_WEAPON = preload("res://resources/weapons/bow.tres")
 const ArrowProjectileScript = preload("res://scripts/arrow.gd")
 const ArrowStormScript = preload("res://scripts/arrow_storm.gd")
 
-@export_group("Health")
-@export var max_health: float = 100.0
+## Runtime tuning copied from the validated PlayerTunables resource by
+## apply_tunables before _ready. The content registry is the only source: the
+## body deliberately has no exported or literal gameplay defaults, so an
+## actor cannot enter the world with values a content pack never supplied.
+var max_health: float
 
-@export_group("Regen")
 ## Seconds without dealing or taking damage before health regenerates.
-@export var regen_delay: float = 10.0
+var regen_delay: float
 ## Health restored per second once regeneration begins.
-@export var regen_per_second: float = 10.0
+var regen_per_second: float
 
-@export_group("Weapons")
 ## Ordered weapon loadout. The active weapon supplies the combo profile, the
 ## five weapon skills, the air-attack mode, and the placeholder visual.
-@export var weapons: Array[WeaponDef] = []
-@export var active_weapon_index: int = 0
+## apply_content_loadout fills it from stable IDs through the registry.
+var weapons: Array[WeaponDef] = []
+var active_weapon_index := 0
 
 ## Stable IDs recorded for the equipped weapons, in swap order. The simulation
-## fills these from the validated registry before _ready; standalone bodies fall
-## back to the legacy resources until #104 removes that path.
+## fills these from the validated registry before _ready.
 var weapon_ids: Array[StringName] = []
 
 ## Retained for compatibility with existing tools and tests. Basic attacks
@@ -84,63 +79,57 @@ var weapon_ids: Array[StringName] = []
 var light_stun := 0.0
 var finisher_stun := 0.0
 
-@export_group("Movement")
-@export var walk_speed: float = 5.5
-@export var sprint_speed: float = 12.0
-@export var acceleration: float = 35.0
-@export var air_control: float = 0.4
-@export var air_drag: float = 2.0
-@export var gravity: float = 22.0
-@export var mouse_sensitivity: float = 0.0028
-@export var min_pitch_deg: float = -70.0
-@export var max_pitch_deg: float = 75.0
-@export var turn_speed: float = 16.0
+var walk_speed: float
+var sprint_speed: float
+var acceleration: float
+var air_control: float
+var air_drag: float
+var gravity: float
+var mouse_sensitivity: float
+var min_pitch_deg: float
+var max_pitch_deg: float
+var turn_speed: float
 
-@export_group("Jump")
 ## Apex of the first jump from the ground.
-@export var jump_height: float = 1.6
+var jump_height: float
 ## Extra apex added by the single midair jump.
-@export var air_jump_height: float = 1.25
-@export var coyote_time: float = 0.1
-@export var jump_buffer_time: float = 0.1
-@export_group("Wall Jump")
+var air_jump_height: float
+var coyote_time: float
+var jump_buffer_time: float
 ## Apex of a wall jump. A wall jump never refreshes the midair jump.
-@export var wall_jump_height: float = 1.5
+var wall_jump_height: float
 ## Horizontal speed away from the wall when a wall jump starts.
-@export var wall_jump_push: float = 5.0
+var wall_jump_push: float
 ## Minimum time between wall jumps, so one press cannot chain twice.
-@export var wall_jump_cooldown_time: float = 0.12
+var wall_jump_cooldown_time: float
 
-@export_group("Camera")
 ## The yaw/pitch pivot sits on the character so it never drifts across the
 ## screen while turning. The shoulder offset is applied to the arm instead.
-@export var camera_height: float = 1.65
-@export var shoulder_offset: float = 0.75
+var camera_height: float
+var shoulder_offset: float
 ## Field of view while the right mouse button is held.
-@export var zoom_fov: float = 50.0
+var zoom_fov: float
 ## Camera FOV change speed in degrees per second.
-@export var zoom_speed: float = 120.0
+var zoom_speed: float
 
-@export_group("Dodge")
-@export var dodge_distance: float = 4.0
-@export var dodge_duration: float = 0.25
-@export var dodge_iframes: float = 0.35
-@export var dodge_cooldown_time: float = 0.5
+var dodge_distance: float
+var dodge_duration: float
+var dodge_iframes: float
+var dodge_cooldown_time: float
 ## Number of stored dodges. One shared timer refills them one after another.
-@export var dodge_max_charges: int = 2
+var dodge_max_charges: int
 ## Seconds to refill one dodge charge.
-@export var dodge_charge_time: float = 4.0
+var dodge_charge_time: float
 ## Seconds spent easing the dodge's exit speed down into sprint speed when
 ## Shift is held. Zero keeps the instantaneous handoff.
-@export var dodge_sprint_blend_time: float = 0.15
+var dodge_sprint_blend_time: float
 
-@export_group("Combo")
 ## How far from the centre reticle an enemy can be and still count as aimed at.
-@export var aim_assist_radius: float = 0.9
-@export var combo_window: float = 0.6
-@export var input_buffer_time: float = 0.3
+var aim_assist_radius: float
+var combo_window: float
+var input_buffer_time: float
 ## Player melee attacks only reach targets within this vertical gap.
-@export var vertical_hit_band: float = 1.2
+var vertical_hit_band: float
 
 ## When false the body is a simulation-owned actor (a future server slot) and
 ## must not capture the mouse or consume local input.
@@ -274,7 +263,7 @@ func apply_tunables(tunables: PlayerTunables) -> void:
 
 ## Resolves the starting loadout through a validated ContentRegistry and applies
 ## it before the body enters the tree. LevelSimulation calls this for every
-## player slot, so gameplay never relies on the legacy preloads below.
+## player slot; there is no preload or code fallback.
 func apply_content_loadout(
 	registry: ContentRegistry,
 	requested_weapon_ids: Array = [],
@@ -321,7 +310,7 @@ func apply_weapons(new_weapons: Array[WeaponDef], equipped_index := 0) -> void:
 
 func _ready() -> void:
 	health = max_health
-	_ensure_weapons()
+	_sync_weapon_selection()
 	_setup_visuals()
 	_feedback = PlayerFeedback.new(
 		self, visual, sword_pivot, _bow_pivot, camera, _body_material
@@ -394,11 +383,7 @@ func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:
 	skill_set_changed.emit(new_set)
 
 
-func _ensure_weapons() -> void:
-	if weapons.is_empty():
-		# Standalone bodies only. LevelSimulation always applies registry weapons
-		# through apply_content_loadout before _ready. Issue #104 retires this.
-		weapons = [LEGACY_GREATSWORD_WEAPON, LEGACY_BOW_WEAPON] as Array[WeaponDef]
+func _sync_weapon_selection() -> void:
 	active_weapon_index = clampi(active_weapon_index, 0, maxi(weapons.size() - 1, 0))
 	_sync_weapon_ids()
 
@@ -686,7 +671,7 @@ func get_active_weapon_id() -> StringName:
 
 
 ## Stable IDs of every equipped weapon in swap order. This is a pure read; the
-## recorded `weapon_ids` field is refreshed by apply_weapons/_ensure_weapons.
+## recorded `weapon_ids` field is refreshed by apply_weapons/_sync_weapon_selection.
 func get_weapon_ids() -> Array[StringName]:
 	var ids: Array[StringName] = []
 	for weapon in weapons:
@@ -1020,7 +1005,8 @@ func spawn_arrow(config: Dictionary) -> Node:
 	var arrow = ArrowProjectileScript.new()
 	arrow.content_id = config.get("content_id", &"")
 	arrow.direction = config.get("direction", Vector3.FORWARD)
-	arrow.speed = config.get("speed", 45.0)
+	arrow.speed = config.get("speed", 0.0)
+	arrow.lifetime = config.get("lifetime", 0.0)
 	arrow.damage = config.get("damage", 0.0)
 	arrow.stun_time = config.get("stun_time", 0.0)
 	arrow.knockback_speed = config.get("knockback_speed", 0.0)

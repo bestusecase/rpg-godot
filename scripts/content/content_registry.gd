@@ -116,7 +116,12 @@ const WEAPON_NON_NEGATIVE_FIELDS: Array[String] = [
 	"finisher_knockback",
 	"light_knockback",
 ]
-const WEAPON_POSITIVE_FIELDS: Array[String] = ["light_range", "finisher_range"]
+const WEAPON_POSITIVE_FIELDS: Array[String] = [
+	"light_range",
+	"finisher_range",
+	"projectile_speed",
+	"projectile_lifetime",
+]
 
 const SKILL_NON_NEGATIVE_FIELDS: Array[String] = [
 	"cooldown",

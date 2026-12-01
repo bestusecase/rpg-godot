@@ -23,48 +23,49 @@ signal damaged(amount: float, attacker: Node, kind: String)
 ## `EnemyCharacter.State` call sites working.
 const State = CombatEnums.EnemyState
 
-@export_group("Stats")
-@export var max_health: float = 80.0
-@export var move_speed: float = 3.6
-@export var damage: float = 16.0
-@export var attack_range: float = 1.8
-@export var windup_time: float = 0.45
-@export var active_time: float = 0.12
-@export var recovery_time: float = 0.6
-@export var attack_interval: float = 1.0
-@export var gravity: float = 22.0
+## Runtime tuning copied from the validated EnemyTunables resource by
+## apply_tunables before _ready. The content registry is the only source: the
+## body deliberately has no exported or literal gameplay defaults, so an actor
+## cannot enter the world with values a content pack never supplied.
+var max_health: float
+var move_speed: float
+var damage: float
+var attack_range: float
+var windup_time: float
+var active_time: float
+var recovery_time: float
+var attack_interval: float
+var gravity: float
 
-@export_group("Awareness")
 ## The player must be within this true 3D distance and visible to aggro.
-@export var aggro_radius: float = 10.0
+var aggro_radius: float
 ## Seconds without line of sight before an aggroed enemy gives up.
-@export var give_up_time: float = 3.0
-@export var vertical_hit_band: float = 1.2
-@export var return_tolerance: float = 0.6
+var give_up_time: float
+var vertical_hit_band: float
+var return_tolerance: float
 
-@export_group("Archetype")
 ## Stable behaviour name: melee, archer, or summoner.
-@export_enum("melee", "archer", "summoner") var behavior: String = "melee"
+var behavior: String
 ## Archer/summoner hold distance.
-@export var preferred_range: float = 10.0
-@export var summon_interval: float = 5.0
-@export var max_summons: int = 4
-@export_enum("sword", "club", "dagger", "bow", "staff") var weapon_kind: String = "sword"
-@export var wear_hat: bool = false
-@export var is_brute: bool = false
-@export var light_stun_immune: bool = false
-@export var body_height: float = 1.5
-@export var body_radius: float = 0.35
-@export var body_color: Color = Color(0.62, 0.24, 0.19)
-@export var weapon_length: float = 0.7
-@export var carried_release_stun: float = 0.8
+var preferred_range: float
+var summon_interval: float
+var max_summons: int
+## Stable weapon prop name: sword, club, dagger, bow, or staff.
+var weapon_kind: String
+var wear_hat := false
+var is_brute := false
+var light_stun_immune := false
+var body_height: float
+var body_radius: float
+var body_color: Color
+var weapon_length: float
+var carried_release_stun: float
 
-@export_group("Ranged")
-@export var projectile_speed: float = 45.0
-@export var orb_speed: float = 20.0
-@export var orb_interval: float = 1.5
-@export var orb_range: float = 18.0
-@export var projectile_lifetime: float = 3.0
+var projectile_speed: float
+var orb_speed: float
+var orb_interval: float
+var orb_range: float
+var projectile_lifetime: float
 
 @onready var hit_zone: HitZone = $HitZone
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D

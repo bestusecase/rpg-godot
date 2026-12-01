@@ -171,7 +171,6 @@ const TOWN_STATE_VERSION := 1
 const TOWN_PHASE_ACTIVE := "active"
 const TOWN_PHASE_COUNTDOWN := "countdown"
 const TOWN_PHASES := [TOWN_PHASE_ACTIVE, TOWN_PHASE_COUNTDOWN]
-const TOWN_CLEAR_RESPAWN_MS := 60_000
 
 ## How long the server keeps a closed connection alive to flush its rejection.
 const CLOSE_FLUSH_MS := 150

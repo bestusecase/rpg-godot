@@ -194,6 +194,10 @@ func _test_weapons(registry) -> void:
 				and by_path.attack_mode == weapon.attack_mode,
 			"weapon '%s' ID and path preserve the same data" % id
 		)
+		_check(
+			weapon.projectile_speed > 0.0 and weapon.projectile_lifetime > 0.0,
+			"weapon '%s' owns positive projectile speed and lifetime" % id
+		)
 
 		_check(weapon.skills != null, "weapon '%s' has a SkillSet" % id)
 		if weapon.skills == null:

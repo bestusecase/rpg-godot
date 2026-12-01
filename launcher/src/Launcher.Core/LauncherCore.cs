@@ -171,9 +171,9 @@ namespace Launcher.Core
         // alone rather than made Ready.
         private bool TryInspectCanonicalCheckout(string logPrefix)
         {
-            RepositoryPath path;
+            RepositoryFolderPath path;
             if (!_facts.PrerequisitesAvailable
-                || !RepositoryPath.TryCreate(_facts.RepositoryPath, out path))
+                || !RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out path))
             {
                 return false;
             }
@@ -282,9 +282,9 @@ namespace Launcher.Core
         public LauncherSnapshot OpenFolder()
         {
             LauncherSnapshot snapshot = BuildSnapshot();
-            RepositoryPath path;
+            RepositoryFolderPath path;
             if (!snapshot.IsEnabled(LauncherAction.OpenFolder)
-                || !RepositoryPath.TryCreate(_facts.RepositoryPath, out path))
+                || !RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out path))
             {
                 return snapshot;
             }
@@ -354,8 +354,8 @@ namespace Launcher.Core
                 saved = null;
             }
 
-            RepositoryPath savedPath;
-            if (RepositoryPath.TryCreate(saved, out savedPath))
+            RepositoryFolderPath savedPath;
+            if (RepositoryFolderPath.TryCreate(saved, out savedPath))
             {
                 _facts.RepositoryPath = savedPath.Value;
                 _folderIsSuggested = false;
@@ -376,8 +376,8 @@ namespace Launcher.Core
         // invalidates a previous checkout: setup must reassess the new path.
         public LauncherSnapshot ChooseRepositoryFolder(string path)
         {
-            RepositoryPath chosenPath;
-            if (!RepositoryPath.TryCreate(path, out chosenPath))
+            RepositoryFolderPath chosenPath;
+            if (!RepositoryFolderPath.TryCreate(path, out chosenPath))
             {
                 return BuildSnapshot();
             }
@@ -418,10 +418,10 @@ namespace Launcher.Core
             IProgress<string> progress,
             CancellationToken cancellationToken)
         {
-            RepositoryPath folderPath;
-            if (!RepositoryPath.TryCreate(destination, out folderPath))
+            RepositoryFolderPath folderPath;
+            if (!RepositoryFolderPath.TryCreate(destination, out folderPath))
             {
-                if (!RepositoryPath.TryCreate(_facts.RepositoryPath, out folderPath))
+                if (!RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out folderPath))
                 {
                     return FailSetupStep(
                         "clone", "No repository folder is available. Choose a folder first.");
@@ -635,8 +635,8 @@ namespace Launcher.Core
             {
                 folder = null;
             }
-            RepositoryPath path;
-            return RepositoryPath.TryCreate(folder, out path) ? path.Value : string.Empty;
+            RepositoryFolderPath path;
+            return RepositoryFolderPath.TryCreate(folder, out path) ? path.Value : string.Empty;
         }
 
         // One mapping from a read-only Git inspection to facts, shared by the
@@ -1016,8 +1016,8 @@ namespace Launcher.Core
                 return snapshot;
             }
 
-            RepositoryPath path;
-            if (!RepositoryPath.TryCreate(_facts.RepositoryPath, out path))
+            RepositoryFolderPath path;
+            if (!RepositoryFolderPath.TryCreate(_facts.RepositoryPath, out path))
             {
                 return FailSetupStep("update", "No repository folder is available. Choose a folder first.");
             }

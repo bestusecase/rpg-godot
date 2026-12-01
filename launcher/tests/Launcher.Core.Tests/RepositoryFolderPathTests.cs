@@ -3,11 +3,11 @@ using Xunit;
 
 namespace Launcher.Core.Tests
 {
-    // RepositoryPath centralizes the folder validation that used to be copied
+    // RepositoryFolderPath centralizes the folder validation that used to be copied
     // through the clone, open-folder, update, and status paths. These tests pin
     // which saved and picked folders stay accepted so the refactor does not
     // change what the co-developer can choose.
-    public sealed class RepositoryPathTests
+    public sealed class RepositoryFolderPathTests
     {
         [Theory]
         [InlineData(@"C:\Projects\rpg-godot")]
@@ -16,9 +16,9 @@ namespace Launcher.Core.Tests
         [InlineData("/home/friend/rpg-godot")]
         public void TryCreate_AcceptsRootedAbsoluteFolders(string text)
         {
-            RepositoryPath path;
+            RepositoryFolderPath path;
 
-            Assert.True(RepositoryPath.TryCreate(text, out path));
+            Assert.True(RepositoryFolderPath.TryCreate(text, out path));
             Assert.Equal(text, path.Value);
             Assert.Equal(text, path.ToString());
         }
@@ -26,9 +26,9 @@ namespace Launcher.Core.Tests
         [Fact]
         public void TryCreate_TrimsSurroundingWhitespace()
         {
-            RepositoryPath path;
+            RepositoryFolderPath path;
 
-            Assert.True(RepositoryPath.TryCreate(@"  C:\Projects\rpg-godot  ", out path));
+            Assert.True(RepositoryFolderPath.TryCreate(@"  C:\Projects\rpg-godot  ", out path));
             Assert.Equal(@"C:\Projects\rpg-godot", path.Value);
         }
 
@@ -42,9 +42,9 @@ namespace Launcher.Core.Tests
         [InlineData("C:")]
         public void TryCreate_RejectsEmptyAndRelativeFolders(string text)
         {
-            RepositoryPath path;
+            RepositoryFolderPath path;
 
-            Assert.False(RepositoryPath.TryCreate(text, out path));
+            Assert.False(RepositoryFolderPath.TryCreate(text, out path));
             Assert.Null(path);
         }
 
@@ -54,9 +54,9 @@ namespace Launcher.Core.Tests
         [InlineData("C:\\Bad\0Path")]
         public void TryCreate_RejectsControlCharacters(string text)
         {
-            RepositoryPath path;
+            RepositoryFolderPath path;
 
-            Assert.False(RepositoryPath.TryCreate(text, out path));
+            Assert.False(RepositoryFolderPath.TryCreate(text, out path));
             Assert.Null(path);
         }
 
@@ -64,7 +64,7 @@ namespace Launcher.Core.Tests
         public void Parse_ThrowsAndNamesTheInvalidFolder()
         {
             FormatException failure = Assert.Throws<FormatException>(
-                delegate { RepositoryPath.Parse("rpg-godot"); });
+                delegate { RepositoryFolderPath.Parse("rpg-godot"); });
 
             Assert.Contains("rpg-godot", failure.Message);
         }
@@ -72,14 +72,14 @@ namespace Launcher.Core.Tests
         [Fact]
         public void Equality_IsCaseInsensitiveLikeTheWindowsFilesystem()
         {
-            RepositoryPath lower = RepositoryPath.Parse(@"c:\projects\rpg-godot");
-            RepositoryPath upper = RepositoryPath.Parse(@"C:\Projects\RPG-Godot");
+            RepositoryFolderPath lower = RepositoryFolderPath.Parse(@"c:\projects\rpg-godot");
+            RepositoryFolderPath upper = RepositoryFolderPath.Parse(@"C:\Projects\RPG-Godot");
 
             Assert.True(lower == upper);
             Assert.False(lower != upper);
             Assert.True(lower.Equals(upper));
             Assert.Equal(lower.GetHashCode(), upper.GetHashCode());
-            Assert.NotEqual(lower, RepositoryPath.Parse(@"D:\Dev\rpg-godot"));
+            Assert.NotEqual(lower, RepositoryFolderPath.Parse(@"D:\Dev\rpg-godot"));
         }
     }
 }

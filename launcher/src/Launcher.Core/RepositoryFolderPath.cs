@@ -6,18 +6,18 @@ namespace Launcher.Core
     // picker, or the adapter's safe default. Empty, whitespace, relative, and
     // control-character values are rejected once here instead of being
     // rechecked at every clone, open, update, and status call site.
-    public sealed class RepositoryPath : IEquatable<RepositoryPath>
+    public sealed class RepositoryFolderPath : IEquatable<RepositoryFolderPath>
     {
-        private RepositoryPath(string value)
+        private RepositoryFolderPath(string value)
         {
             Value = value;
         }
 
         public string Value { get; private set; }
 
-        public static RepositoryPath Parse(string value)
+        public static RepositoryFolderPath Parse(string value)
         {
-            RepositoryPath path;
+            RepositoryFolderPath path;
             if (!TryCreate(value, out path))
             {
                 throw new FormatException(
@@ -29,7 +29,7 @@ namespace Launcher.Core
         // Mirrors the previous ad-hoc predicate exactly: trimmed, at least
         // three characters, no NUL/CR/LF, and rooted by a drive letter or a
         // leading separator. That preserves which user choices are accepted.
-        public static bool TryCreate(string value, out RepositoryPath path)
+        public static bool TryCreate(string value, out RepositoryFolderPath path)
         {
             path = null;
             if (string.IsNullOrWhiteSpace(value))
@@ -50,7 +50,7 @@ namespace Launcher.Core
                 return false;
             }
 
-            path = new RepositoryPath(candidate);
+            path = new RepositoryFolderPath(candidate);
             return true;
         }
 
@@ -59,7 +59,7 @@ namespace Launcher.Core
             return Value;
         }
 
-        public bool Equals(RepositoryPath other)
+        public bool Equals(RepositoryFolderPath other)
         {
             if (ReferenceEquals(other, null))
             {
@@ -70,7 +70,7 @@ namespace Launcher.Core
 
         public override bool Equals(object obj)
         {
-            return Equals(obj as RepositoryPath);
+            return Equals(obj as RepositoryFolderPath);
         }
 
         public override int GetHashCode()
@@ -78,7 +78,7 @@ namespace Launcher.Core
             return StringComparer.OrdinalIgnoreCase.GetHashCode(Value);
         }
 
-        public static bool operator ==(RepositoryPath left, RepositoryPath right)
+        public static bool operator ==(RepositoryFolderPath left, RepositoryFolderPath right)
         {
             if (ReferenceEquals(left, null))
             {
@@ -87,7 +87,7 @@ namespace Launcher.Core
             return left.Equals(right);
         }
 
-        public static bool operator !=(RepositoryPath left, RepositoryPath right)
+        public static bool operator !=(RepositoryFolderPath left, RepositoryFolderPath right)
         {
             return !(left == right);
         }

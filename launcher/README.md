@@ -102,7 +102,7 @@ size were taken from the official Godot 4.7.2 win64 artifact published by
 explicit "download a newer launcher" message), HTTPS URL and allowed host
 (`github.com`), version shape, checksum shape, byte size, and safe `.exe` file
 names. The pinned version and the chosen checkout folder are validated value
-objects (`EngineVersion`, `RepositoryPath`) once at the seam: the per-version
+objects (`EngineVersion`, `RepositoryFolderPath`) once at the seam: the per-version
 cache folder is derived only from a parsed `EngineVersion`, so separators,
 traversal, and relative text can never become an install path. Manifest JSON and
 display strings are unchanged. `InstallEngine(progress, token)` downloads to a

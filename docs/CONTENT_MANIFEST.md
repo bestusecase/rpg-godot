@@ -20,6 +20,7 @@ by the manifest.
 | `scripts/content/content_manifest.gd` | JSON reader and structural validator. |
 | `scripts/content/content_registry.gd` | Resource loader, range/reference validator, stable-ID lookup, and saved-loadout resolver. |
 | `scripts/content/content_pack_store.gd` | Isolated candidate staging, atomic activation, and rollback. |
+| `scripts/content/runtime_content_applier.gd` | Stable-ID live bindings and the safe-tick-boundary update applier. |
 | `scripts/content/validate_content_cli.gd` | Headless pass/fail entry point for CI or a deploy worker. |
 | `scripts/player_loadout.gd` | Stable-ID-only save/load seam for equipped weapon references. |
 | `scripts/player_tunables.gd` | Player health, movement, jump, camera, dodge, and combo fields. |
@@ -32,6 +33,7 @@ by the manifest.
 | `resources/town/` | Checked-in town spawn layout and town rules. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
+| `tests/content_applier_smoke.gd` | Live update scenario: health ratio, cooldowns, HUD, new spawns, and quarantine. |
 | `tests/loadout_smoke.gd` | Runtime weapon loadout and saved-equipment reference suite. |
 
 `ContentRegistry.load_and_validate(path)` returns a `Result` with an `errors`
@@ -423,6 +425,56 @@ safe boundary. Incompatible packs are never activated; a deploy worker keeps
 the candidate commit staged until a compatible client release exists, while
 the previous compatible pack stays active.
 
+## Runtime updates and the safe-boundary applier
+
+`RuntimeContentApplier` is the live half of the seam. It owns stable runtime
+bindings for player and enemy bodies, HUD hotbars, and world effects. A binding
+key is a content identity such as `player_slot:0`, `enemy_slot:3`,
+`hud:player_slot:0`, or `effect:arrow_storm:7`; node paths, node names, and
+engine instance IDs are never binding identity. The applier resolves every
+resource through the active `ContentRegistry` by stable ID.
+
+The update lifecycle is:
+
+```gdscript
+# Validate into an isolated candidate; live actors and HUD stay untouched.
+var staged := simulation.stage_content_update(candidate_manifest)
+
+# A tick boundary inside LevelSimulation applies it when every affected body
+# is between actions. Tests/tools can disable auto-apply and call this.
+var result := simulation.apply_content_update()
+if result.is_deferred():
+    # An attack, skill cast, storm aim, or enemy action is in flight.
+    pass
+```
+
+`LevelSimulation` calls `apply_at_tick_boundary()` at the start of its physics
+step, before this tick's actor callbacks. The registry swap and every rebind
+happen synchronously inside one function with no engine callback between them,
+so a tick observes either the whole old pack or the whole new pack.
+
+| Change class | Runtime behaviour |
+| --- | --- |
+| Compatible scalar change (health, damage, timing, cooldown, movement) | Existing actors and HUDs rebind to the same stable IDs. Health keeps its ratio, a skill cooldown keeps its progress fraction, dodge recharge/gate keep their progress fractions, and the current state machine phase is untouched. |
+| Structural addition (new stable ID) | Existing bindings are unchanged. Only a new spawn or a new effect can resolve the added ID. |
+| Removal | Live bindings that use the removed ID are quarantined: they keep the previous validated resource and the rest of the candidate applies atomically. New spawns cannot resolve the removed ID. `commit_quarantine()` releases the retained resource only after every dependent body is gone. |
+| Type change or incompatible archetype change | Handled like a removal: the affected binding is quarantined instead of being half-mutated. A player loadout or HUD skill set that no longer resolves is also quarantined. |
+
+An in-flight attack, skill cast, storm aim, or enemy action **defers the whole
+update** to a later tick boundary; the action therefore finishes with the
+values it started with. Arrows and Arrow Storm zones copy their damage, timing,
+and geometry when they spawn, so an already-live effect finishes on the old
+pack while an effect spawned after the boundary uses the candidate pack. This
+is the single defined outcome for effects: finish with old values, never split.
+
+The scenario test drives a real town through two live updates, including an
+in-flight attack deferral, a HUD rebind, a new-spawn archetype, an in-flight
+projectile, and a staged `dagger` removal:
+
+```sh
+godot --headless --path . res://tests/content_applier_smoke.tscn
+```
+
 ### How server and client agree on a version
 
 The server is the authority for the active pack. It advertises
@@ -460,8 +512,8 @@ the same content version only if their resource data and schema are identical.
    the town layout, keep every slot index and post anchor stable.
 3. Keep all IDs and existing paths unchanged unless the change is intentionally
    structural.
-4. Run the content registry, content pack store, and loadout smoke tests plus
-   the gameplay smoke tests.
+4. Run the content registry, content pack store, runtime applier, and loadout
+   smoke tests plus the gameplay smoke tests.
 5. Let the deploy worker set `source_commit` and publish the validated pack.
 
 ## Running validation

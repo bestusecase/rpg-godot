@@ -503,6 +503,34 @@ func setup_skills(skill_set: WeaponSkillSet) -> void:
 	overlay.move_to_front()
 
 
+## Rebinds the hotbar to a new skill set while carrying each slot's cooldown
+## progress across by stable skill ID, not by array position. A reordered or
+## renamed boundary keeps the same binding because the ID is the identity.
+func rebind_skills(
+	skill_set: WeaponSkillSet,
+	ratios: Array[float] = [],
+	remaining: Array[float] = []
+) -> void:
+	var previous: Dictionary = {}
+	for slot in skill_slots:
+		var definition: SkillDef = slot.skill
+		if definition == null:
+			continue
+		previous[String(definition.id)] = [slot.ratio, slot.remaining]
+
+	setup_skills(skill_set)
+	for i in range(skill_slots.size()):
+		var slot: SkillSlot = skill_slots[i]
+		var id := String(slot.skill.id) if slot.skill != null else ""
+		if previous.has(id):
+			var saved: Array = previous[id]
+			slot.set_state(float(saved[0]), float(saved[1]))
+		else:
+			var ratio := ratios[i] if i < ratios.size() else 1.0
+			var left := remaining[i] if i < remaining.size() else 0.0
+			slot.set_state(ratio, left)
+
+
 func set_skill_state(ratios: Array[float], remaining: Array[float]) -> void:
 	for i in range(skill_slots.size()):
 		var slot: SkillSlot = skill_slots[i]

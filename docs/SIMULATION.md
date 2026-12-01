@@ -125,6 +125,24 @@ staging verbs (`stage_at_post`, `force_target`, `force_state`,
   playable footprint.
 
 
+## Live content updates
+
+`LevelSimulation` owns a `RuntimeContentApplier`. Player slots, enemy slots,
+HUD hotbars, arrows, and storms bind to it by stable runtime key and stable
+content ID, never by node path or instance ID. `stage_content_update(path)`
+validates a candidate off to the side. At the start of the next physics step
+the applier publishes it if every affected body is between actions; an
+in-flight attack, skill cast, storm aim, or enemy action leaves the candidate
+pending so the action finishes with its old values.
+
+A compatible scalar update rebinds the same stable IDs and preserves health
+ratios, skill-cooldown progress, dodge progress, and every state machine phase.
+New stable IDs affect only new spawns. A removed or type-changed ID that a live
+body still uses is quarantined on that binding while the rest of the candidate
+applies atomically; new spawns lose the ID, and the retained old resource is
+released only after the dependent body leaves the world. Temporary deferred
+updates never reload the scene, replace the navmesh, or pause the tree.
+
 ## Headless zero-player workflow
 
 Set `spawn_local_player = false` before adding a `town.gd` node, or instantiate

@@ -42,6 +42,10 @@ func _on_player_spawned(new_player: PlayerCharacter) -> void:
 	player.skill_set_changed.connect(_on_skill_set_changed)
 	player.storm_target_changed.connect(hud.set_storm_prompt_visible)
 	_seed_hud()
+	# Bind the HUD by the player's stable runtime key so a live content update
+	# rebinds hotbar definitions without a scene reload.
+	if simulation.has_method("bind_hud"):
+		simulation.bind_hud(hud, player)
 
 
 func _seed_hud() -> void:
@@ -63,8 +67,10 @@ func _seed_hud() -> void:
 func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:
 	if hud == null or player == null:
 		return
-	hud.setup_skills(new_set)
-	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())
+	# Stable skill IDs carry each slot's cooldown progress across the rebind.
+	hud.rebind_skills(
+		new_set, player.get_skill_ratios(), player.get_skill_remaining()
+	)
 
 
 func _on_run_ended(_outcome: String, title: String, color: Color) -> void:

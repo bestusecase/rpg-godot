@@ -81,6 +81,10 @@ var weakness_time := 0.0
 
 ## Stable ID of the validated EnemyTunables resource applied at spawn.
 var tunables_id: StringName = &""
+
+## Stable runtime binding key owned by RuntimeContentApplier. Never a node
+## path or engine instance ID.
+var content_binding_key := ""
 ## The simulation owns spawn naming and the per-summoner cap. Summoned bodies
 ## point back at it so they use the exact placed-enemy spawn path.
 var simulation: Node = null
@@ -205,6 +209,21 @@ func apply_tunables(tunables: EnemyTunables) -> void:
 	orb_interval = tunables.orb_interval
 	orb_range = tunables.orb_range
 	projectile_lifetime = tunables.projectile_lifetime
+
+
+## Rebinds live stats from the same stable enemy archetype ID while preserving
+## the current health fraction. The applier only calls this outside windup,
+## active, recovery, stun, and carry, so an in-flight strike finishes on the
+## values it started with.
+func rebind_content(tunables: EnemyTunables) -> bool:
+	if tunables == null or not is_node_ready():
+		return false
+	var health_ratio := health / max_health if max_health > 0.0 else 1.0
+	apply_tunables(tunables)
+	health = 0.0 if _dead else clampf(health_ratio * max_health, 0.0, max_health)
+	if _presentation != null:
+		_presentation.update_health_bar()
+	return true
 
 
 func _ready() -> void:

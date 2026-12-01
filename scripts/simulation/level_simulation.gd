@@ -27,6 +27,7 @@ const PLAYER_SCENE := preload("res://scenes/player.tscn")
 const ENEMY_SCENE := preload("res://scenes/enemy.tscn")
 const Blockout = preload("res://scripts/blockout_kit.gd")
 const ContentRegistryScript = preload("res://scripts/content/content_registry.gd")
+const RuntimeContentApplierScript = preload("res://scripts/content/runtime_content_applier.gd")
 
 const CONTENT_MANIFEST := "res://content/manifest.json"
 const PLAYER_TUNABLES_ID := "player_default"
@@ -70,10 +71,20 @@ const RESPAWN_SEARCH_STEPS := 16
 ## checked-in pack; tests can point it at a generated pack.
 @export var content_manifest_path := CONTENT_MANIFEST
 
+## When true, a staged candidate is applied automatically at the first safe
+## simulation tick boundary. Tests and deploy tooling can disable this and call
+## `apply_content_update()` themselves.
+@export var auto_apply_content_updates := true
+
 ## The validated pack this simulation resolves its stable IDs through. Null
 ## before _ready or when the checked-in pack fails validation.
 var content: ContentRegistry = null
 var content_error := ""
+
+## Runtime stable-ID bindings and the safe-boundary applier. The live registry
+## lives in `content`; a candidate stays isolated in the applier until a tick
+## boundary, then both references are updated synchronously.
+var content_applier: RuntimeContentApplier = null
 
 ## Live-content town spawn roster and timeline rules. Geometry and navigation
 ## remain deploy-only; the layout only names anchors from `TownPosts`.
@@ -96,6 +107,7 @@ var run_outcome := ""
 var simulation_ticks := 0
 
 var _summon_serial := 0
+var _content_actor_serial := 0
 
 
 func _ready() -> void:
@@ -162,6 +174,10 @@ func _load_content() -> bool:
 		return false
 
 	content = registry
+	if content_applier == null:
+		content_applier = RuntimeContentApplierScript.new(registry)
+	else:
+		content_applier.reset_active(registry)
 	return true
 
 
@@ -179,8 +195,46 @@ func get_respawn_min_player_distance() -> float:
 
 
 func _physics_process(delta: float) -> void:
+	# Safe content boundary: the registry swap and every actor/HUD rebind happen
+	# synchronously before this tick's actor callbacks. An in-flight action makes
+	# the applier defer the whole update to a later tick instead of splitting it.
+	if auto_apply_content_updates and content_applier != null \
+			and content_applier.has_pending_update():
+		apply_content_update()
 	simulation_ticks += 1
 	_simulate(delta)
+
+
+## Stages a validated candidate pack without touching the live actors or HUD.
+## Returns the applier's UpdateResult (outcome "staged", "invalid", or
+## "incompatible").
+func stage_content_update(manifest_path: String) -> RuntimeContentApplier.UpdateResult:
+	if content_applier == null:
+		return null
+	return content_applier.stage(manifest_path)
+
+
+## Attempts to publish the staged pack at the current tick boundary. The
+## simulation's live registry, town layout, and rules move together only when
+## the applier reports an applied outcome.
+func apply_content_update() -> RuntimeContentApplier.UpdateResult:
+	if content_applier == null:
+		return null
+	var result := content_applier.apply_at_tick_boundary()
+	if result != null and result.applied:
+		content = content_applier.active
+		if content != null:
+			spawn_layout = content.get_town_spawn_layout(TOWN_SPAWN_LAYOUT_ID)
+			town_rules = content.get_town_rules(TOWN_RULES_ID)
+	return result
+
+
+## Binds a local HUD to a player by stable runtime key. Called by the local
+## presentation adapter after the HUD is seeded.
+func bind_hud(hud: Hud, player: PlayerCharacter) -> void:
+	if content_applier == null or hud == null or player == null:
+		return
+	content_applier.bind_hud("hud:%s" % player.content_binding_key, hud, player)
 
 
 ## World-rule tick. Subclasses add environmental hazards and town timelines.
@@ -541,6 +595,10 @@ func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := t
 	body.died.connect(_on_player_died.bind(body))
 	body.hit_landed.connect(_on_player_hit_landed)
 	body.hurt.connect(_on_player_hurt)
+	body.projectile_spawned.connect(_on_projectile_spawned)
+	body.storm_spawned.connect(_on_storm_spawned)
+	if content_applier != null:
+		content_applier.bind_player("player_slot:%d" % slot_id, body)
 	player_spawned.emit(body)
 	return body
 
@@ -586,6 +644,14 @@ func spawn_enemy(
 	enemies.append(body)
 	enemies_alive += 1
 	body.died.connect(_on_enemy_died.bind(body))
+	if content_applier != null:
+		var binding_key := ""
+		if slot_index >= 0:
+			binding_key = "enemy_slot:%d" % slot_index
+		else:
+			_content_actor_serial += 1
+			binding_key = "enemy_actor:%d" % _content_actor_serial
+		content_applier.bind_enemy(binding_key, body)
 	if _recording_roster:
 		_enemy_roster.append({
 			"slot": slot_index if slot_index >= 0 else _enemy_roster.size(),
@@ -650,6 +716,8 @@ func spawn_grunt_group(prefix: String, positions: Array) -> void:
 ## Restarts the world in place: actors are replaced, geometry and navmesh stay.
 ## No client is required, so a headless server can call this directly.
 func reset() -> void:
+	if content_applier != null:
+		content_applier.clear_bindings()
 	# Free every actor child, including a corpse still finishing its death
 	# tween that already left the active slot arrays.
 	for child in get_children():
@@ -664,6 +732,7 @@ func reset() -> void:
 	run_outcome = ""
 	simulation_ticks = 0
 	_summon_serial = 0
+	_content_actor_serial = 0
 	_record_initial_roster()
 	_capture_posts()
 	run_reset.emit()
@@ -688,11 +757,28 @@ func is_cleared() -> bool:
 func _remove_actor(actor: Node3D) -> void:
 	if not is_instance_valid(actor):
 		return
+	if content_applier != null:
+		content_applier.unbind_actor(actor)
 	# Remove immediately so a respawn can reuse the canonical node name while
 	# the freed actor is still waiting for deferred deletion.
 	if actor.get_parent() == self:
 		remove_child(actor)
 	actor.queue_free()
+
+
+## Effects copy their damage, timing, and geometry when they spawn. Binding them
+## records the stable content ID and lets the applier prove they finish on the
+## pack that launched them while the next effect uses the live pack.
+func _on_projectile_spawned(projectile: Node) -> void:
+	if content_applier == null or projectile == null:
+		return
+	content_applier.bind_effect(projectile, projectile.content_id)
+
+
+func _on_storm_spawned(storm: Node) -> void:
+	if content_applier == null or storm == null:
+		return
+	content_applier.bind_effect(storm, storm.content_id)
 
 
 func _capture_posts() -> void:
@@ -724,6 +810,8 @@ func _build_navmesh() -> void:
 func _on_player_died(player: PlayerCharacter) -> void:
 	# A dead body leaves the active slot arrays immediately but stays in the
 	# scene for its presentation until reset or the future character menu.
+	if content_applier != null:
+		content_applier.unbind_actor(player)
 	player_slots.erase(player.player_slot)
 	players.erase(player)
 	player_died.emit(player)
@@ -746,6 +834,8 @@ func _on_player_hurt() -> void:
 func _on_enemy_died(enemy: EnemyCharacter) -> void:
 	# The enemy frees itself after a short death tween. Drop it from the active
 	# slot immediately so world ticks never touch a freed instance.
+	if content_applier != null:
+		content_applier.unbind_actor(enemy)
 	enemies.erase(enemy)
 	enemy_slots.erase(String(enemy.name))
 	enemy_died.emit(enemy)

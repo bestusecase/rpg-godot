@@ -125,6 +125,13 @@ jobs:
           grep -q "CONTENT PACK STORE SMOKE: PASS" content-pack-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" content-pack-smoke.log
 
+      - name: Runtime content applier scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/content_applier_smoke.tscn 2>&1 | tee content-applier-smoke.log
+          grep -q "CONTENT APPLIER SMOKE: PASS" content-applier-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" content-applier-smoke.log
+
       - name: Content manifest validation
         run: godot --headless --path . -s res://scripts/content/validate_content_cli.gd
 
@@ -266,6 +273,7 @@ jobs:
             handoff-smoke.log
             content-smoke.log
             content-pack-smoke.log
+            content-applier-smoke.log
             net-smoke.log
             wss-harness.log
             actor-replication-smoke.log

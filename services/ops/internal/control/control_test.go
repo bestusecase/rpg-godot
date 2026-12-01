@@ -26,6 +26,9 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 	signal.Ignore(syscall.SIGTERM)
+	if path := os.Getenv("RPG_OPS_STUBBORN_READY_FILE"); path != "" {
+		_ = os.WriteFile(path, []byte("ready\n"), 0o600)
+	}
 	fmt.Println("stubborn helper ready")
 	for {
 		time.Sleep(time.Hour)
@@ -99,9 +102,13 @@ func TestStopForceKills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	readyFile := filepath.Join(dir, "stubborn.ready")
 	service := config.Service{
-		Command:     []string{executable, "-test.run=TestHelperProcess"},
-		Env:         map[string]string{"RPG_OPS_STUBBORN_HELPER": "1"},
+		Command: []string{executable, "-test.run=TestHelperProcess"},
+		Env: map[string]string{
+			"RPG_OPS_STUBBORN_HELPER":     "1",
+			"RPG_OPS_STUBBORN_READY_FILE": readyFile,
+		},
 		PIDFile:     filepath.Join(dir, "stubborn.pid"),
 		LogFile:     filepath.Join(dir, "stubborn.log"),
 		StopTimeout: "300ms",
@@ -116,6 +123,19 @@ func TestStopForceKills(t *testing.T) {
 	}
 	pid := *started.PID
 
+	// The child must install its SIGTERM handler before the test sends one;
+	// scheduling alone is not a reliable barrier, so it writes a ready file.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stubborn helper did not become ready")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	if _, err := manager.Stop(ctx, "stubborn", false); err == nil {
 		t.Fatal("expected graceful stop to time out")
 	}
@@ -126,8 +146,8 @@ func TestStopForceKills(t *testing.T) {
 	if !stopped.Forced {
 		t.Fatalf("stopped = %+v", stopped)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for proc.Alive(pid) && time.Now().Before(deadline) {
+	killDeadline := time.Now().Add(2 * time.Second)
+	for proc.Alive(pid) && time.Now().Before(killDeadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if proc.Alive(pid) {

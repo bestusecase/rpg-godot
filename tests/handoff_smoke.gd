@@ -48,6 +48,7 @@ func _run() -> void:
 	await _test_online_bootstrap_rejects_expired_game_token()
 	await _test_online_bootstrap_accepts_live_game_token()
 	await _test_offline_bootstrap_accepts_no_game_token()
+	await _test_offline_bootstrap_accepts_a_game_token()
 
 
 func _test_missing_descriptor() -> void:
@@ -262,6 +263,36 @@ func _test_offline_bootstrap_accepts_no_game_token() -> void:
 	_check(error.is_empty(), "offline bootstrap accepts a descriptor without a game token")
 	_check(bootstrap.game_token.is_empty(), "offline bootstrap exposes no game token")
 	_check(bootstrap.game_token_expires_at == 0, "offline bootstrap exposes no game token expiry")
+	await _free_client(bootstrap)
+
+
+## The launcher's offline stack still issues a real auth-service game token so
+## the local authoritative server can attach a persistent character. Offline
+## mode must not discard that token merely because it does not require one.
+func _test_offline_bootstrap_accepts_a_game_token() -> void:
+	var directory := _make_temp_dir()
+	var token := "offline-live-%d" % Time.get_ticks_usec()
+	var game_token := "offline-game-token-%d" % Time.get_ticks_usec()
+	var game_expiry := int(Time.get_unix_time_from_system()) + 60
+	var port := _start_fake_server(token)
+	var path := _write_descriptor(
+		directory,
+		port,
+		token,
+		int(Time.get_unix_time_from_system()) + 60,
+		game_token,
+		game_expiry
+	)
+	var bootstrap := _new_bootstrap()
+	var error: String = await bootstrap.perform(path, "offline")
+	_finish_fake_server()
+
+	_check(error.is_empty(), "offline bootstrap accepts a live game token")
+	_check(bootstrap.game_token == game_token, "offline bootstrap retains the game token")
+	_check(
+		bootstrap.game_token_expires_at == game_expiry,
+		"offline bootstrap retains the game token expiry"
+	)
 	await _free_client(bootstrap)
 
 

@@ -15,6 +15,7 @@ import (
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/offline"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/shell"
 )
 
@@ -146,12 +147,17 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 	flags := flag.NewFlagSet("player-launcher run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [-- <extra godot args>]")
+		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [-- <extra godot args>]")
 	}
 	godot := flags.String("godot", "godot", "path to the Godot executable")
 	gameDir := flags.String("game", ".", "path to the Godot project")
 	mode := flags.String("mode", string(shell.ModeOffline), "online or offline")
 	sessionFile := flags.String("session-file", "", "override the per-user session file")
+	offlineDataDir := flags.String("offline-data-dir", "", "isolated offline data directory (env RPG_GODOT_OFFLINE_DATA_DIR)")
+	offlineAuthAddr := flags.String("offline-auth-addr", "", "loopback auth listen address (env RPG_GODOT_OFFLINE_AUTH_ADDR)")
+	offlineAuthBinary := flags.String("offline-auth-binary", "", "auth/portal executable (env RPG_GODOT_AUTH_BINARY)")
+	offlineServerBinary := flags.String("offline-server-binary", "", "authoritative server executable (env RPG_GODOT_SERVER_BINARY)")
+	offlineStartupTimeout := flags.Duration("offline-startup-timeout", 0, "how long to wait for the offline auth and game servers")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
@@ -163,17 +169,45 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 		return ExitUsage
 	}
 
-	handoffOptions := handoff.Options{}
-	if *mode == string(shell.ModeOnline) {
-		var err error
-		handoffOptions, err = onlineHandoffOptions(ctx, *sessionFile, options.CredentialStore)
+	if *mode == string(shell.ModeOffline) {
+		err := offline.Run(ctx, offline.Config{
+			DataDir:         *offlineDataDir,
+			SessionFile:     *sessionFile,
+			AuthAddress:     *offlineAuthAddr,
+			AuthBinary:      *offlineAuthBinary,
+			ServerBinary:    *offlineServerBinary,
+			GodotBinary:     *godot,
+			GameDir:         *gameDir,
+			ClientExtraArgs: flags.Args(),
+			Stdout:          stdout,
+			Stderr:          stderr,
+			Log:             stderr,
+			StartupTimeout:  *offlineStartupTimeout,
+		})
 		if err != nil {
+			var loginErr *offline.LoginRequiredError
+			if errors.As(err, &loginErr) {
+				fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+				return ExitError
+			}
+			if errors.Is(err, context.Canceled) {
+				return ExitOK
+			}
 			fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 			return ExitError
 		}
+		return ExitOK
 	}
 
-	err := launcher.Run(ctx, launcher.Config{
+	handoffOptions := handoff.Options{}
+	var err error
+	handoffOptions, err = onlineHandoffOptions(ctx, *sessionFile, options.CredentialStore)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+
+	err = launcher.Run(ctx, launcher.Config{
 		Executable: *godot,
 		GameDir:    *gameDir,
 		Mode:       *mode,
@@ -225,7 +259,7 @@ func printUsage(w io.Writer) {
   player-launcher [--screen <%s>] [--action <action> ...]
   player-launcher --self-test
   player-launcher --version
-  player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [-- <extra godot args>]
+  player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [-- <extra godot args>]
   player-launcher login --email <address> [--remember-password] [--auth-url <url>] [--session-file <path>]
   player-launcher logout [--session-file <path>]
   player-launcher credential forget

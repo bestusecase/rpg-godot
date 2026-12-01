@@ -72,6 +72,14 @@ they are deliberately separate worlds:
 - Setting `AUTH_DB_PATH` overrides the mode-specific path entirely. The operator
   then owns isolation; never point online and offline at the same file.
 - There is no synchronization or character transfer between the databases.
+- The player launcher starts offline mode as `-mode offline -db
+  <offline dir>/auth.db -addr 127.0.0.1:8091` and strips `AUTH_JOIN_CODE` from
+  the child environment. Offline registration therefore skips the join code,
+  but login and character entry still fail until email verification succeeds.
+  The launcher's offline account session is a separate file from the online
+  session. `./offline_parity_test.go` exercises the isolated databases and the
+  same roster, entry, persistence, permadeath, archive, and town outcomes in
+  both modes.
 
 Start the service from this directory:
 

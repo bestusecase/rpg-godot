@@ -30,6 +30,9 @@ type Config struct {
 	Mode string
 	// ExtraArgs are engine arguments placed before the user-argument separator.
 	ExtraArgs []string
+	// UserArgs are game arguments placed after the separator, before the
+	// launcher handoff arguments. They are read by OS.get_cmdline_user_args().
+	UserArgs []string
 
 	// Stdout and Stderr receive the child's output.
 	Stdout io.Writer
@@ -72,15 +75,16 @@ func Run(ctx context.Context, cfg Config) error {
 
 	logger := log.New(redactingWriter{out: cfg.Log, redact: server.Redact}, "player-launcher: ", 0)
 
-	args := make([]string, 0, 3+len(cfg.ExtraArgs)+2)
+	args := make([]string, 0, 3+len(cfg.ExtraArgs)+len(cfg.UserArgs)+3)
 	if cfg.GameDir != "" {
 		args = append(args, "--path", cfg.GameDir)
 	}
-	// Engine flags stay before the separator. The handoff path and the mode
-	// are the only launcher-provided user arguments, and the descriptor path
-	// is the only secret-bearing bootstrap value passed to the child.
+	// Engine flags stay before the separator. Game arguments such as
+	// --connect= are user arguments after it, alongside the launcher bootstrap.
 	args = append(args, cfg.ExtraArgs...)
-	args = append(args, "--",
+	args = append(args, "--")
+	args = append(args, cfg.UserArgs...)
+	args = append(args,
 		"--handoff-file="+server.DescriptorPath(),
 		"--launcher-mode="+cfg.Mode,
 	)

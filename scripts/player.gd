@@ -893,6 +893,21 @@ func set_dodge_cooldown(seconds: float) -> void:
 		_moveset.set_dodge_cooldown(seconds)
 
 
+## Scenario/content seam: restores the shared dodge charge and timer state
+## without touching cooldowns or any other action phase.
+func stage_dodge_state(charges: int, recharge_timer: float, cooldown: float) -> void:
+	if _moveset != null:
+		_moveset.restore_dodge_state(charges, recharge_timer, cooldown)
+
+
+## Fraction of the post-dodge gate still remaining. Content updates preserve
+## this fraction when the gate duration changes.
+func get_dodge_gate_progress() -> float:
+	if _moveset == null or dodge_cooldown_time <= 0.0:
+		return 0.0
+	return clampf(_moveset.dodge_cooldown / dodge_cooldown_time, 0.0, 1.0)
+
+
 func stage_air_state(
 	jumps_left: int,
 	coyote: float = 0.0,

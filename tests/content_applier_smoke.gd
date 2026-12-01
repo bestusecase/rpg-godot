@@ -239,7 +239,7 @@ func _test_staging_does_not_leak() -> void:
 func _test_attack_defers_update() -> void:
 	player.reset_scenario(60.0)
 	player.set_skill_cooldown(1, 2.0)
-	player._moveset.restore_dodge_state(1, 2.0, 0.25)
+	player.stage_dodge_state(1, 2.0, 0.25)
 	hud.set_health(player.health, player.max_health)
 	hud.set_skill_state(player.get_skill_ratios(), player.get_skill_remaining())
 	hud.set_dodge_state(
@@ -270,7 +270,7 @@ func _test_scalar_update_preserves_state() -> void:
 	var old_health_ratio := player.health / player.max_health
 	var old_skill_ratio := 1.0 - player.get_skill_remaining()[1] / 5.0
 	var old_dodge_charge_ratio := player.get_dodge_recharge_ratio()
-	var old_dodge_gate_ratio := player._moveset.dodge_cooldown / player.dodge_cooldown_time
+	var old_dodge_gate_ratio := player.get_dodge_gate_progress()
 
 	var grunt: EnemyCharacter = _first_enemy("grunt")
 	_check(grunt != null, "the town has a live grunt")
@@ -304,10 +304,7 @@ func _test_scalar_update_preserves_state() -> void:
 		"dodge recharge progress is preserved when charge time changes"
 	)
 	_check(
-		absf(
-			player._moveset.dodge_cooldown / player.dodge_cooldown_time
-			- old_dodge_gate_ratio
-		) < 0.001,
+		absf(player.get_dodge_gate_progress() - old_dodge_gate_ratio) < 0.001,
 		"the dodge gate keeps its progress fraction"
 	)
 	_check(

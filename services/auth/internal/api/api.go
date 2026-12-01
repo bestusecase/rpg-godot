@@ -29,6 +29,7 @@ const (
 	registerDelayedMessage  = "Registration accepted, but the verification email could not be sent yet. Try resend later."
 	resendAcceptedMessage   = "If that address belongs to an unverified account, a verification email is on its way."
 	resendDelayedMessage    = "The request was accepted, but email delivery is delayed. Try resend later."
+	resetRequestMessage     = "If that address belongs to an account, a password-reset email is on its way."
 )
 
 type handler struct {
@@ -47,6 +48,8 @@ func New(service *account.Service, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("/api/v1/register", h.register)
 	mux.HandleFunc("/api/v1/verify", h.verify)
 	mux.HandleFunc("/api/v1/resend", h.resend)
+	mux.HandleFunc("/api/v1/reset-request", h.resetRequest)
+	mux.HandleFunc("/api/v1/reset-complete", h.resetComplete)
 	mux.HandleFunc("/api/v1/login", h.login)
 	mux.HandleFunc("/api/v1/logout", h.logout)
 	mux.HandleFunc("/api/v1/session", h.session)
@@ -85,6 +88,25 @@ type resendResponse struct {
 	Status   string `json:"status"`
 	Delivery string `json:"delivery"`
 	Message  string `json:"message"`
+}
+
+type resetRequest struct {
+	Email string `json:"email"`
+}
+
+type resetRequestResponse struct {
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
+type resetCompleteRequest struct {
+	Token    string `json:"token"`
+	Password string `json:"password"`
+}
+
+type resetCompleteResponse struct {
+	Status  string `json:"status"`
+	Message string `json:"message"`
 }
 
 type loginRequest struct {
@@ -211,6 +233,58 @@ func (h *handler) resend(w http.ResponseWriter, r *http.Request) {
 		Status:   "accepted",
 		Delivery: string(result.Delivery),
 		Message:  message,
+	})
+}
+
+func (h *handler) resetRequest(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+
+	var request resetRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+
+	// The service sends a message only for a registered address, but the
+	// response is identical either way. Delivery state is deliberately not
+	// exposed here because it would distinguish a known account from an unknown
+	// one when the provider is unavailable.
+	if _, err := h.service.RequestPasswordReset(r.Context(), account.ResetRequest{
+		Email:    request.Email,
+		ClientIP: clientIP(r),
+	}); err != nil {
+		h.writeError(w, r, "reset-request", err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, resetRequestResponse{
+		Status:  "accepted",
+		Message: resetRequestMessage,
+	})
+}
+
+func (h *handler) resetComplete(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+
+	var request resetCompleteRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+
+	if err := h.service.CompletePasswordReset(r.Context(), account.CompleteResetRequest{
+		Token:    request.Token,
+		Password: request.Password,
+		ClientIP: clientIP(r),
+	}); err != nil {
+		h.writeError(w, r, "reset-complete", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resetCompleteResponse{
+		Status:  "password_reset",
+		Message: "Password updated. Sign in with the new password.",
 	})
 }
 
@@ -348,6 +422,11 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, operation s
 		writeJSON(w, http.StatusBadRequest, errorResponse{
 			Status: "rejected",
 			Error:  "verification code is invalid or expired",
+		})
+	case errors.Is(err, account.ErrInvalidResetToken):
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Status: "rejected",
+			Error:  "password reset code is invalid or expired",
 		})
 	case errors.Is(err, account.ErrInvalidCredentials):
 		writeJSON(w, http.StatusUnauthorized, errorResponse{

@@ -199,6 +199,99 @@ func TestResendCommandReportsSuccessAndDelayed(t *testing.T) {
 	}
 }
 
+func TestForgotPasswordCommandSendsOnlyTheEmail(t *testing.T) {
+	var received map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/reset-request" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		if r.URL.RawQuery != "" {
+			t.Errorf("reset request has a query string: %q", r.URL.RawQuery)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Errorf("decode reset request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"accepted","message":"if registered, a reset email is on its way"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	code, stdout, stderr := runCLI(t, "",
+		"forgot-password", "--auth-url", server.URL, "--email", "player@example.com")
+	if code != ExitOK {
+		t.Fatalf("exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if received["email"] != "player@example.com" {
+		t.Fatalf("request body = %v", received)
+	}
+	if !strings.Contains(stdout, "accepted") || !strings.Contains(stdout, "reset email") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if strings.Contains(stderr, "player@example.com") {
+		t.Fatalf("stderr echoes the address: %q", stderr)
+	}
+}
+
+func TestResetPasswordCommandReadsANewPasswordWithoutLeakingIt(t *testing.T) {
+	var (
+		received map[string]string
+		authHdr  string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/reset-complete" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		authHdr = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Errorf("decode reset completion: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"password_reset","message":"sign in with the new password"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	newPassword := "replacement password"
+	code, stdout, stderr := runCLI(t, newPassword+"\n",
+		"reset-password", "--auth-url", server.URL, "--token", "reset-code")
+	if code != ExitOK {
+		t.Fatalf("exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if received["token"] != "reset-code" || received["password"] != newPassword {
+		t.Fatalf("request body = %v", received)
+	}
+	if authHdr != "" {
+		t.Fatalf("reset completion sent Authorization %q; the reset code belongs in the body", authHdr)
+	}
+	combined := stdout + stderr
+	if strings.Contains(combined, newPassword) || strings.Contains(combined, "reset-code") {
+		t.Fatalf("CLI output leaks a password or reset code:\n%s", combined)
+	}
+	if !strings.Contains(stdout, "Password updated") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+func TestResetPasswordCommandReportsInvalidOrExpiredCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"status":"rejected","error":"password reset code is invalid or expired"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	code, stdout, stderr := runCLI(t, "replacement password\n",
+		"reset-password", "--auth-url", server.URL, "--token", "bad-code")
+	if code != ExitError {
+		t.Fatalf("exit = %d, want %d", code, ExitError)
+	}
+	if strings.Contains(stdout, "Password updated") {
+		t.Fatalf("stdout reports success: %q", stdout)
+	}
+	if !strings.Contains(stderr, "Password reset failed") || !strings.Contains(stderr, "invalid or expired") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
 func TestAuthCommandsValidateInputBeforeCallingTheService(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -213,8 +306,13 @@ func TestAuthCommandsValidateInputBeforeCallingTheService(t *testing.T) {
 		{"register", "--auth-url", "not-a-url", "--email", "player@example.com"},
 		{"verify", "--auth-url", server.URL},
 		{"resend", "--auth-url", server.URL},
-		{"login", "--auth-url", server.URL, "--email", "player@example.com"}, // no password on stdin
-		{"login", "--auth-url", server.URL, "--email", ""},                   // no email
+		{"forgot-password", "--auth-url", server.URL},
+		{"forgot-password", "--auth-url", server.URL, "--email", ""},
+		{"reset-password", "--auth-url", server.URL},                                       // no reset code
+		{"reset-password", "--auth-url", server.URL, "--token", "code"},                    // no password on stdin
+		{"reset-password", "--auth-url", server.URL, "--token", "code", "--password", "x"}, // not accepted
+		{"login", "--auth-url", server.URL, "--email", "player@example.com"},               // no password on stdin
+		{"login", "--auth-url", server.URL, "--email", ""},                                 // no email
 		{"login", "--auth-url", server.URL, "--email", "player@example.com", "--password", "not-accepted"},
 	}
 	for _, args := range cases {

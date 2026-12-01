@@ -209,6 +209,92 @@ func TestRunOnlineRequiresASavedSession(t *testing.T) {
 	}
 }
 
+func TestRunOnlineClearsARejectedSavedSessionAndPromptsForLogin(t *testing.T) {
+	for _, statusCode := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(statusCode), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/game-token" {
+					t.Errorf("path = %q", r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(statusCode)
+				_, _ = io.WriteString(w, `{"status":"invalid_session","error":"session is invalid or expired"}`)
+			}))
+			t.Cleanup(server.Close)
+
+			sessionPath := filepath.Join(t.TempDir(), "session.json")
+			if err := session.Save(sessionPath, session.Session{
+				Version:   session.Version,
+				AuthURL:   server.URL,
+				Token:     "revoked-session-token",
+				ExpiresAt: time.Now().Add(time.Hour).Unix(),
+				AccountID: 42,
+				Email:     "player@example.com",
+			}); err != nil {
+				t.Fatalf("save session: %v", err)
+			}
+
+			var stdout, stderr bytes.Buffer
+			code := MainWithIO(nil, []string{
+				"run",
+				"--godot", filepath.Join(t.TempDir(), "unused-godot"),
+				"--game=",
+				"--mode", "online",
+				"--session-file", sessionPath,
+			}, nil, &stdout, &stderr)
+			if code != ExitError {
+				t.Fatalf("exit = %d, want %d", code, ExitError)
+			}
+			if !strings.Contains(stderr.String(), "login required") ||
+				!strings.Contains(stderr.String(), "no longer valid") ||
+				!strings.Contains(stderr.String(), "player-launcher login") {
+				t.Fatalf("stderr = %q, want a cleared-session login prompt", stderr.String())
+			}
+			if strings.Contains(stdout.String(), "revoked-session-token") ||
+				strings.Contains(stderr.String(), "revoked-session-token") {
+				t.Fatalf("output leaks the rejected token:\n%s\n%s", stdout.String(), stderr.String())
+			}
+			if _, err := os.Stat(sessionPath); !os.IsNotExist(err) {
+				t.Fatalf("rejected session file still exists (err=%v)", err)
+			}
+		})
+	}
+}
+
+func TestRunOnlineClearsAnExpiredSavedSession(t *testing.T) {
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	if err := session.Save(sessionPath, session.Session{
+		Version:   session.Version,
+		AuthURL:   "http://127.0.0.1:1",
+		Token:     "expired-session-token",
+		ExpiresAt: time.Now().Add(-time.Minute).Unix(),
+		AccountID: 42,
+		Email:     "player@example.com",
+	}); err != nil {
+		t.Fatalf("save session: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := MainWithIO(nil, []string{
+		"run",
+		"--godot", filepath.Join(t.TempDir(), "unused-godot"),
+		"--game=",
+		"--mode", "online",
+		"--session-file", sessionPath,
+	}, nil, &stdout, &stderr)
+	if code != ExitError {
+		t.Fatalf("exit = %d, want %d", code, ExitError)
+	}
+	if !strings.Contains(stderr.String(), "login required") ||
+		!strings.Contains(stderr.String(), "expired") ||
+		!strings.Contains(stderr.String(), "cleared") {
+		t.Fatalf("stderr = %q, want an expired-and-cleared login prompt", stderr.String())
+	}
+	if _, err := os.Stat(sessionPath); !os.IsNotExist(err) {
+		t.Fatalf("expired session file still exists (err=%v)", err)
+	}
+}
+
 func TestRunOfflineDoesNotRequireASession(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := MainWithIO(nil, []string{

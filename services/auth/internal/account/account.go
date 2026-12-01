@@ -1,6 +1,6 @@
-// Package account implements registration, email verification, resend, login,
-// logout, session validation, and short-lived game handoff tokens for the
-// auth/portal service.
+// Package account implements registration, email verification, resend,
+// password reset, login, logout, session validation, and short-lived game
+// handoff tokens for the auth/portal service.
 //
 // The package owns account policy; HTTP handlers only parse transport input and
 // map errors. Every operation that can be abused is rate-limited through the
@@ -34,6 +34,8 @@ import (
 const (
 	// VerificationTokenTTL is the lifetime of a verification token.
 	VerificationTokenTTL = 24 * time.Hour
+	// ResetTokenTTL is the lifetime of a password-reset token.
+	ResetTokenTTL = time.Hour
 	// SessionTTL is the absolute lifetime of an authenticated session.
 	SessionTTL = 24 * time.Hour
 	// GameTokenTTL is the lifetime of a one-shot game handoff token. It is
@@ -56,6 +58,9 @@ var (
 	ErrInvalidEmail = errors.New("invalid email address")
 	// ErrInvalidToken covers unknown, expired, consumed, and malformed tokens.
 	ErrInvalidToken = errors.New("verification token is invalid or expired")
+	// ErrInvalidResetToken covers unknown, expired, consumed, and malformed
+	// password-reset tokens. Callers must not distinguish these cases.
+	ErrInvalidResetToken = errors.New("password reset token is invalid or expired")
 	// ErrEmailUnverified blocks session issuance and authentication.
 	ErrEmailUnverified = errors.New("email address is not verified")
 	// ErrSessionActive means the account already has an unexpired session.
@@ -97,6 +102,14 @@ type Limits struct {
 	ResendPerIP    int
 	ResendPerEmail int
 
+	ResetRequestWindow   time.Duration
+	ResetRequestPerIP    int
+	ResetRequestPerEmail int
+
+	ResetCompleteWindow     time.Duration
+	ResetCompletePerIP      int
+	ResetCompletePerAccount int
+
 	LoginWindow     time.Duration
 	LoginPerIP      int
 	LoginPerAccount int
@@ -106,18 +119,24 @@ type Limits struct {
 // are operational tunables; they are constants rather than request input.
 func DefaultLimits() Limits {
 	return Limits{
-		RegistrationWindow:     15 * time.Minute,
-		RegistrationPerIP:      10,
-		RegistrationPerEmail:   3,
-		VerificationWindow:     15 * time.Minute,
-		VerificationPerIP:      30,
-		VerificationPerAccount: 5,
-		ResendWindow:           15 * time.Minute,
-		ResendPerIP:            5,
-		ResendPerEmail:         3,
-		LoginWindow:            15 * time.Minute,
-		LoginPerIP:             20,
-		LoginPerAccount:        10,
+		RegistrationWindow:      15 * time.Minute,
+		RegistrationPerIP:       10,
+		RegistrationPerEmail:    3,
+		VerificationWindow:      15 * time.Minute,
+		VerificationPerIP:       30,
+		VerificationPerAccount:  5,
+		ResendWindow:            15 * time.Minute,
+		ResendPerIP:             5,
+		ResendPerEmail:          3,
+		ResetRequestWindow:      15 * time.Minute,
+		ResetRequestPerIP:       5,
+		ResetRequestPerEmail:    3,
+		ResetCompleteWindow:     15 * time.Minute,
+		ResetCompletePerIP:      20,
+		ResetCompletePerAccount: 10,
+		LoginWindow:             15 * time.Minute,
+		LoginPerIP:              20,
+		LoginPerAccount:         10,
 	}
 }
 
@@ -160,6 +179,10 @@ type Service struct {
 	verifyAccount *ratelimit.Limiter
 	resendIP      *ratelimit.Limiter
 	resendEmail   *ratelimit.Limiter
+	resetIP       *ratelimit.Limiter
+	resetEmail    *ratelimit.Limiter
+	resetDoneIP   *ratelimit.Limiter
+	resetDoneAcct *ratelimit.Limiter
 	loginIP       *ratelimit.Limiter
 	loginAccount  *ratelimit.Limiter
 }
@@ -187,6 +210,24 @@ type ResendRequest struct {
 // ResendResult intentionally contains no account existence flag.
 type ResendResult struct {
 	Delivery Delivery
+}
+
+// ResetRequest asks for a password-reset message.
+type ResetRequest struct {
+	Email    string
+	ClientIP string
+}
+
+// ResetResult intentionally contains no account existence flag.
+type ResetResult struct {
+	Delivery Delivery
+}
+
+// CompleteResetRequest consumes a reset token and replaces the password.
+type CompleteResetRequest struct {
+	Token    string
+	Password string
+	ClientIP string
 }
 
 // Principal is the authenticated account attached to a session.
@@ -301,6 +342,10 @@ func New(options Options) (*Service, error) {
 		verifyAccount:   ratelimit.New(options.Clock, limits.VerificationPerAccount, limits.VerificationWindow),
 		resendIP:        ratelimit.New(options.Clock, limits.ResendPerIP, limits.ResendWindow),
 		resendEmail:     ratelimit.New(options.Clock, limits.ResendPerEmail, limits.ResendWindow),
+		resetIP:         ratelimit.New(options.Clock, limits.ResetRequestPerIP, limits.ResetRequestWindow),
+		resetEmail:      ratelimit.New(options.Clock, limits.ResetRequestPerEmail, limits.ResetRequestWindow),
+		resetDoneIP:     ratelimit.New(options.Clock, limits.ResetCompletePerIP, limits.ResetCompleteWindow),
+		resetDoneAcct:   ratelimit.New(options.Clock, limits.ResetCompletePerAccount, limits.ResetCompleteWindow),
 		loginIP:         ratelimit.New(options.Clock, limits.LoginPerIP, limits.LoginWindow),
 		loginAccount:    ratelimit.New(options.Clock, limits.LoginPerAccount, limits.LoginWindow),
 	}, nil
@@ -317,6 +362,10 @@ func validateLimits(limits Limits) error {
 		{"verification per account", limits.VerificationPerAccount},
 		{"resend per IP", limits.ResendPerIP},
 		{"resend per email", limits.ResendPerEmail},
+		{"reset request per IP", limits.ResetRequestPerIP},
+		{"reset request per email", limits.ResetRequestPerEmail},
+		{"reset completion per IP", limits.ResetCompletePerIP},
+		{"reset completion per account", limits.ResetCompletePerAccount},
 		{"login per IP", limits.LoginPerIP},
 		{"login per account", limits.LoginPerAccount},
 	}
@@ -328,6 +377,8 @@ func validateLimits(limits Limits) error {
 	if limits.RegistrationWindow <= 0 ||
 		limits.VerificationWindow <= 0 ||
 		limits.ResendWindow <= 0 ||
+		limits.ResetRequestWindow <= 0 ||
+		limits.ResetCompleteWindow <= 0 ||
 		limits.LoginWindow <= 0 {
 		return errors.New("rate-limit windows must be positive")
 	}
@@ -556,6 +607,173 @@ func (s *Service) Resend(ctx context.Context, request ResendRequest) (ResendResu
 	return ResendResult{
 		Delivery: s.deliver(ctx, accountID, verificationMessage(address, token)),
 	}, nil
+}
+
+// RequestPasswordReset issues a single-use reset token for a registered
+// address. Unknown addresses return the same accepted result and no message, so
+// the caller cannot learn whether an account exists. Issuing a fresh token
+// invalidates every older unused reset token for the account.
+func (s *Service) RequestPasswordReset(ctx context.Context, request ResetRequest) (ResetResult, error) {
+	now := s.clock.Now()
+	if ok, retryAfter := s.resetIP.Allow(ipKey(request.ClientIP)); !ok {
+		return ResetResult{}, &RateLimitError{RetryAfter: retryAfter}
+	}
+
+	address := NormalizeEmail(request.Email)
+	if err := validateEmail(address); err != nil {
+		return ResetResult{}, err
+	}
+	if ok, retryAfter := s.resetEmail.Allow("email:" + address); !ok {
+		return ResetResult{}, &RateLimitError{RetryAfter: retryAfter}
+	}
+
+	var accountID int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id FROM accounts WHERE email = ?`, address,
+	).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ResetResult{Delivery: DeliverySent}, nil
+	}
+	if err != nil {
+		return ResetResult{}, fmt.Errorf("read reset account: %w", err)
+	}
+
+	nowText := timestamp(now)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ResetResult{}, fmt.Errorf("begin reset request: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Take the write lock before issuing the token so concurrent requests for
+	// the same account serialize instead of racing to invalidate each other.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE accounts SET updated_at = ? WHERE id = ?`, nowText, accountID,
+	); err != nil {
+		return ResetResult{}, fmt.Errorf("lock reset account: %w", err)
+	}
+
+	token, err := s.issueResetToken(ctx, tx, accountID, now)
+	if err != nil {
+		return ResetResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ResetResult{}, fmt.Errorf("commit reset request: %w", err)
+	}
+
+	return ResetResult{
+		Delivery: s.deliver(ctx, accountID, resetMessage(address, token)),
+	}, nil
+}
+
+// CompletePasswordReset consumes a reset token and replaces the account
+// password. Unknown, expired, and already-used tokens all return
+// ErrInvalidResetToken without changing anything. A successful reset revokes
+// every existing session for the account, plus any unused game handoff tokens,
+// so a stolen session cannot survive the password change.
+func (s *Service) CompletePasswordReset(ctx context.Context, request CompleteResetRequest) error {
+	now := s.clock.Now()
+	if ok, retryAfter := s.resetDoneIP.Allow(ipKey(request.ClientIP)); !ok {
+		return &RateLimitError{RetryAfter: retryAfter}
+	}
+
+	token := strings.TrimSpace(request.Token)
+	if token == "" {
+		return ErrInvalidResetToken
+	}
+	if err := password.Validate(request.Password); err != nil {
+		return err
+	}
+
+	var (
+		tokenID   int64
+		accountID int64
+		usedAt    sql.NullString
+		expiresAt string
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, account_id, used_at, expires_at
+		FROM email_tokens
+		WHERE token_hash = ? AND kind = 'reset_password'`,
+		hashToken(token),
+	).Scan(&tokenID, &accountID, &usedAt, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalidResetToken
+	}
+	if err != nil {
+		return fmt.Errorf("read reset token: %w", err)
+	}
+
+	if ok, retryAfter := s.resetDoneAcct.Allow(accountKey(accountID)); !ok {
+		return &RateLimitError{RetryAfter: retryAfter}
+	}
+
+	nowText := timestamp(now)
+	if usedAt.Valid || expiresAt <= nowText {
+		return ErrInvalidResetToken
+	}
+
+	encodedHash, err := s.hasher.Hash(request.Password)
+	if err != nil {
+		return fmt.Errorf("hash reset password: %w", err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin password reset: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Conditional consumption makes the token single-use even when two
+	// requests race: SQLite serializes the write and only the first update
+	// affects a row.
+	result, err := tx.ExecContext(ctx, `
+		UPDATE email_tokens
+		SET used_at = ?
+		WHERE id = ? AND used_at IS NULL AND expires_at > ?`,
+		nowText, tokenID, nowText,
+	)
+	if err != nil {
+		return fmt.Errorf("consume reset token: %w", err)
+	}
+	consumed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("consume reset token: %w", err)
+	}
+	if consumed != 1 {
+		return ErrInvalidResetToken
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE accounts
+		SET password_hash = ?, updated_at = ?
+		WHERE id = ?`,
+		encodedHash, nowText, accountID,
+	); err != nil {
+		return fmt.Errorf("replace account password: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions
+		SET revoked_at = COALESCE(revoked_at, ?)
+		WHERE account_id = ? AND revoked_at IS NULL`,
+		nowText, accountID,
+	); err != nil {
+		return fmt.Errorf("revoke reset account sessions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE game_handoff_tokens
+		SET revoked_at = ?
+		WHERE account_id = ? AND used_at IS NULL AND revoked_at IS NULL`,
+		nowText, accountID,
+	); err != nil {
+		return fmt.Errorf("revoke reset account game tokens: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit password reset: %w", err)
+	}
+	return nil
 }
 
 // Login verifies credentials and creates the account's one active session.
@@ -944,6 +1162,36 @@ func (s *Service) issueVerificationToken(ctx context.Context, tx *sql.Tx, accoun
 	return rawToken, nil
 }
 
+func (s *Service) issueResetToken(ctx context.Context, tx *sql.Tx, accountID int64, now time.Time) (string, error) {
+	rawToken, err := newToken()
+	if err != nil {
+		return "", err
+	}
+
+	nowText := timestamp(now)
+	expiresAt := timestamp(now.Add(ResetTokenTTL))
+
+	// A fresh reset request invalidates every older unused reset token for the
+	// account. Only the newest email can be used.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE email_tokens
+		SET used_at = ?
+		WHERE account_id = ? AND kind = 'reset_password' AND used_at IS NULL`,
+		nowText, accountID,
+	); err != nil {
+		return "", fmt.Errorf("invalidate older reset tokens: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO email_tokens (account_id, kind, token_hash, created_at, expires_at)
+		VALUES (?, 'reset_password', ?, ?, ?)`,
+		accountID, hashToken(rawToken), nowText, expiresAt,
+	); err != nil {
+		return "", fmt.Errorf("insert reset token: %w", err)
+	}
+	return rawToken, nil
+}
+
 func (s *Service) deliver(ctx context.Context, accountID int64, message email.Message) Delivery {
 	if err := s.mail.Send(ctx, message); err != nil {
 		// Never include the address, token, password, or join code in the log.
@@ -963,6 +1211,17 @@ func verificationMessage(address, token string) email.Message {
 		Text: "A registration was requested for this address.\n\n" +
 			"Verification code: " + token + "\n\n" +
 			"The code expires in 24 hours and can be used once. " +
+			"If you did not request it, ignore this message.\n",
+	}
+}
+
+func resetMessage(address, token string) email.Message {
+	return email.Message{
+		To:      address,
+		Subject: "Reset your RPG Godot password",
+		Text: "A password reset was requested for this address.\n\n" +
+			"Reset code: " + token + "\n\n" +
+			"The code expires in one hour and can be used once. " +
 			"If you did not request it, ignore this message.\n",
 	}
 }

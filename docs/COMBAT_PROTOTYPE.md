@@ -480,8 +480,11 @@ scripts/storm_aim.gd      # Arrow Storm aiming, marker, confirmation, cooldown
 scripts/target_picker.gd  # candidates, alive filter, aim assist, vertical band, LOS
 scripts/player_feedback.gd# flash, shake, weapon tweens, visual facing
 scripts/player_loadout.gd # stable-ID saved equipment capture and restore
-scripts/enemy.gd          # navmesh chase, awareness, behaviour, telegraph/strike, stun/carry
-scripts/enemy_snapshot.gd # read-only enemy awareness/action observation surface
+scripts/enemy.gd          # enemy body: collision, health, HitZone host, visuals, signals, staging
+scripts/enemy_action.gd   # windup/active/recovery timeline, stun/carry, strikes and projectiles
+scripts/enemy_awareness.gd# aggro, first-attacker claim, LOS give-up, return, archetype chase
+scripts/enemy_presentation.gd # health bar, weakness label, materials, telegraph glow, weapon tween
+scripts/enemy_snapshot.gd # read-only enemy awareness/action/presentation observation surface
 scripts/hit_zone.gd       # attack-shape module: derive, draw, and query volumes
 scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
@@ -510,11 +513,16 @@ are named constants in `scripts/arena.gd` and `scripts/town.gd`.
 
 ```sh
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/private_access_smoke.tscn
 godot --headless --path . res://tests/hit_zone_smoke.tscn
 godot --headless --path . res://tests/moveset_smoke.tscn
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/loadout_smoke.tscn
 ```
+
+The private-access guard scans every test script for `owner._member` reads. It
+allows only world-fixture helpers (`town`, `arena`, `simulation`); actor state
+must go through intents, snapshots, or the enemy staging verbs.
 
 The dedicated shape test boots no player or arena: it stages collision bodies
 and world walls, then asserts the written shape table, target filtering,

@@ -83,6 +83,13 @@ jobs:
           grep -q "SMOKE: PASS" combat-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" combat-smoke.log
 
+      - name: Private access guard
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/private_access_smoke.tscn 2>&1 | tee private-access-smoke.log
+          grep -q "PRIVATE ACCESS SMOKE: PASS" private-access-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" private-access-smoke.log
+
       - name: Move-set runtime scenario
         run: |
           set -o pipefail
@@ -233,6 +240,7 @@ jobs:
             town-smoke.log
             town-clear-smoke.log
             combat-smoke.log
+            private-access-smoke.log
             hit-zone-smoke.log
             handoff-smoke.log
             content-smoke.log

@@ -111,8 +111,10 @@ and the hotbar reads the active weapon's arrays when you swap back.
 - LMB while airborne performs one air slash per airtime. It aims with the full
   3D camera direction and uses light-attack damage and knockback, but no stun.
   It resets on landing.
-- Grounded lights and the finisher stay horizontal. The air slash is the tool
-  that reaches enemies above or below the player.
+- Lights, the finisher, and greatsword skills use the full camera pitch. Level
+  aim keeps the same horizontal sector; looking up or down rotates it into a
+  true 3D cone, so a rooftop player can strike enemies below and an enemy above
+  a ledge can be struck by looking up.
 
 ## Bow
 
@@ -166,8 +168,9 @@ and the hotbar reads the active weapon's arrays when you swap back.
   knockback, but no stun. It resets on landing and applies normal gravity; there
   is no hover. With the bow equipped, airborne LMB continues the normal arrow
   combo instead.
-- Grounded greatsword lights and the finisher stay horizontal. The air slash is
-  the greatsword tool that reaches enemies above or below the player.
+- Greatsword lights, the finisher, and skills follow the full camera pitch:
+  level aim keeps the existing horizontal arc, while pitched aim uses a true 3D
+  cone that reaches enemies above or below the player.
 
 ### Dash
 
@@ -190,11 +193,15 @@ and the hotbar reads the active weapon's arrays when you swap back.
 
 ### Vertical combat
 
-- Player and enemy melee attacks use a vertical hit band of ±1.2 m plus a
-  line-of-sight ray at strike time. Floors, crates, pillars, and cliffs block
-  damage; other characters do not.
-- A player who jumps over a swing is missed. Grounded lights and the finisher
-  remain horizontal; the 3D air slash is the deliberate cross-tier attack.
+- Enemy melee attacks use a vertical hit band of ±1.2 m plus a line-of-sight
+  ray at strike time, so a player who jumps over a swing is missed.
+- Player melee attacks use the full 3D camera aim. Level aim keeps the original
+  band-clipped sector; pitched aim rotates the same range and arc into a true
+  3D cone. This is not a free radial sweep: the attack only reaches where the
+  reticle points. Looking down from a rooftop therefore hits enemies below, and
+  looking up hits enemies above a ledge.
+- Floors, crates, pillars, and cliffs still block damage through the
+  line-of-sight ray; other characters do not.
 
 ### Hit-zone volumes
 
@@ -209,14 +216,14 @@ readable.
 
 | Attack | Red volume |
 |---|---|
-| Light 1 / 2 | Chest sphere, 2.4 m, band-clipped, 168.5° front sector |
-| Finisher | Chest sphere, 3.2 m, band-clipped, 191.5° front sector |
+| Light 1 / 2 | Level aim: chest sphere, 2.4 m, band-clipped, 168.5° sector. Pitched aim: 3D cone, same range/arc |
+| Finisher | Level aim: chest sphere, 3.2 m, band-clipped, 191.5° sector. Pitched aim: 3D cone, same range/arc |
 | Air slash | True 3D spherical cone from the chest, 2.8 m, 130°, not band-clipped |
-| Dash | Forward half of the chest 1.2 m contact sphere, band-clipped |
-| Repulse | Chest sphere, 3.2 m, band-clipped |
-| Overhead | Full chest candidate sphere, 2.8 m, band-clipped |
+| Dash | Level aim: forward half of the chest 1.2 m contact sphere, band-clipped. Pitched aim: 3D contact sphere |
+| Repulse | Level aim: chest sphere, 3.2 m, band-clipped. Pitched aim: 3D sphere |
+| Overhead | Level aim: full chest candidate sphere, 2.8 m, band-clipped. Pitched aim: 3D candidate sphere |
 | Jump slam | 2.4 × 5.0 × 3.0 m box, 0.4 m ahead, band-clipped, impact only |
-| Charged sweep | Chest sphere, 4.0 m, band-clipped, 180° front arc |
+| Charged sweep | Level aim: chest sphere, 4.0 m, band-clipped, 180° arc. Pitched aim: 3D cone, same range/arc |
 | Enemy swing | Half-cylinder on the root, `attack_range + 0.45` m, ±1.2 m, 180° |
 | Enemy arrow / orb | Zero-width swept path from the caster, targets the player and world only |
 | Arrow storm | Cylinder, 5 m radius, ±1.5 m height band |
@@ -225,11 +232,11 @@ readable.
 The light and finisher sector angles come from the same 0.1 / -0.1 dot
 thresholds as their hit tests. Skill shapes read the existing `SkillDef` shape
 fields, enemy shapes read `attack_range`, and the storm reads its `SkillDef`
-storm fields. The player and enemy zones read `vertical_hit_band` from their
-owning actor, so tuning the actor updates both the drawing and the hit query;
-the storm reads its `SkillDef`, and the arrow path is zero-width. Band clipping
-uses `vertical_hit_band`: a volume covers where a target's root can be, not its
-full body.
+storm fields. The enemy zone reads `vertical_hit_band` from its owning actor;
+the player uses it only while aim is level. A pitched player volume is a true
+3D cone with no band clipping, so tuning the band cannot change where a pitched
+attack lands. The storm reads its `SkillDef`, and the arrow path is zero-width.
+Band clipping covers where a target's root can be, not its full body.
 
 The dash volume is deliberately the forward half of the contact sphere, and
 damage only lands inside that half. Enemies behind the player are no longer hit
@@ -251,8 +258,9 @@ a player or enemy volume longer on screen.
 
 The material is unshaded, double-sided, and depth-tested, with a translucent red
 fill and brighter rim. Shadows are disabled. Walls, floors, attackers, and
-enemies occlude it normally. The air slash keeps its true 3D cone; every
-grounded volume is clipped to the vertical band. The storm's ring and faint side
+enemies occlude it normally. Level player volumes and enemy swings are clipped
+to the vertical band; pitched player attacks and the air slash keep their true
+3D cone. The storm's ring and faint side
 wall are one cylinder shape, so its height band is visible and cannot disagree
 with its damage. An arrow's `HitZone` is query-only because the arrow mesh is
 already its visual.

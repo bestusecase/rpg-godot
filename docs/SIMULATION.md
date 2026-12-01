@@ -139,6 +139,12 @@ sim.reset()          # replaces actors in place; no HUD or camera required
   player, navmesh, or simulation tick is reset. The respawn prefers each
   authored post and searches nearby navmesh points when an active player or an
   earlier respawn occupies it.
+- When a town store is configured, the phase, absolute deadline, and every
+  roster slot's alive/health state are written transactionally through the auth
+  service. A restart restores that document in place: a running countdown keeps
+  its original deadline, and an already-elapsed deadline respawns the full
+  roster immediately at safe posts. Actor IDs and live positions are runtime
+  values and are not persisted.
 - The last living player dying sets `run_outcome = "death"` and emits
   `run_ended`. A co-op world keeps running while another slot is alive. A
   dedicated server disables the last-death run outcome so a permanent death

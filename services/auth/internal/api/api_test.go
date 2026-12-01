@@ -20,6 +20,7 @@ import (
 	"github.com/bestusecase/rpg-godot/services/auth/internal/email"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/gamesession"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/townstate"
 )
 
 var baseTime = time.Date(2026, time.March, 1, 10, 0, 0, 0, time.UTC)
@@ -75,7 +76,12 @@ func newFixture(t *testing.T, mutate ...func(*account.Options)) *fixture {
 		t.Fatalf("gamesession.New() error = %v", err)
 	}
 
-	server := httptest.NewServer(api.New(service, characters, games, nil))
+	towns, err := townstate.New(townstate.Options{DB: db, Clock: fakeClock})
+	if err != nil {
+		t.Fatalf("townstate.New() error = %v", err)
+	}
+
+	server := httptest.NewServer(api.New(service, characters, games, towns, nil))
 	t.Cleanup(server.Close)
 	return &fixture{server: server, db: db, mail: mail, clock: fakeClock, service: service}
 }

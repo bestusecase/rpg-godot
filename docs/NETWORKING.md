@@ -225,9 +225,10 @@ The wire protocol stays at version 1. The hello gains optional `game_token`,
 identity object plus optional `reconnect_token` / `reconnect_grace_ms`;
 `actor_event` spawn gains an optional `rejoin:true` marker. The durable `state`
 object gains optional `last_combat_at_ms`; a store that predates it returns
-zero, which means "unknown", never a retroactive regeneration. Offline harnesses
-and protocol-1 clients that do not send or read the optional fields behave
-exactly as before.
+zero, which means "unknown", never a retroactive regeneration. The versioned
+town snapshot gains an optional per-slot `health` value and otherwise keeps its
+version-1 envelope. Offline harnesses and protocol-1 clients that do not send
+or read the optional fields behave exactly as before.
 
 ## Disconnect grace and ephemeral reconnect
 
@@ -746,8 +747,30 @@ The deadline is an absolute Unix-millisecond timestamp from `ServerClock`, not
 a per-connection timer. A client that disconnects and reconnects during the
 countdown receives the original `respawn_at_ms` in its first `world_state`, so
 the clock never restarts and the remaining time is shared by every client.
-SQLite/restart persistence is deliberately phase two; this ticket keeps the
-timeline in server memory while the server process runs.
+
+The timeline is durable. Issue #98 moves the versioned document into the auth
+service's existing `world_state` table under the key `town_timeline`. The
+dedicated server never opens SQLite: it loads and saves the document through
+the loopback `POST /api/v1/game/town/load` and `POST /api/v1/game/town/save`
+endpoints, alongside the character store. Each save writes the phase, the
+absolute deadline, and every roster slot's `content_id`, `post`, `alive`, and
+`health` in one transaction, so a restart can never combine a new deadline with
+an old roster.
+
+On startup the server holds new connections until that load completes, then
+applies the saved timeline to the already-built simulation. There is no scene
+reload: dead slots are removed, surviving slots keep their body and restored
+health, and the phase/deadline are restored in place. If the countdown was
+already running, it resumes with the original deadline and only the remaining
+time. If the deadline elapsed while the process was down, the authored roster
+respawns immediately at safe posts at full health instead of restarting the
+sixty-second timer. The safe-post search is the same player-separation and
+navmesh search used by the live timed respawn.
+
+Writes happen on every phase transition, every placed-enemy death, a bounded
+five-second autosave (health changes are frequent and not worth a write per
+hit), and an explicit flush seam. Actor IDs and live positions are runtime
+values and are not persisted; a restarted server issues fresh actor identities.
 
 The versioned town snapshot is additive within protocol 1. It is embedded as
 the optional `town` field in every `world_state` and `snapshot`, and is also
@@ -759,9 +782,9 @@ the roster respawns:
  "respawn_at_ms":1796114833307,"server_now_ms":1796114773307,
  "enemies":[
    {"slot":0,"content_id":"summoner","post":[8.0,0.05,1.0],
-    "alive":false},
+    "alive":false,"health":0.0},
    {"slot":1,"content_id":"grunt","post":[3.0,0.05,-2.0],
-    "alive":true,"actor_id":31,"pos":[4.2,0.05,-1.1]}
+    "alive":true,"health":71.4,"actor_id":31,"pos":[4.2,0.05,-1.1]}
  ]}
 ```
 
@@ -771,7 +794,7 @@ the roster respawns:
 | `phase` | `active` or `countdown`. |
 | `respawn_at_ms` | Absolute server deadline, or `0` while active. |
 | `server_now_ms` | Server time at snapshot creation, used for display and latency-independent remaining time. |
-| `enemies` | One entry per authored roster slot. `slot` is the stable roster index, never a node identity. `content_id` is the validated archetype ID, `post` is the authored spawn point, and live slots add `actor_id` and `pos`. |
+| `enemies` | One entry per authored roster slot. `slot` is the stable roster index, never a node identity. `content_id` is the validated archetype ID, `post` is the authored spawn point, `alive` is the current clear state, and `health` is the authoritative remaining health (`0` when dead). Live slots add `actor_id` and `pos`. |
 
 The roster is captured from the level's initial spawn pass, so it is the
 current content-driven roster (fifteen enemies across plaza, market, docks, and

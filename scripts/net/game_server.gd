@@ -32,6 +32,13 @@ const STATE_ENTERING := 3
 ## Periodic durable save. An idle character still renews its online lease.
 const AUTOSAVE_MS := 10_000
 
+## Periodic durable town save. Enemy health changes are frequent and not worth
+## an HTTP write per hit, so the server converges the persisted timeline on this
+## cadence in addition to every phase transition and enemy death.
+const TOWN_AUTOSAVE_MS := 5_000
+## A failed town write is retried after this delay instead of every tick.
+const TOWN_SAVE_RETRY_MS := 5_000
+
 ## Above this queued outbound size a snapshot is skipped. The client would drop
 ## it as stale anyway; skipping keeps the frequent-state channel fresh.
 const MAX_SNAPSHOT_BACKLOG_BYTES := 32 * 1024
@@ -204,6 +211,11 @@ var _metrics := {
 	"town_clear_countdowns": 0,
 	"town_clear_respawns": 0,
 	"town_enemies_respawned": 0,
+	"town_restores": 0,
+	"town_elapsed_respawns": 0,
+	"town_saves": 0,
+	"town_save_failures": 0,
+	"town_load_failures": 0,
 }
 
 ## Disconnect grace reservations keyed by reconnect-token hash, plus a slot
@@ -230,6 +242,16 @@ var _player_death_seq := 0
 var _town_phase := NetProtocol.TOWN_PHASE_ACTIVE
 var _town_respawn_at_ms := 0
 var _town_clear_count := 0
+
+## Durable town timeline seam. When assigned, the server restores the roster,
+## health/alive state, and absolute deadline at startup and writes the complete
+## timeline back on each phase transition, enemy death, and autosave.
+var town_store: TownStore = null
+var _town_loaded := false
+var _town_save_pending := false
+var _town_save_in_flight := false
+var _town_last_save_ms := 0
+var _town_save_retry_at_ms := 0
 
 
 func _ready() -> void:
@@ -266,6 +288,8 @@ func start(config: Dictionary = {}) -> Error:
 		server_id = str(config["server_id"])
 	if character_store != null and not character_store.is_inside_tree():
 		add_child(character_store)
+	if town_store != null and not town_store.is_inside_tree():
+		add_child(town_store)
 
 	var tls_error := _configure_tls()
 	if not tls_error.is_empty():
@@ -286,6 +310,14 @@ func start(config: Dictionary = {}) -> Error:
 		server_id = "godot:%d" % _actual_port
 	_running = true
 	_connect_simulation_signals()
+	# Restore the durable town timeline before the first client can join. The
+	# memory store resolves synchronously; the HTTP store resumes on a later
+	# tick, before snapshots exist. A server without a store keeps the fresh
+	# level state.
+	if town_store != null:
+		_restore_town_state()
+	else:
+		_town_loaded = true
 	# Register the enemies that already occupy the world before the first
 	# client can join, so its reliable world state is complete.
 	_sync_actors()
@@ -322,13 +354,19 @@ func stop() -> void:
 func _physics_process(delta: float) -> void:
 	if not _running:
 		return
-	_accept_connections()
+	# Hold new connections until a configured town store has restored the
+	# timeline, so no client can observe the fresh level just before a cleared
+	# town is applied.
+	if town_store == null or _town_loaded:
+		_accept_connections()
 	for connection_id in _connections.keys():
 		if _connections.has(connection_id):
 			_poll_connection(_connections[connection_id])
 	# Persist live characters on a bounded cadence. The save also renews the
 	# online lease, so an idle character stays online without any input.
 	_autosave_characters()
+	# Converge the durable town timeline without writing on every hit.
+	_autosave_town()
 	# A reservation that reaches its deadline is removed before snapshots are
 	# built, so the retired actor can never leak back into world state.
 	_expire_reconnect_reservations(Time.get_ticks_msec())
@@ -1262,14 +1300,16 @@ func _build_town_snapshot() -> Dictionary:
 		var alive := false
 		var actor_id := -1
 		var position := Vector3.INF
+		var health := 0.0
 		if enemy != null and is_instance_valid(enemy) and enemy.is_alive():
 			alive = true
 			position = enemy.global_position
+			health = enemy.health
 			var binding := actors.get_by_node(enemy)
 			if binding != null:
 				actor_id = binding.actor_id
 		slots.append(NetProtocol.town_enemy_slot(
-			slot_index, content_id, post, alive, actor_id, position
+			slot_index, content_id, post, alive, actor_id, position, health
 		))
 	return NetProtocol.town_snapshot(
 		_town_phase, _town_respawn_at_ms, clock.now_ms(), slots
@@ -1280,6 +1320,8 @@ func _build_town_snapshot() -> Dictionary:
 ## once per clear, and the phase guard makes a duplicate simulation signal
 ## harmless.
 func _start_town_clear_countdown() -> void:
+	if not _town_loaded:
+		return
 	if _town_phase == NetProtocol.TOWN_PHASE_COUNTDOWN:
 		return
 	_town_phase = NetProtocol.TOWN_PHASE_COUNTDOWN
@@ -1291,13 +1333,14 @@ func _start_town_clear_countdown() -> void:
 		"enemies_alive": simulation.enemies_alive,
 	}))
 	_broadcast_town_state()
+	_request_town_save()
 
 
 ## Called every server tick. Expiry is evaluated from absolute server time, so
 ## a client that was disconnected for part of the countdown observes the same
 ## remaining time when it rejoins.
 func _tick_town_clear() -> void:
-	if _town_phase != NetProtocol.TOWN_PHASE_COUNTDOWN:
+	if not _town_loaded or _town_phase != NetProtocol.TOWN_PHASE_COUNTDOWN:
 		return
 	if clock.now_ms() < _town_respawn_at_ms:
 		return
@@ -1314,6 +1357,7 @@ func _tick_town_clear() -> void:
 		"tick": simulation.simulation_ticks,
 	}))
 	_broadcast_town_state()
+	_request_town_save()
 
 
 func _on_simulation_run_ended(outcome: String, _title: String, _color: Color) -> void:
@@ -1333,6 +1377,7 @@ func _cancel_town_clear_countdown() -> void:
 	_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
 	_town_respawn_at_ms = 0
 	_broadcast_town_state()
+	_request_town_save()
 
 
 func _broadcast_town_state() -> void:
@@ -1349,6 +1394,184 @@ func _broadcast_town_state() -> void:
 ## embedded in snapshots and world state.
 func get_town_state() -> Dictionary:
 	return _build_town_snapshot()
+
+
+## True once a configured town store has finished its startup load (or there is
+## no store). Tests wait on this before asserting restored state.
+func is_town_restored() -> bool:
+	return _town_loaded
+
+
+## Persists the current timeline immediately. Awaitable test/operator seam; the
+## live server normally converges through phase transitions, enemy deaths, and
+## the bounded autosave.
+func flush_town_state() -> Dictionary:
+	if town_store == null:
+		return {
+			"ok": false,
+			"code": "town_persistence_unavailable",
+			"message": "this server does not persist town state",
+		}
+	if not _town_loaded:
+		return {
+			"ok": false,
+			"code": "town_restore_pending",
+			"message": "the town timeline has not finished loading",
+		}
+	while _town_save_in_flight:
+		await get_tree().process_frame
+	return await _save_town_state()
+
+
+## Loads and applies the durable timeline before the town starts advancing.
+## A missing row is a normal first run; a failed read leaves the fresh level
+## running and is retried through the normal save path.
+func _restore_town_state() -> void:
+	var result: Dictionary = await town_store.load_state()
+	if not bool(result.get("ok", false)):
+		_metrics["town_load_failures"] = int(_metrics["town_load_failures"]) + 1
+		printerr(
+			"SERVER TOWN LOAD FAIL: ",
+			str(result.get("code", "town_load_failed")),
+			" ",
+			str(result.get("message", "town timeline could not be read"))
+		)
+		_town_loaded = true
+		_request_town_save()
+		return
+	if bool(result.get("found", false)):
+		var state: Variant = result.get("state", {})
+		if typeof(state) == TYPE_DICTIONARY:
+			_apply_persisted_town_state(state as Dictionary)
+	_town_loaded = true
+	_broadcast_town_state()
+	if not bool(result.get("found", false)):
+		_request_town_save()
+
+
+## Applies one versioned saved timeline without reloading the scene. The roster
+## is restored in place, and if the absolute deadline elapsed while the server
+## was down the roster respawns immediately at safe posts instead of restarting
+## the timer.
+func _apply_persisted_town_state(state: Dictionary) -> void:
+	var version := int(state.get("version", 0))
+	if version != NetProtocol.TOWN_STATE_VERSION:
+		printerr("SERVER TOWN RESTORE SKIP: unsupported version ", version)
+		return
+	var phase := String(state.get("phase", NetProtocol.TOWN_PHASE_ACTIVE))
+	var deadline := maxi(0, int(state.get("respawn_at_ms", 0)))
+	var now := clock.now_ms()
+	var elapsed := (
+		phase == NetProtocol.TOWN_PHASE_COUNTDOWN
+		and (deadline <= 0 or now >= deadline)
+	)
+	var entries: Variant = state.get("enemies", [])
+	var enemies: Array = entries if typeof(entries) == TYPE_ARRAY else []
+	var alive_count := simulation.restore_town_state(enemies, elapsed)
+
+	if elapsed:
+		_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
+		_town_respawn_at_ms = 0
+		_town_clear_count = alive_count
+		_metrics["town_elapsed_respawns"] = int(_metrics["town_elapsed_respawns"]) + 1
+		_metrics["town_clear_respawns"] = int(_metrics["town_clear_respawns"]) + 1
+		_metrics["town_enemies_respawned"] = (
+			int(_metrics["town_enemies_respawned"]) + alive_count
+		)
+		print("SERVER TOWN RESTORE RESPAWN ", JSON.stringify({
+			"enemies": alive_count,
+			"elapsed_ms": now - deadline,
+		}))
+	elif phase == NetProtocol.TOWN_PHASE_COUNTDOWN and deadline > 0:
+		_town_phase = NetProtocol.TOWN_PHASE_COUNTDOWN
+		_town_respawn_at_ms = deadline
+		print("SERVER TOWN RESTORE COUNTDOWN ", JSON.stringify({
+			"respawn_at_ms": deadline,
+			"remaining_ms": deadline - now,
+			"enemies_alive": alive_count,
+		}))
+	else:
+		_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
+		_town_respawn_at_ms = 0
+	_metrics["town_restores"] = int(_metrics["town_restores"]) + 1
+	_town_save_pending = true
+
+
+## Marks the timeline dirty. The next tick or autosave writes the whole document.
+func _request_town_save() -> void:
+	if town_store == null or not _town_loaded:
+		return
+	_town_save_pending = true
+
+
+func _autosave_town() -> void:
+	if town_store == null or not _town_loaded or _town_save_in_flight:
+		return
+	var now := Time.get_ticks_msec()
+	if now < _town_save_retry_at_ms:
+		return
+	if not _town_save_pending and now - _town_last_save_ms < TOWN_AUTOSAVE_MS:
+		return
+	_save_town_state()
+
+
+## Persists the complete roster, health/alive state, phase, and absolute
+## deadline in one store transaction. A change that lands while the write is
+## outstanding leaves the dirty flag set for the next pass.
+func _save_town_state() -> Dictionary:
+	if town_store == null or not _town_loaded:
+		return {"ok": false, "code": "town_persistence_unavailable"}
+	_town_save_pending = false
+	_town_save_in_flight = true
+	var state := _build_persisted_town_state()
+	var result: Dictionary = await town_store.save_state(state)
+	_town_save_in_flight = false
+	if not bool(result.get("ok", false)):
+		_metrics["town_save_failures"] = int(_metrics["town_save_failures"]) + 1
+		_town_save_pending = true
+		_town_save_retry_at_ms = Time.get_ticks_msec() + TOWN_SAVE_RETRY_MS
+		printerr(
+			"SERVER TOWN SAVE FAIL: ",
+			str(result.get("code", "town_save_failed")),
+			" ",
+			str(result.get("message", "town timeline could not be written"))
+		)
+		return result
+	_town_last_save_ms = Time.get_ticks_msec()
+	_town_save_retry_at_ms = 0
+	_metrics["town_saves"] = int(_metrics["town_saves"]) + 1
+	return result
+
+
+## Durable subset of the town snapshot: the authored roster, alive/health, and
+## the absolute deadline. Actor IDs, live positions, and server_now_ms are
+## runtime values and are intentionally omitted.
+func _build_persisted_town_state() -> Dictionary:
+	var slots: Array = []
+	for spec in simulation.get_enemy_roster():
+		var slot_index := int(spec.get("slot", slots.size()))
+		var content_id := str(spec.get("content_id", ""))
+		var post: Vector3 = spec.get("post", Vector3.ZERO)
+		var node_name := str(spec.get("name", ""))
+		var enemy: EnemyCharacter = simulation.enemy_slots.get(node_name, null)
+		var alive := false
+		var health := 0.0
+		if enemy != null and is_instance_valid(enemy) and enemy.is_alive():
+			alive = true
+			health = enemy.health
+		slots.append({
+			"slot": slot_index,
+			"content_id": content_id,
+			"post": [post.x, post.y, post.z],
+			"alive": alive,
+			"health": snappedf(health, 0.1),
+		})
+	return {
+		"version": NetProtocol.TOWN_STATE_VERSION,
+		"phase": _town_phase,
+		"respawn_at_ms": _town_respawn_at_ms,
+		"enemies": slots,
+	}
 
 
 ## Legacy `players` array kept for existing probes. It gains a stable actor_id
@@ -1986,6 +2209,7 @@ func _connection_for_slot(slot: int) -> Connection:
 
 func _on_simulation_enemy_died(enemy: EnemyCharacter) -> void:
 	_announce_actor_death(NetProtocol.ACTOR_KIND_ENEMY, enemy)
+	_request_town_save()
 	# Environmental or otherwise unattributed deaths still need exactly one
 	# combat death event; a melee kill has already recorded it.
 	var binding := actors.get_by_node(enemy)
@@ -2319,6 +2543,8 @@ func describe() -> Dictionary:
 		"reconnect_grace_ms": reconnect_grace_ms,
 		"reconnect_reservations": _reservations.size(),
 		"character_store": character_store.describe() if character_store != null else {},
+		"town_store": town_store.describe() if town_store != null else {},
+		"town_restored": _town_loaded,
 		"simulation_ticks": simulation.simulation_ticks if simulation != null else 0,
 		"town": get_town_state() if simulation != null else {},
 		"town_clear_respawn_ms": town_clear_respawn_ms,

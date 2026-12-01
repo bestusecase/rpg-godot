@@ -324,6 +324,91 @@ func respawn_cleared_enemies(
 	return spawned
 
 
+## Rebuilds the placed roster from a persisted town timeline without reloading
+## the scene, geometry, navmesh, players, or simulation tick. A slot marked dead
+## is removed; a surviving slot keeps its body and restores its health. When
+## `respawn_all` is set (the stored deadline already elapsed while the server was
+## down), every authored slot is placed immediately at a safe post at full
+## health, using the same player-separation and navmesh search as the live timed
+## respawn. Returns the number of living placed enemies afterwards.
+func restore_town_state(
+	slots: Array,
+	respawn_all := false,
+	min_player_distance := RESPAWN_MIN_PLAYER_DISTANCE
+) -> int:
+	var persisted := {}
+	for entry in slots:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		persisted[int(entry.get("slot", -1))] = entry
+
+	var occupied: Array[Vector3] = []
+	for spec in _enemy_roster:
+		var slot_index := int(spec.get("slot", -1))
+		var node_name := str(spec.get("name", ""))
+		if node_name.is_empty():
+			continue
+		var entry: Dictionary = persisted.get(slot_index, {})
+		# A roster slot absent from the stored document is a newly authored
+		# enemy; it joins alive at its post instead of disappearing.
+		var alive := true if entry.is_empty() else bool(entry.get("alive", true))
+		var origin: Vector3 = spec.get("post", Vector3.ZERO)
+		var content_id := str(spec.get("content_id", GRUNT_TUNABLES_ID))
+
+		if respawn_all or alive:
+			var enemy: EnemyCharacter = enemy_slots.get(node_name, null)
+			if enemy == null or not is_instance_valid(enemy) or not enemy.is_alive():
+				_remove_enemy_corpse(node_name)
+				var position := _choose_enemy_respawn_position(
+					origin, occupied, min_player_distance
+				)
+				enemy = spawn_enemy(node_name, position, content_id)
+				if enemy == null:
+					continue
+				enemy.set_post(position)
+				occupied.append(position)
+			elif respawn_all:
+				var position := _choose_enemy_respawn_position(
+					origin, occupied, min_player_distance
+				)
+				enemy.global_position = position
+				enemy.set_post(position)
+				occupied.append(position)
+			else:
+				occupied.append(enemy.global_position)
+			var health := enemy.max_health
+			if not respawn_all and not entry.is_empty():
+				health = float(entry.get("health", enemy.max_health))
+			enemy.restore_health(health)
+		else:
+			_remove_enemy_slot(node_name)
+
+	if enemies_alive == 0:
+		ended = true
+		run_outcome = "clear"
+	else:
+		ended = false
+		run_outcome = ""
+	enemies_changed.emit(enemies_alive)
+	if respawn_all and enemies_alive > 0:
+		enemies_respawned.emit(enemies_alive)
+	return enemies_alive
+
+
+## Removes a living placed enemy from the roster bookkeeping. A corpse that the
+## death path already removed from the arrays is only freed from the scene.
+func _remove_enemy_slot(node_name: String) -> void:
+	var enemy: EnemyCharacter = enemy_slots.get(node_name, null)
+	if enemy == null or not is_instance_valid(enemy) or not enemy.is_alive():
+		_remove_enemy_corpse(node_name)
+		return
+	enemy_slots.erase(node_name)
+	enemies.erase(enemy)
+	enemies_alive = maxi(enemies_alive - 1, 0)
+	_remove_actor(enemy)
+
+
+
 func _remove_enemy_corpse(node_name: String) -> void:
 	enemy_slots.erase(node_name)
 	for child in get_children():

@@ -46,6 +46,10 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
 - The simulation loads the checked-in pack through the same validator as the
   deploy worker, server, and client. If validation fails, no actor spawns from
   guessed defaults and the validation errors are logged.
+- The initial level spawn pass records the authored enemy roster (slot index,
+  content ID, and post). `summon` and later test spawns are excluded, so a timed
+  respawn restores exactly the current placed roster instead of a hard-coded
+  archetype count.
 - Enemy death removes the enemy from the active slot array immediately, even
   while the corpse finishes its short visual tween.
 - Player death removes the body from the active player slots and run logic. Local
@@ -101,6 +105,12 @@ sim.reset()          # replaces actors in place; no HUD or camera required
 ## Run outcomes
 
 - Clearing every enemy sets `run_outcome = "clear"` and emits `run_ended`.
+- On the dedicated server, the clear starts one shared sixty-second deadline.
+  `GameServer` owns the absolute `ServerClock` timestamp, keeps the world
+  ticking, and calls `respawn_cleared_enemies()` in place on expiry. No scene,
+  player, navmesh, or simulation tick is reset. The respawn prefers each
+  authored post and searches nearby navmesh points when an active player or an
+  earlier respawn occupies it.
 - The last living player dying sets `run_outcome = "death"` and emits
   `run_ended`. A co-op world keeps running while another slot is alive. A
   dedicated server disables the last-death run outcome so a permanent death

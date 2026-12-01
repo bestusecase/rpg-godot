@@ -404,7 +404,9 @@ reliable full-world message to the joining client:
 ```json
 {"t":"world_state","ch":"reliable","seq":42,"tick":3000,
  "players":[{"slot":2,"actor_id":18,"pos":[...],"health":100.0,"alive":true}],
- "actors":[...],"enemies_alive":13,"ended":false}
+ "actors":[...],"enemies_alive":15,"ended":false,
+ "town":{"version":1,"phase":"active","respawn_at_ms":0,
+         "server_now_ms":1796114773307,"enemies":[...]}}
 ```
 
 `seq` is the current snapshot sequence. The client replaces its actor set from
@@ -638,12 +640,61 @@ godot --headless --path . res://tests/death_flow_smoke.tscn
 ```
 
 
+## Town clear and timed respawn
+
+Issue #90 makes the cleared town a shared, server-owned timeline. When the last
+living enemy dies, the server starts exactly one sixty-second countdown. The
+world keeps ticking and the town stays empty during that minute; there is no
+scene reload, no simulation reset, and no world pause. When the deadline
+expires, the authored roster respawns in place.
+
+The deadline is an absolute Unix-millisecond timestamp from `ServerClock`, not
+a per-connection timer. A client that disconnects and reconnects during the
+countdown receives the original `respawn_at_ms` in its first `world_state`, so
+the clock never restarts and the remaining time is shared by every client.
+SQLite/restart persistence is deliberately phase two; this ticket keeps the
+timeline in server memory while the server process runs.
+
+The versioned town snapshot is additive within protocol 1. It is embedded as
+the optional `town` field in every `world_state` and `snapshot`, and is also
+sent as a reliable `town_state` transition when the countdown starts and when
+the roster respawns:
+
+```json
+{"t":"town_state","ch":"reliable","version":1,"phase":"countdown",
+ "respawn_at_ms":1796114833307,"server_now_ms":1796114773307,
+ "enemies":[
+   {"slot":0,"content_id":"summoner","post":[8.0,0.05,1.0],
+    "alive":false},
+   {"slot":1,"content_id":"grunt","post":[3.0,0.05,-2.0],
+    "alive":true,"actor_id":31,"pos":[4.2,0.05,-1.1]}
+ ]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Town snapshot schema version; currently `1`. |
+| `phase` | `active` or `countdown`. |
+| `respawn_at_ms` | Absolute server deadline, or `0` while active. |
+| `server_now_ms` | Server time at snapshot creation, used for display and latency-independent remaining time. |
+| `enemies` | One entry per authored roster slot. `slot` is the stable roster index, never a node identity. `content_id` is the validated archetype ID, `post` is the authored spawn point, and live slots add `actor_id` and `pos`. |
+
+The roster is captured from the level's initial spawn pass, so it is the
+current content-driven roster (fifteen enemies across plaza, market, docks, and
+fields) rather than a hard-coded count. Summoned minions and later test spawns
+are not part of the respawn plan. Each slot keeps its authored post when that
+post is still safe. If an active player or an earlier respawn occupies it, the
+server searches deterministic navmesh rings for a valid nearby point on solid
+ground, outside every active player's minimum distance and clear of the other
+respawned enemies.
+
 ## Snapshots
 
 Every 20 Hz snapshot keeps the legacy `players`, `enemies_alive`, `ended`,
 `seq`, and `tick` fields and adds an `actors` array with one record per live
 replicated actor. `players` entries also carry `actor_id` alongside `slot`,
-`pos`, `health`, and `alive`.
+`pos`, `health`, and `alive`. The optional `town` field is the versioned town
+snapshot described above.
 
 Snapshots are the frequent-state channel. Reliable actor events are always sent
 before the snapshot that reflects them. A client applies a snapshot only when

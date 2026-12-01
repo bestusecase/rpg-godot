@@ -117,6 +117,11 @@ class ReconnectReservation:
 ## shorten it to keep persistence scenarios fast.
 @export var reconnect_grace_ms := NetProtocol.RECONNECT_GRACE_MS
 
+## Shared clear deadline. The town stays empty for this long after the last
+## living enemy dies, then the authored roster respawns in place. The deadline
+## is absolute server time, so a client reconnect never restarts it.
+@export var town_clear_respawn_ms := NetProtocol.TOWN_CLEAR_RESPAWN_MS
+
 ## The server ticks the existing LevelSimulation. A town server supplies the
 ## concrete level; a bare GameServer without a simulation rejects character
 ## entry instead of inventing a second world.
@@ -193,6 +198,9 @@ var _metrics := {
 	"reconnect_rejections": 0,
 	"reconnect_position_fallbacks": 0,
 	"reconnect_identity_fallbacks": 0,
+	"town_clear_countdowns": 0,
+	"town_clear_respawns": 0,
+	"town_enemies_respawned": 0,
 }
 
 ## Disconnect grace reservations keyed by reconnect-token hash, plus a slot
@@ -208,6 +216,12 @@ var _swing_ids: Dictionary = {}
 ## bookkeeping uses `combat`; this labels the temporary-death flow and lets a
 ## client reject a replayed menu event.
 var _player_death_seq := 0
+
+## Shared town timeline. The deadline is absolute Unix-epoch milliseconds from
+## `clock`; there is deliberately no per-connection timer.
+var _town_phase := NetProtocol.TOWN_PHASE_ACTIVE
+var _town_respawn_at_ms := 0
+var _town_clear_count := 0
 
 
 func _ready() -> void:
@@ -236,6 +250,9 @@ func start(config: Dictionary = {}) -> Error:
 	tls_key_path = str(config.get("tls_key", tls_key_path))
 	reconnect_grace_ms = maxi(
 		0, int(config.get("reconnect_grace_ms", reconnect_grace_ms))
+	)
+	town_clear_respawn_ms = maxi(
+		0, int(config.get("town_clear_respawn_ms", town_clear_respawn_ms))
 	)
 	if config.has("server_id"):
 		server_id = str(config["server_id"])
@@ -307,6 +324,9 @@ func _physics_process(delta: float) -> void:
 	# A reservation that reaches its deadline is removed before snapshots are
 	# built, so the retired actor can never leak back into world state.
 	_expire_reconnect_reservations(Time.get_ticks_msec())
+	# Respawn the cleared town in place before actor discovery, so the new
+	# roster spawns are announced in the same tick.
+	_tick_town_clear()
 	# Pick up actors spawned by the simulation before building this tick's
 	# snapshot, and announce every reliable spawn/death/despawn first.
 	_sync_actors()
@@ -1203,7 +1223,8 @@ func _build_snapshot(input_acks: Dictionary = {}) -> Dictionary:
 		simulation.enemies_alive,
 		simulation.ended,
 		actors.records(),
-		input_acks
+		input_acks,
+		_build_town_snapshot()
 	)
 
 
@@ -1214,8 +1235,112 @@ func _build_world_state() -> Dictionary:
 		_build_player_records(),
 		actors.records(),
 		simulation.enemies_alive,
-		simulation.ended
+		simulation.ended,
+		_build_town_snapshot()
 	)
+
+
+## Versioned shared town state: the current clear phase, the absolute respawn
+## deadline, and one entry per authored roster slot. Enemy node names stay
+## server-local; the wire uses the stable slot index and content ID.
+func _build_town_snapshot() -> Dictionary:
+	var slots: Array = []
+	for spec in simulation.get_enemy_roster():
+		var slot_index := int(spec.get("slot", slots.size()))
+		var content_id := str(spec.get("content_id", ""))
+		var post: Vector3 = spec.get("post", Vector3.ZERO)
+		var node_name := str(spec.get("name", ""))
+		var enemy: EnemyCharacter = simulation.enemy_slots.get(node_name, null)
+		var alive := false
+		var actor_id := -1
+		var position := Vector3.INF
+		if enemy != null and is_instance_valid(enemy) and enemy.is_alive():
+			alive = true
+			position = enemy.global_position
+			var binding := actors.get_by_node(enemy)
+			if binding != null:
+				actor_id = binding.actor_id
+		slots.append(NetProtocol.town_enemy_slot(
+			slot_index, content_id, post, alive, actor_id, position
+		))
+	return NetProtocol.town_snapshot(
+		_town_phase, _town_respawn_at_ms, clock.now_ms(), slots
+	)
+
+
+## Starts exactly one shared countdown for the clear. `run_ended` is emitted
+## once per clear, and the phase guard makes a duplicate simulation signal
+## harmless.
+func _start_town_clear_countdown() -> void:
+	if _town_phase == NetProtocol.TOWN_PHASE_COUNTDOWN:
+		return
+	_town_phase = NetProtocol.TOWN_PHASE_COUNTDOWN
+	_town_respawn_at_ms = clock.now_ms() + town_clear_respawn_ms
+	_metrics["town_clear_countdowns"] = int(_metrics["town_clear_countdowns"]) + 1
+	print("SERVER TOWN CLEAR ", JSON.stringify({
+		"respawn_at_ms": _town_respawn_at_ms,
+		"respawn_in_ms": town_clear_respawn_ms,
+		"enemies_alive": simulation.enemies_alive,
+	}))
+	_broadcast_town_state()
+
+
+## Called every server tick. Expiry is evaluated from absolute server time, so
+## a client that was disconnected for part of the countdown observes the same
+## remaining time when it rejoins.
+func _tick_town_clear() -> void:
+	if _town_phase != NetProtocol.TOWN_PHASE_COUNTDOWN:
+		return
+	if clock.now_ms() < _town_respawn_at_ms:
+		return
+	var count := simulation.respawn_cleared_enemies()
+	_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
+	_town_respawn_at_ms = 0
+	_town_clear_count = count
+	_metrics["town_clear_respawns"] = int(_metrics["town_clear_respawns"]) + 1
+	_metrics["town_enemies_respawned"] = (
+		int(_metrics["town_enemies_respawned"]) + count
+	)
+	print("SERVER TOWN RESPAWN ", JSON.stringify({
+		"enemies": count,
+		"tick": simulation.simulation_ticks,
+	}))
+	_broadcast_town_state()
+
+
+func _on_simulation_run_ended(outcome: String, _title: String, _color: Color) -> void:
+	if outcome == "clear":
+		_start_town_clear_countdown()
+	else:
+		_cancel_town_clear_countdown()
+
+
+func _on_simulation_run_reset() -> void:
+	_cancel_town_clear_countdown()
+
+
+func _cancel_town_clear_countdown() -> void:
+	if _town_phase == NetProtocol.TOWN_PHASE_ACTIVE and _town_respawn_at_ms == 0:
+		return
+	_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
+	_town_respawn_at_ms = 0
+	_broadcast_town_state()
+
+
+func _broadcast_town_state() -> void:
+	if _sessions.is_empty():
+		return
+	var message := NetProtocol.town_state(_build_town_snapshot())
+	for session_id in _sessions:
+		var connection: Connection = _sessions[session_id]
+		if connection.ready_for_state:
+			_send(connection, message)
+
+
+## Public diagnostics/test seam. The dictionary is the exact versioned state
+## embedded in snapshots and world state.
+func get_town_state() -> Dictionary:
+	return _build_town_snapshot()
 
 
 ## Legacy `players` array kept for existing probes. It gains a stable actor_id
@@ -1323,6 +1448,10 @@ func _connect_simulation_signals() -> void:
 		simulation.enemy_died.connect(_on_simulation_enemy_died)
 	if not simulation.enemy_spawned.is_connected(_on_simulation_enemy_spawned):
 		simulation.enemy_spawned.connect(_on_simulation_enemy_spawned)
+	if not simulation.run_ended.is_connected(_on_simulation_run_ended):
+		simulation.run_ended.connect(_on_simulation_run_ended)
+	if not simulation.run_reset.is_connected(_on_simulation_run_reset):
+		simulation.run_reset.connect(_on_simulation_run_reset)
 
 
 func _disconnect_simulation_signals() -> void:
@@ -1334,6 +1463,10 @@ func _disconnect_simulation_signals() -> void:
 		simulation.enemy_died.disconnect(_on_simulation_enemy_died)
 	if simulation.enemy_spawned.is_connected(_on_simulation_enemy_spawned):
 		simulation.enemy_spawned.disconnect(_on_simulation_enemy_spawned)
+	if simulation.run_ended.is_connected(_on_simulation_run_ended):
+		simulation.run_ended.disconnect(_on_simulation_run_ended)
+	if simulation.run_reset.is_connected(_on_simulation_run_reset):
+		simulation.run_reset.disconnect(_on_simulation_run_reset)
 
 
 ## Registers a newly spawned enemy immediately so its damage signal is already
@@ -2008,6 +2141,9 @@ func describe() -> Dictionary:
 		"reconnect_reservations": _reservations.size(),
 		"character_store": character_store.describe() if character_store != null else {},
 		"simulation_ticks": simulation.simulation_ticks if simulation != null else 0,
+		"town": get_town_state() if simulation != null else {},
+		"town_clear_respawn_ms": town_clear_respawn_ms,
+		"town_clear_count": _town_clear_count,
 		"metrics": _metrics.duplicate(),
 		"combat": combat.describe(),
 	}

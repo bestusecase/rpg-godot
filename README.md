@@ -5,6 +5,7 @@ An open-world, classless action RPG built in Godot.
 ## Documents
 
 - [Game design document](GAME_DESIGN.md) — vision, systems, and future development notes.
+- [Story notes](STORY.md) — narrative premise, rebellion themes, and the Undertow resistance.
 - [Coastal town level](docs/TOWN_LEVEL.md) — default level layout, districts, roster, and architecture.
 - [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and arena architecture.
 - [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.

@@ -88,6 +88,11 @@ dies. A reset removes every summoned body and restores the initial roster.
   layout, including the three-sided training yard north of the east-gate
   spawn. It also animates the fountain water and runs the water kill check
   against the player and enemy slots.
+- `scripts/enemy.gd` is the enemy body. `scripts/enemy_action.gd` runs the
+  attack timeline, `scripts/enemy_awareness.gd` owns perception and chase
+  policy, and `scripts/enemy_presentation.gd` owns the health bar, weakness
+  label, materials, and weapon tween. `scripts/enemy_snapshot.gd` is the
+  read-only observation surface used by tests.
 - `scripts/friendly_blob.gd` is the non-combat spawn mascot and its billboarded
   speech bubble. `scripts/training_dummy.gd` extends the enemy body with a
   static, non-hostile, refilling practice target.

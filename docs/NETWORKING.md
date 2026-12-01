@@ -700,7 +700,8 @@ godot --headless --path . res://tests/bow_skills_smoke.tscn
 
 ## Co-op enemy targeting
 
-`EnemyCharacter` selects targets from the live player group only:
+`EnemyAwareness` (on the `EnemyCharacter` body) selects targets from the live
+player group only:
 
 - A player body exposes `is_targetable()`; offline placeholders and detaching
   sessions set `targetable = false`, and a disconnected body leaves the tree

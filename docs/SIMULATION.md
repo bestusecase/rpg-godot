@@ -25,13 +25,23 @@ authority, prediction, and channel contract live in
 | Target policy | `scripts/target_picker.gd` | Candidate enemies, alive filtering, aim assist, vertical band, line of sight (shape queries stay in `HitZone`) |
 | Player feedback | `scripts/player_feedback.gd` | Flash, camera shake, weapon tweens, visual facing, driven by move-set events |
 | Combat seam | `scripts/actor_intent.gd`, `scripts/actor_locomotion.gd`, `scripts/combat_snapshot.gd` | Per-tick input value, per-tick locomotion request, and the read-only combat snapshot |
-| Enemy body | `scripts/enemy.gd`, `scripts/enemy_snapshot.gd` | Collision, health, awareness/action state, telegraph, strike, carry, and a read-only enemy snapshot |
+| Enemy body | `scripts/enemy.gd` | Collision, health, the `HitZone` host, visual-node hosting, actor signals, tunables, summon links, and the read-only snapshot entry point |
+| Enemy action | `scripts/enemy_action.gd` | Windup/active/recovery timeline, attack cooldown, stun, carry, strikes, arrows, orbs, and projectile bookkeeping |
+| Enemy awareness | `scripts/enemy_awareness.gd` | Aggro, first-attacker claim, deterministic acquisition, line-of-sight give-up, return-to-post, and melee/archer/summoner chase policy |
+| Enemy presentation | `scripts/enemy_presentation.gd` | Health bar, weakness label, body/weapon materials, telegraph flash, weapon tween, and visual facing |
+| Enemy snapshot | `scripts/enemy_snapshot.gd` | Read-only awareness, action, weakness, carry, health-bar, and telegraph view (fresh copy) |
 
 `LevelSimulation` never reads the HUD, never pauses the scene tree, and never
 reloads a scene. The player actor samples one `ActorIntent` per physics tick
 and the private `PlayerMoveSet` returns every decision as domain state or a
 locomotion request, so a headless or future server body can reuse the same
 combat runtime without camera nodes, local input, or presentation.
+The enemy body follows the same split: `EnemyAction` runs the attack timeline,
+`EnemyAwareness` owns perception and chase policy, and `EnemyPresentation` owns
+the health bar, weakness label, materials, and weapon tween. Tests observe the
+read-only `EnemySnapshot` and drive deterministic scenarios through narrow
+staging verbs (`stage_at_post`, `force_target`, `force_state`,
+`force_attack_ready`, and `advance_awareness`) instead of private fields.
 `LevelSimulation` also emits `run_ended(outcome, title, color)` and
 `run_reset`. The local adapter turns those into an overlay and a fresh HUD bind.
 

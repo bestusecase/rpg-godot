@@ -7,10 +7,13 @@ using Launcher.Core.Ports;
 
 namespace Launcher.Core.Tests
 {
-    // Fakes for the five narrow ports. Later tickets add operations to these
-    // interfaces; the fakes grow with them. The Git fake now also answers
-    // discovery, inspection, and clone so core scenarios can simulate a machine
-    // with or without Git and every folder/clone outcome without real IO.
+    // Fakes for the narrow ports. The filesystem fakes are one test double
+    // implementing every split seam (settings, rolling log, repository files,
+    // engine cache, game-log naming, shared primitives, storage diagnostics),
+    // so scenarios keep the familiar ports.FileSystem surface while the core
+    // depends on the narrow interfaces. The Git fake also answers discovery,
+    // inspection, and clone so scenarios can simulate a machine with or without
+    // Git and every folder/clone outcome without real IO.
     internal sealed class TestPorts
     {
         public readonly List<string> Operations = new List<string>();
@@ -33,7 +36,20 @@ namespace Launcher.Core.Tests
 
         public LauncherPorts ToPorts()
         {
-            return new LauncherPorts(Git, Http, FileSystem, Processes, Shell);
+            // The one filesystem double satisfies every split seam, so the
+            // aggregate wires the same instance into each narrow port.
+            return new LauncherPorts(
+                Git,
+                Http,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                Processes,
+                Shell);
         }
     }
 
@@ -167,7 +183,14 @@ namespace Launcher.Core.Tests
         }
     }
 
-    internal sealed class FakeFileSystemPort : IFileSystemPort
+    internal sealed class FakeFileSystemPort :
+        IFileSystemPort,
+        ISettingsPort,
+        IRollingLogPort,
+        IRepositoryFilesPort,
+        IEngineCachePort,
+        IGameLogPort,
+        IStorageDiagnosticsPort
     {
         public int DescribeCalls { get; private set; }
         public string Description { get; set; } = "DIAG-FS: fake filesystem probe";

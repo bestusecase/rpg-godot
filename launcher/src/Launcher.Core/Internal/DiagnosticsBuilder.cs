@@ -57,7 +57,7 @@ namespace Launcher.Core.Internal
                 "Matches manifest: " + (facts.EngineMatchesRequired ? "yes" : "no"));
 
             AddSection(sections, "Network", _session.Ports.Http.Describe());
-            AddSection(sections, "Storage", _session.Ports.FileSystem.Describe());
+            AddSection(sections, "Storage", _session.Ports.StorageDiagnostics.Describe());
             AddSection(sections, "Processes",
                 _session.Ports.Processes.Describe() + Environment.NewLine +
                 "Shell: " + _session.Ports.Shell.Describe());
@@ -77,7 +77,7 @@ namespace Launcher.Core.Internal
             try
             {
                 IReadOnlyList<string> lines =
-                    _session.Ports.FileSystem.ReadRecentLogLines(RecentLogLineCount);
+                    _session.Ports.RollingLog.ReadRecentLogLines(RecentLogLineCount);
                 if (lines == null || lines.Count == 0)
                 {
                     return "(no log lines yet)";

@@ -33,7 +33,7 @@ namespace Launcher.Core.Internal
             string text;
             try
             {
-                text = _session.Ports.FileSystem.ReadEngineManifest(
+                text = _session.Ports.RepositoryFiles.ReadEngineManifest(
                     _session.Facts.RepositoryPath ?? string.Empty);
             }
             catch (Exception ex)
@@ -105,8 +105,8 @@ namespace Launcher.Core.Internal
 
             try
             {
-                string versionPath = _session.Ports.FileSystem.EngineInstallPath(version);
-                string editorPath = _session.Ports.FileSystem.EngineExecutablePath(
+                string versionPath = _session.Ports.EngineCache.EngineInstallPath(version);
+                string editorPath = _session.Ports.EngineCache.EngineExecutablePath(
                     versionPath, _session.Manifest.EditorExecutable);
 
                 // Cache versions rather than overwriting: a complete cached
@@ -148,7 +148,7 @@ namespace Launcher.Core.Internal
                     return CancelEngineInstall();
                 }
 
-                tempPath = _session.Ports.FileSystem.CreateTemporaryFile("godot-" + version + "-");
+                tempPath = _session.Ports.EngineCache.CreateTemporaryFile("godot-" + version + "-");
                 _session.ProgressMessage = "Downloading Godot " + version + "...";
                 _session.AppendLog("engine-install: downloading " +
                     _session.Manifest.Url + " -> " + tempPath);
@@ -179,14 +179,14 @@ namespace Launcher.Core.Internal
                 // Verification happens before extraction. Nothing from the
                 // archive is unpacked until both checks pass.
                 _session.ProgressMessage = "Verifying the downloaded archive...";
-                long actualSize = _session.Ports.FileSystem.FileLength(tempPath);
+                long actualSize = _session.Ports.EngineCache.FileLength(tempPath);
                 if (actualSize != _session.Manifest.ByteSize)
                 {
                     return _session.FailStep("engine-install",
                         "The download byte size is " + actualSize + " bytes but the manifest declares " +
                         _session.Manifest.ByteSize + ". The archive was discarded before extraction.");
                 }
-                string actualHash = _session.Ports.FileSystem.ComputeSha256(tempPath);
+                string actualHash = _session.Ports.EngineCache.ComputeSha256(tempPath);
                 if (!string.Equals(
                     actualHash, _session.Manifest.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
@@ -199,13 +199,13 @@ namespace Launcher.Core.Internal
                     return CancelEngineInstall();
                 }
 
-                stagingPath = _session.Ports.FileSystem.CreateStagingDirectory(
+                stagingPath = _session.Ports.EngineCache.CreateStagingDirectory(
                     "godot-" + version + "-stage-");
                 _session.ProgressMessage = "Extracting the verified Godot archive...";
-                _session.Ports.FileSystem.ExtractArchive(
+                _session.Ports.EngineCache.ExtractArchive(
                     tempPath, stagingPath, _session.Manifest.ExpectedEntries);
 
-                string stagedEditor = _session.Ports.FileSystem.EngineExecutablePath(
+                string stagedEditor = _session.Ports.EngineCache.EngineExecutablePath(
                     stagingPath, _session.Manifest.EditorExecutable);
                 string reported = _session.Ports.Processes.ReadEngineVersion(stagedEditor);
                 if (!EngineAssessment.IsExpectedVersion(reported, version))
@@ -228,7 +228,7 @@ namespace Launcher.Core.Internal
                 {
                     // Another setup run may have finished while this one was
                     // downloading. Verify that cached executable before using it.
-                    string existingEditor = _session.Ports.FileSystem.EngineExecutablePath(
+                    string existingEditor = _session.Ports.EngineCache.EngineExecutablePath(
                         versionPath, _session.Manifest.EditorExecutable);
                     string existingVersion = _session.Ports.FileSystem.FileExists(existingEditor)
                         ? _session.Ports.Processes.ReadEngineVersion(existingEditor)
@@ -245,7 +245,7 @@ namespace Launcher.Core.Internal
                         "engine-install: cache appeared during install; staging discarded");
                     return _session.CompleteTransient();
                 }
-                _session.Ports.FileSystem.CommitInstall(stagingPath, versionPath);
+                _session.Ports.EngineCache.CommitInstall(stagingPath, versionPath);
                 AcceptInstalledEngine(version);
                 _session.ProgressMessage = "Godot " + version + " installed.";
                 _session.AppendLog("engine-install: committed " + version + " at " + versionPath);
@@ -282,8 +282,8 @@ namespace Launcher.Core.Internal
             string editorPath;
             try
             {
-                versionPath = _session.Ports.FileSystem.EngineInstallPath(version);
-                editorPath = _session.Ports.FileSystem.EngineExecutablePath(
+                versionPath = _session.Ports.EngineCache.EngineInstallPath(version);
+                editorPath = _session.Ports.EngineCache.EngineExecutablePath(
                     versionPath, _session.Manifest.EditorExecutable);
             }
             catch (Exception ex)

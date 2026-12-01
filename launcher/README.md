@@ -87,14 +87,21 @@ checkout, re-reads the committed manifest, and verifies the cached engine. A
 completed setup therefore reopens as `Ready`, not `SetupNeeded`, without
 downloading or installing anything again.
 
-The five ports — `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort`, and
-`IShellPort` — all expose `Describe()` for diagnostics. `IGitPort` also exposes
-discovery, read-only repository inspection, clone, and the guarded
-fast-forward; `IFileSystemPort` also exposes the safe default folder, the saved
-choice, and the rolling log; `IProcessPort` launches and tracks game/editor
+The ports are `IGitPort`, `IHttpPort`, `IProcessPort`, and `IShellPort`, plus
+the former filesystem grab-bag split into one narrow seam per responsibility:
+`ISettingsPort` (safe default folder and saved choice), `IRollingLogPort` (the
+rolling launcher log), `IRepositoryFilesPort` (manifest and `project.godot`
+reads), `IEngineCachePort` (cache/executable paths, temporary and staging
+creation, checksum, extraction, and atomic publish), `IGameLogPort` (fresh
+per-launch log naming), and `IStorageDiagnosticsPort` (the storage-location
+summary). `IFileSystemPort` now holds only the genuinely shared existence and
+best-effort deletion primitives. `IGitPort`, `IHttpPort`, `IProcessPort`,
+`IShellPort`, and `IStorageDiagnosticsPort` expose `Describe()` for diagnostics.
+`IGitPort` also exposes discovery, read-only repository inspection, clone, and
+the guarded fast-forward; `IProcessPort` launches and tracks game/editor
 processes; `IShellPort` opens folders in Explorer and URLs/files with the OS
-default handler. Those operations were added to the same interfaces without
-changing the facade's shape.
+default handler. Those operations were added without changing the facade's
+shape.
 
 ## Engine manifest and install (issue #56)
 

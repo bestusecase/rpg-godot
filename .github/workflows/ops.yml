@@ -1,0 +1,95 @@
+name: Ops CLI
+
+# The ops CLI is a self-contained Go module, but its integration test starts the
+# real Godot dedicated server. Install the pinned Godot toolchain, import the
+# project once, then run formatting, vet, tests, and native/cross builds.
+on:
+  push:
+    paths:
+      - 'services/ops/**'
+      - 'scripts/net/admin_socket.gd'
+      - 'scripts/net/game_server.gd'
+      - 'scripts/net/dedicated_server.gd'
+      - 'docs/NETWORKING.md'
+      - '.github/workflows/ops.yml'
+  pull_request:
+    paths:
+      - 'services/ops/**'
+      - 'scripts/net/admin_socket.gd'
+      - 'scripts/net/game_server.gd'
+      - 'scripts/net/dedicated_server.gd'
+      - 'docs/NETWORKING.md'
+      - '.github/workflows/ops.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_RELEASE: "4.7.2-stable"
+  GODOT_LINUX_SHA256: "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: services/ops
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: services/ops/go.sum
+
+      - name: Cache pinned Godot toolchain
+        uses: actions/cache@v4
+        with:
+          path: /tmp/godot-${{ env.GODOT_VERSION }}
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_LINUX_SHA256 }}
+
+      - name: Install pinned Godot editor
+        working-directory: .
+        run: |
+          set -euo pipefail
+          install_dir="/tmp/godot-${GODOT_VERSION}"
+          mkdir -p "$install_dir"
+          if [[ ! -x "$install_dir/godot" ]]; then
+            curl -fsSL -o /tmp/godot.zip \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+            echo "${GODOT_LINUX_SHA256}  /tmp/godot.zip" | sha256sum -c -
+            unzip -q -o /tmp/godot.zip -d "$install_dir"
+            binary="$(find "$install_dir" -maxdepth 1 -name 'Godot_v*_linux.x86_64' | head -1)"
+            chmod +x "$binary"
+            ln -sf "$binary" "$install_dir/godot"
+          fi
+          echo "$install_dir" >> "$GITHUB_PATH"
+
+      - name: Import resources
+        working-directory: .
+        run: godot --headless --path . --import
+
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test against the real server, auth service, and database
+        env:
+          GODOT_BIN: /tmp/godot-${{ env.GODOT_VERSION }}/godot
+        run: go test ./... -timeout 15m
+
+      - name: Build native
+        run: go build ./...
+
+      - name: Build Linux
+        run: GOOS=linux go build ./...
+
+      - name: Build Windows
+        run: GOOS=windows go build ./...

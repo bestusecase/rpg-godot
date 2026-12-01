@@ -1107,6 +1107,47 @@ Offline/development servers without `--auth-url` keep the pre-#95 lifecycle:
 they create an unpersisted character per accepted handshake and reserve its
 actor ID and slot for the same reconnect window.
 
+## Operator status and the admin socket
+
+The dedicated server can expose one **loopback-only, read-only** diagnostics
+listener for the ops CLI. It is disabled by default and is deliberately
+separate from the game WebSocket protocol:
+
+```sh
+./rpg-godot-server.x86_64 --headless -- \
+  --server --port=9100 --admin-port=9101 --admin-bind=127.0.0.1 \
+  --auth-url=http://127.0.0.1:8081
+```
+
+- `--admin-port=-1` (the default) disables the listener. `0` asks the operating
+  system for an ephemeral port; `SERVER READY` reports the actual port.
+- `--admin-bind` must be a loopback name (`127.0.0.1`, `::1`, `localhost`, or a
+  `127.*` address). Startup fails before binding when it is not loopback, so
+  the diagnostics document cannot be exposed publicly by accident.
+- The only request is read-only: `{"command":"status"}\n`. The response is one
+  framed line, `RPG_GODOT_ADMIN {"ok":true,"command":"status","status":{...}}`,
+  and the connection closes. There is no stop, start, reload, or gameplay
+  command.
+- The payload is the same `describe()` document printed in the `SERVER READY`
+  line: build, protocol, server identity, connected sessions (`players`),
+  capacity, connections, content version, town restoration, autosave
+  telemetry, and metrics. It contains no account, session, run, reconnect, or
+  join-code secret; any local user who can reach the loopback port can read the
+  same diagnostics that already appear in the server log.
+
+The connected-player count is `players` = live character sessions on this
+process. It is the only authoritative count. The ops CLI reports it directly
+and fails closed with `connected_players: null` and exit code `2` when the
+socket is unreachable or the field is missing; it never substitutes the number
+of `active_game_characters` leases or a zero default.
+
+Service control is local and out of band. `ops start/stop/restart` forks the
+configured command, records a PID file, and signals the PID. Content rollback
+delegates to the data-deploy worker. None of these operations is reachable
+through a game RPC, and no auth or worker endpoint exists for them. See
+[`services/ops/README.md`](../services/ops/README.md) for the full command, JSON
+contract, and privilege boundary.
+
 ## Local TLS certificate
 
 The harness generates a throwaway self-signed certificate with Godot's own

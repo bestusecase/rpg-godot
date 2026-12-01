@@ -17,6 +17,7 @@ var authEnvKeys = []string{
 	"AUTH_TLS_CERT_FILE",
 	"AUTH_TLS_KEY_FILE",
 	"AUTH_SHUTDOWN_TIMEOUT",
+	"AUTH_JOIN_CODE",
 }
 
 func clearAuthEnv(t *testing.T) {
@@ -62,6 +63,7 @@ func TestOnlineAndOfflineSelectIsolatedDatabasePaths(t *testing.T) {
 	}
 
 	t.Setenv("AUTH_MODE", "online")
+	t.Setenv("AUTH_JOIN_CODE", "test-join-code")
 
 	online, err := config.Load(config.Overrides{})
 	if err != nil {
@@ -85,6 +87,7 @@ func TestOnlineAndOfflineSelectIsolatedDatabasePaths(t *testing.T) {
 func TestOnlineAllowsLoopbackBehindCaddy(t *testing.T) {
 	clearAuthEnv(t)
 	t.Setenv("AUTH_MODE", "online")
+	t.Setenv("AUTH_JOIN_CODE", "test-join-code")
 
 	cfg, err := config.Load(config.Overrides{})
 	if err != nil {
@@ -103,6 +106,7 @@ func TestOnlineAllowsLoopbackBehindCaddy(t *testing.T) {
 func TestTLSFilesMustBeConfiguredTogether(t *testing.T) {
 	clearAuthEnv(t)
 	t.Setenv("AUTH_MODE", "online")
+	t.Setenv("AUTH_JOIN_CODE", "test-join-code")
 
 	certFile, keyFile := writeTLSFiles(t)
 	t.Setenv("AUTH_TLS_CERT_FILE", certFile)
@@ -119,6 +123,7 @@ func TestTLSFilesMustBeConfiguredTogether(t *testing.T) {
 func TestOnlineRejectsMissingTLSFile(t *testing.T) {
 	clearAuthEnv(t)
 	t.Setenv("AUTH_MODE", "online")
+	t.Setenv("AUTH_JOIN_CODE", "test-join-code")
 	t.Setenv("AUTH_TLS_CERT_FILE", filepath.Join(t.TempDir(), "missing-cert.pem"))
 	t.Setenv("AUTH_TLS_KEY_FILE", filepath.Join(t.TempDir(), "missing-key.pem"))
 
@@ -191,6 +196,79 @@ func TestInvalidShutdownTimeoutIsRejected(t *testing.T) {
 
 	if _, err := config.Load(config.Overrides{}); err == nil {
 		t.Fatal("invalid shutdown timeout was accepted")
+	}
+}
+
+func TestOnlineRequiresAPrivateJoinCode(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "online")
+
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("online mode without AUTH_JOIN_CODE was accepted")
+	}
+
+	t.Setenv("AUTH_JOIN_CODE", "correct-horse-join")
+	cfg, err := config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("online mode with AUTH_JOIN_CODE error = %v", err)
+	}
+	if !cfg.RequireJoinCode() {
+		t.Fatal("online config does not require the join code")
+	}
+	if cfg.JoinCode != "correct-horse-join" {
+		t.Fatalf("join code = %q", cfg.JoinCode)
+	}
+}
+
+func TestOfflineMayOmitOrRequireTheJoinCode(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "offline")
+
+	cfg, err := config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("offline mode without a join code error = %v", err)
+	}
+	if cfg.RequireJoinCode() {
+		t.Fatal("offline config requires a join code by default")
+	}
+
+	t.Setenv("AUTH_JOIN_CODE", "local-private-code")
+	cfg, err = config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("offline mode with a join code error = %v", err)
+	}
+	if !cfg.RequireJoinCode() {
+		t.Fatal("offline config with a join code does not require it")
+	}
+}
+
+func TestJoinCodeLengthIsValidatedWithoutEchoingIt(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "online")
+
+	for _, code := range []string{"short", strings.Repeat("a", 257)} {
+		t.Setenv("AUTH_JOIN_CODE", code)
+		_, err := config.Load(config.Overrides{})
+		if err == nil {
+			t.Fatalf("join code of length %d was accepted", len(code))
+		}
+		if strings.Contains(err.Error(), code) {
+			t.Fatalf("error leaks the join code: %v", err)
+		}
+	}
+}
+
+func TestJoinCodeOverrideWinsOverEnvironment(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "offline")
+	t.Setenv("AUTH_JOIN_CODE", "environment-code")
+
+	cfg, err := config.Load(config.Overrides{JoinCode: "override-code"})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.JoinCode != "override-code" {
+		t.Fatalf("join code = %q, want override-code", cfg.JoinCode)
 	}
 }
 

@@ -42,6 +42,10 @@ const (
 	envTLSCertFile     = "AUTH_TLS_CERT_FILE"
 	envTLSKeyFile      = "AUTH_TLS_KEY_FILE"
 	envShutdownTimeout = "AUTH_SHUTDOWN_TIMEOUT"
+	envJoinCode        = "AUTH_JOIN_CODE"
+
+	minJoinCodeLength = 8
+	maxJoinCodeLength = 256
 )
 
 // Config is the validated runtime configuration.
@@ -52,6 +56,7 @@ type Config struct {
 	TLSCertFile     string
 	TLSKeyFile      string
 	ShutdownTimeout time.Duration
+	JoinCode        string
 }
 
 // Overrides lets command-line flags win over environment variables. Empty
@@ -62,11 +67,19 @@ type Overrides struct {
 	DatabasePath string
 	TLSCertFile  string
 	TLSKeyFile   string
+	JoinCode     string
 }
 
 // TLSEnabled reports whether the service should serve HTTPS.
 func (c Config) TLSEnabled() bool {
 	return c.TLSCertFile != "" && c.TLSKeyFile != ""
+}
+
+// RequireJoinCode reports whether registration must present the private join
+// code. Online mode always requires it. Offline mode requires it only when the
+// operator deliberately configured one.
+func (c Config) RequireJoinCode() bool {
+	return c.Mode == ModeOnline || c.JoinCode != ""
 }
 
 // Load resolves environment variables and flag overrides, validates them, and
@@ -84,6 +97,7 @@ func Load(overrides Overrides) (Config, error) {
 	databasePath := firstNonEmpty(overrides.DatabasePath, os.Getenv(envDBPath), defaultDatabasePath(mode))
 	certFile := firstNonEmpty(overrides.TLSCertFile, os.Getenv(envTLSCertFile))
 	keyFile := firstNonEmpty(overrides.TLSKeyFile, os.Getenv(envTLSKeyFile))
+	joinCode := firstNonEmpty(overrides.JoinCode, os.Getenv(envJoinCode))
 
 	shutdownTimeout, err := shutdownTimeout()
 	if err != nil {
@@ -97,6 +111,7 @@ func Load(overrides Overrides) (Config, error) {
 		TLSCertFile:     certFile,
 		TLSKeyFile:      keyFile,
 		ShutdownTimeout: shutdownTimeout,
+		JoinCode:        joinCode,
 	}
 
 	if err := validate(cfg); err != nil {
@@ -166,6 +181,19 @@ func validate(cfg Config) error {
 		}
 		if err := requireRegularFile(envTLSKeyFile, cfg.TLSKeyFile); err != nil {
 			return err
+		}
+	}
+
+	if cfg.Mode == ModeOnline && cfg.JoinCode == "" {
+		return fmt.Errorf("%s is required in online mode", envJoinCode)
+	}
+	if cfg.JoinCode != "" {
+		// Never include the value in an error: the join code is a shared secret.
+		if len(cfg.JoinCode) < minJoinCodeLength {
+			return fmt.Errorf("%s must be at least %d characters", envJoinCode, minJoinCodeLength)
+		}
+		if len(cfg.JoinCode) > maxJoinCodeLength {
+			return fmt.Errorf("%s must be at most %d characters", envJoinCode, maxJoinCodeLength)
 		}
 	}
 

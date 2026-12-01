@@ -79,3 +79,14 @@ func (f *Fake) Reset() {
 // ErrNotConfigured can be returned by a production provider that is missing
 // credentials. Tests may inject it through Fake.Fail to exercise error paths.
 var ErrNotConfigured = errors.New("email provider is not configured")
+
+// Unconfigured is the Provider used when no mail transport is deployed yet. It
+// fails every send, so registration still succeeds but reports delayed email
+// and the launcher offers resend. Deployments replace it with the chosen SMTP
+// or API sender.
+type Unconfigured struct{}
+
+// Send implements Provider.
+func (Unconfigured) Send(context.Context, Message) error {
+	return ErrNotConfigured
+}

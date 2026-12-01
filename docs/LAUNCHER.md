@@ -2,9 +2,9 @@
 
 The native player launcher is a standard-library Go shell that ships as a
 single executable for Windows and Linux. It owns the player-facing navigation
-scaffold and the local token handoff that starts Godot. Authentication,
-remembered credentials, self-update, and signed release verification are
-deliberately later issues.
+scaffold, registration/verification/resend against the auth API, and the local
+token handoff that starts Godot. Login, password reset, remembered credentials,
+self-update, and signed release verification are deliberately later issues.
 
 The existing C# launcher under `launcher/` remains active and untouched. This
 document covers only `player-launcher/`.
@@ -14,9 +14,10 @@ document covers only `player-launcher/`.
 ```text
 player-launcher (Go)
   internal/shell      GUI-independent screen and transition model
+  internal/auth       HTTP client for registration, verification, and resend
   internal/handoff    random token, private descriptor, loopback TCP server
   internal/launcher   starts Godot, waits for the handoff, reaps the child
-  internal/app        CLI rendering, self-test, `run` command
+  internal/app        CLI rendering, account commands, self-test, `run` command
   cmd/player-launcher main entry point
 ```
 
@@ -29,15 +30,15 @@ diagnostics.
 
 | Screen        | Available actions                                  | Purpose |
 | ------------- | -------------------------------------------------- | ------- |
-| `account`     | `continue`, `diagnostics`                          | Sign-in and account recovery (later issue). |
+| `account`     | `continue`, `diagnostics`                          | Sign-in (later issue); registration commands live in the CLI. |
 | `character`   | `online`, `offline`, `back`, `diagnostics`         | Choose play mode after character selection. |
 | `online`      | `start`, `back`, `diagnostics`                     | Start online co-op (auth and update flow later). |
 | `offline`     | `start`, `back`, `diagnostics`                     | Start the isolated local service stack. |
 | `diagnostics` | `back`                                             | Environment, protocol, and support information. |
 
 `diagnostics` remembers the screen that opened it and returns there. Starting
-online or offline records the selected mode but does not perform account work
-in this scaffold.
+online or offline records the selected mode. Registration and verification are
+separate CLI commands until the GUI renders the account screens.
 
 ```sh
 player-launcher --screen account
@@ -46,6 +47,53 @@ player-launcher --screen diagnostics
 player-launcher --self-test
 player-launcher --version
 ```
+
+## Account commands
+
+The launcher talks to the auth/portal account API. Registration, verification,
+and resend are CLI commands now; a future GUI can call the same `internal/auth`
+client without changing the server contract.
+
+```sh
+# Offline service defaults to http://127.0.0.1:8091.
+printf '%s\n' "$PASSWORD" | player-launcher register \
+  --email player@example.com
+
+# Online registration requires the private join code and the public HTTPS URL.
+printf '%s\n' "$PASSWORD" | player-launcher register \
+  --auth-url https://auth.example.com \
+  --email player@example.com \
+  --join-code "$JOIN_CODE"
+
+# Verify with the code from the email.
+player-launcher verify --token "$CODE"
+
+# Ask for a fresh code; the previous unused code stops working.
+player-launcher resend --email player@example.com
+```
+
+`register` reads the password from standard input so it never appears in
+`argv`, shell history, or the launcher log. The join code is a flag because it is
+a shared invitation secret, not the player's password; pass it through an
+environment variable in scripts so it stays out of shell history. The client
+never follows HTTP redirects, so credentials cannot be replayed to another host.
+Only the request body carries the password; the URL contains just the endpoint.
+
+The CLI distinguishes the states the service reports:
+
+- **Success**: `Registration accepted.` followed by `Email: sent.`
+- **Delayed email**: `Registration accepted.` followed by `Email: delayed.` and
+  a ready-to-run `player-launcher resend` command. The account exists, so the
+  player should retry rather than register again.
+- **Failure**: a nonzero exit and a `Registration failed:` or
+  `Verification failed:` line. Invalid join codes, validation errors, rate
+  limits, and network errors are distinguishable, but the service never reveals
+  whether an address is already registered.
+- **Rate limited**: the message includes `rate limited` and the server's
+  `Retry-After` policy in plain language.
+
+Verification success prints `Email verified. You can continue to character
+selection.` Resend prints `Resend accepted.` and the same sent/delayed state.
 
 ## Handoff protocol
 
@@ -157,8 +205,10 @@ Residual risks:
 - A hard crash or forced kill can leave the descriptor until the OS cleans its
   temp directory. The token expires after the TTL and the listener dies with
   the process, so the file alone cannot complete a handshake.
-- This shell does not yet authenticate a player or verify release signatures.
-  Those are separate follow-up issues in the parent spec.
+- Registration and verification do not yet produce a play session. Login,
+  remembered credentials, and release-signature verification are separate
+  follow-up issues in the parent spec. The handoff token remains proof only that
+  this launcher started this process.
 
 ## Tests and builds
 
@@ -176,6 +226,13 @@ helper) that records its own `argv` and environment, reads the descriptor,
 performs the real TCP handshake, and proves the token is absent from arguments,
 environment, and launcher logs. They also assert descriptor/directory modes on
 Unix and cover valid, wrong, missing, expired, and timed-out handshakes.
+
+Account command tests run the CLI against an `httptest` fake auth API. They
+assert the exact request body, success and delayed-email output, join-code,
+validation, rate-limit, and verification failures, that the password never
+appears in output or the request URL, that invalid input makes no network call,
+and that the client refuses redirects. The auth service's own tests use
+`email.Fake`, so the whole flow is exercised without a mail server.
 
 The Godot-side stub has a self-contained headless smoke test. It starts a fake
 `TCPServer` in a thread and never needs the Go launcher:

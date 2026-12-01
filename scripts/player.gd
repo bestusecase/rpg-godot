@@ -113,6 +113,10 @@ var finisher_stun := 0.0
 ## screen while turning. The shoulder offset is applied to the arm instead.
 @export var camera_height: float = 1.65
 @export var shoulder_offset: float = 0.75
+## Field of view while the right mouse button is held.
+@export var zoom_fov: float = 50.0
+## Camera FOV change speed in degrees per second.
+@export var zoom_speed: float = 120.0
 
 @export_group("Dodge")
 @export var dodge_distance: float = 4.0
@@ -192,6 +196,8 @@ var state := State.NORMAL
 var _combat_timer := 0.0
 
 var _pitch := 0.0
+## Starting FOV captured from the scene; zoom returns here when RMB is released.
+var _base_fov := 75.0
 var _dodge_dir := Vector3.ZERO
 var _dodge_timer := 0.0
 ## Seconds left in the post-dodge speed blend into sprint.
@@ -289,6 +295,8 @@ func apply_tunables(tunables: PlayerTunables) -> void:
 	wall_jump_cooldown_time = tunables.wall_jump_cooldown_time
 	camera_height = tunables.camera_height
 	shoulder_offset = tunables.shoulder_offset
+	zoom_fov = tunables.zoom_fov
+	zoom_speed = tunables.zoom_speed
 	dodge_distance = tunables.dodge_distance
 	dodge_duration = tunables.dodge_duration
 	dodge_iframes = tunables.dodge_iframes
@@ -369,6 +377,7 @@ func _ready() -> void:
 	camera_yaw.position = Vector3(0.0, camera_height, 0.0)
 	spring_arm.position = Vector3(shoulder_offset, 0.0, 0.0)
 	camera_pitch.rotation.x = _pitch
+	_base_fov = camera.fov
 	camera.current = local_control
 	if local_control and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -570,6 +579,13 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	# Zoom is presentation-only, so it reads the local device directly and never
+	# enters the replicated command stream. It is identical for every weapon.
+	var zooming := local_control and state != State.DEAD \
+		and Input.is_action_pressed("zoom")
+	var target_fov := zoom_fov if zooming else _base_fov
+	camera.fov = move_toward(camera.fov, target_fov, zoom_speed * delta)
+
 	if _flash_timer > 0.0:
 		_flash_timer -= delta
 		if _flash_timer <= 0.0 and _body_mat != null:

@@ -420,6 +420,8 @@ func _test_tunables(registry) -> void:
 		_check(player.jump_height == 1.6, "player tunables preserve jump height")
 		_check(player.wall_jump_height == 1.5, "player tunables preserve wall jump height")
 		_check(player.wall_jump_push == 5.0, "player tunables preserve wall jump push")
+		_check(player.zoom_fov == 50.0, "player tunables preserve the zoom FOV")
+		_check(player.zoom_speed == 120.0, "player tunables preserve the zoom speed")
 		_check(player.dodge_max_charges == 2, "player tunables preserve dodge charges")
 		_check(
 			player.dodge_sprint_blend_time == 0.15,
@@ -713,6 +715,8 @@ func _test_invalid_manifests() -> void:
 			"wall_jump_height must be > 0",
 			"wall_jump_push must be > 0",
 			"wall_jump_cooldown_time must be >= 0",
+			"zoom_fov must be < 180",
+			"zoom_speed must be > 0",
 			"min_pitch_deg must be less than max_pitch_deg",
 		]
 	)
@@ -830,6 +834,8 @@ func _write_invalid_player_tunables_resource() -> String:
 	invalid.wall_jump_height = 0.0
 	invalid.wall_jump_push = 0.0
 	invalid.wall_jump_cooldown_time = -1.0
+	invalid.zoom_fov = 180.0
+	invalid.zoom_speed = 0.0
 	invalid.min_pitch_deg = 90.0
 	invalid.max_pitch_deg = -90.0
 	var error := ResourceSaver.save(invalid, TEMP_INVALID_PLAYER_PATH)

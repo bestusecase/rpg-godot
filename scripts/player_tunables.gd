@@ -50,6 +50,10 @@ extends Resource
 ## screen while turning. The shoulder offset is applied to the arm instead.
 @export var camera_height: float = 1.65
 @export var shoulder_offset: float = 0.75
+## Field of view while the right mouse button is held.
+@export var zoom_fov: float = 50.0
+## Camera FOV change speed in degrees per second.
+@export var zoom_speed: float = 120.0
 
 @export_group("Dodge")
 @export var dodge_distance: float = 4.0

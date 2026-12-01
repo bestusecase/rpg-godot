@@ -20,6 +20,7 @@ func _enter_tree() -> void:
 	_key("swap_weapon", KEY_QUOTELEFT)
 	_key("reload", KEY_R)
 	_mouse("attack", MOUSE_BUTTON_LEFT)
+	_mouse("zoom", MOUSE_BUTTON_RIGHT)
 
 
 func _key(action: StringName, keycode: int) -> void:

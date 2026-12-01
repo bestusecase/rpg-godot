@@ -105,13 +105,15 @@ func (f *fixture) character(
 			(account_id, name, name_normalized, body_color, health,
 			 position_x, position_y, position_z, equipped_weapon_id,
 			 cooldowns_json, dodge_charges, dodge_recharge_at_ms,
-			 dodge_cooldown_at_ms, deaths, played_seconds, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 dodge_cooldown_at_ms, last_combat_at_ms, deaths, played_seconds,
+			 created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		accountID, name, normalize(name), colour, state.Health,
 		state.Position[0], state.Position[1], state.Position[2],
 		nullString(state.EquippedWeaponID), cooldowns,
 		state.DodgeCharges, state.DodgeRechargeAtMS, state.DodgeCooldownAtMS,
-		state.Deaths, state.PlayedSeconds, stamp(baseTime), stamp(baseTime),
+		state.LastCombatAtMS, state.Deaths, state.PlayedSeconds,
+		stamp(baseTime), stamp(baseTime),
 	)
 	if err != nil {
 		t.Fatalf("insert character %q: %v", name, err)
@@ -200,7 +202,7 @@ func TestEnterUsesSelectionAndEnforcesOneOnlineCharacter(t *testing.T) {
 	}
 }
 
-func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
+func TestSavePersistsDurableStateAcrossRestartAndTimeJump(t *testing.T) {
 	f := newFixture(t)
 	account := f.account(t, "reload@example.com")
 	session := f.session(t, account, "reload")
@@ -208,6 +210,7 @@ func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
 
 	entered := f.enter(t, account, session, character)
 	deadline := f.clock.Now().Add(90 * time.Second).UnixMilli()
+	lastCombat := f.clock.Now().Add(-5 * time.Second).UnixMilli()
 	state := gamesession.State{
 		Health:            42.5,
 		Position:          [3]float64{12.25, 0.05, -8.5},
@@ -216,6 +219,7 @@ func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
 		DodgeCharges:      1,
 		DodgeRechargeAtMS: deadline + 1000,
 		DodgeCooldownAtMS: deadline + 2000,
+		LastCombatAtMS:    lastCombat,
 		Deaths:            2,
 		PlayedSeconds:     91.5,
 	}
@@ -232,6 +236,12 @@ func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
 	if _, err := f.service.Leave(context.Background(), entered.Token, state); err != nil {
 		t.Fatalf("Leave() error = %v", err)
 	}
+
+	// Simulate the character being offline long enough for every stored
+	// deadline to pass. Deadlines are absolute epoch milliseconds, so the
+	// restart and the clock jump must return them unchanged rather than
+	// restarting a timer or shifting it by the offline gap.
+	f.clock.Advance(10 * time.Minute)
 	restarted := f.reopen(t)
 	rejoined, err := restarted.Enter(context.Background(), gamesession.EnterRequest{
 		AccountID: account, SessionID: session, CharacterID: character,
@@ -244,12 +254,58 @@ func TestSavePersistsDurableStateAcrossRestartAndRejoin(t *testing.T) {
 	if got.Health != 42.5 || got.Position != state.Position ||
 		got.EquippedWeaponID != "bow" || got.SkillCooldowns["evasive_shot"] != deadline ||
 		got.DodgeCharges != 1 || got.DodgeRechargeAtMS != deadline+1000 ||
-		got.DodgeCooldownAtMS != deadline+2000 || got.Deaths != 2 ||
-		got.PlayedSeconds != 91.5 {
+		got.DodgeCooldownAtMS != deadline+2000 || got.LastCombatAtMS != lastCombat ||
+		got.Deaths != 2 || got.PlayedSeconds != 91.5 {
 		t.Fatalf("reloaded state = %+v, want %+v", got, state)
 	}
 	if rejoined.Character.Name != "Ayla" || rejoined.Character.BodyColor != "#aabbcc" {
 		t.Fatalf("reloaded identity = %q/%q", rejoined.Character.Name, rejoined.Character.BodyColor)
+	}
+	// The game server, not the auth service, replays the offline rules. It
+	// receives the original absolute deadlines, which are now in the past.
+	now := f.clock.Now().UnixMilli()
+	if got.SkillCooldowns["evasive_shot"] >= now {
+		t.Fatalf("skill deadline %d did not pass during the simulated jump to %d",
+			got.SkillCooldowns["evasive_shot"], now)
+	}
+	if got.DodgeRechargeAtMS >= now || got.DodgeCooldownAtMS >= now {
+		t.Fatalf("dodge deadlines did not pass during the simulated jump: %+v", got)
+	}
+	if got.LastCombatAtMS >= now {
+		t.Fatalf("last combat time %d did not stay in the past (now %d)", got.LastCombatAtMS, now)
+	}
+
+	// Saving the replayed state after the jump keeps the absolute contract: a
+	// second restart reads back exactly what the game server wrote.
+	replayed := gamesession.State{
+		Health:            90,
+		Position:          state.Position,
+		EquippedWeaponID:  "bow",
+		SkillCooldowns:    map[string]int64{"evasive_shot": now},
+		DodgeCharges:      2,
+		DodgeRechargeAtMS: 0,
+		DodgeCooldownAtMS: 0,
+		LastCombatAtMS:    lastCombat,
+		Deaths:            got.Deaths,
+		PlayedSeconds:     got.PlayedSeconds,
+	}
+	if _, err := restarted.Leave(context.Background(), rejoined.Token, replayed); err != nil {
+		t.Fatalf("Leave() after time jump error = %v", err)
+	}
+	again := f.reopen(t)
+	f.clock.Advance(30 * time.Second)
+	final, err := again.Enter(context.Background(), gamesession.EnterRequest{
+		AccountID: account, SessionID: session, CharacterID: character,
+		Protocol: gamesession.ProtocolVersion, ServerID: "third-server",
+	})
+	if err != nil {
+		t.Fatalf("Enter() after second restart error = %v", err)
+	}
+	if final.Character.State.Health != 90 ||
+		final.Character.State.LastCombatAtMS != lastCombat ||
+		final.Character.State.SkillCooldowns["evasive_shot"] != now {
+		t.Fatalf("state after second restart = %+v, want %+v",
+			final.Character.State, replayed)
 	}
 }
 
@@ -365,6 +421,14 @@ func TestInvalidStateIsRejectedAndNothingChanges(t *testing.T) {
 			Health: 100, Position: [3]float64{0, 0, 0}, DodgeCharges: 2,
 			SkillCooldowns: map[string]int64{"Bad ID": 1},
 		},
+		"negative last combat": {
+			Health: 100, Position: [3]float64{0, 0, 0}, DodgeCharges: 2,
+			LastCombatAtMS: -1,
+		},
+		"impossible last combat": {
+			Health: 100, Position: [3]float64{0, 0, 0}, DodgeCharges: 2,
+			LastCombatAtMS: gamesession.MaxTimestampMS + 1,
+		},
 	}
 	for label, state := range cases {
 		if _, err := f.service.Save(context.Background(), entered.Token, state); !errors.Is(err, gamesession.ErrInvalidState) {
@@ -444,6 +508,116 @@ func TestUnknownStateKeysAreNotPersisted(t *testing.T) {
 				t.Fatalf("living_characters unexpectedly persists transient column %q", forbidden)
 			}
 		}
+	}
+}
+
+func TestDieArchivesExactlyOnceAndFreesTheLease(t *testing.T) {
+	f := newFixture(t)
+	account := f.account(t, "permadeath@example.com")
+	session := f.session(t, account, "permadeath")
+	character := f.character(t, account, "Ayla", "#aabbcc", defaultState())
+	entered := f.enter(t, account, session, character)
+
+	archived, err := f.service.Die(context.Background(), entered.Token, character)
+	if err != nil {
+		t.Fatalf("Die() error = %v", err)
+	}
+	if archived.Name != "Ayla" {
+		t.Fatalf("archived name = %q, want Ayla", archived.Name)
+	}
+	if !archived.DiedAt.Equal(baseTime) {
+		t.Fatalf("archived death time = %v, want %v", archived.DiedAt, baseTime)
+	}
+
+	var living int
+	if err := f.db.QueryRow(
+		`SELECT COUNT(*) FROM living_characters WHERE id = ?`, character,
+	).Scan(&living); err != nil {
+		t.Fatalf("count living character: %v", err)
+	}
+	if living != 0 {
+		t.Fatalf("living character rows = %d, want 0", living)
+	}
+	assertNoLease(t, f, account)
+
+	var (
+		name   string
+		diedAt string
+	)
+	if err := f.db.QueryRow(
+		`SELECT name, died_at FROM dead_characters WHERE character_id = ?`, character,
+	).Scan(&name, &diedAt); err != nil {
+		t.Fatalf("read dead archive: %v", err)
+	}
+	if name != "Ayla" || diedAt != stamp(baseTime) {
+		t.Fatalf("dead archive row = %q %q", name, diedAt)
+	}
+
+	// A retried death after the first commit must not add a second row, even
+	// though the run token is already consumed.
+	retried, err := f.service.Die(context.Background(), entered.Token, character)
+	if err != nil {
+		t.Fatalf("retried Die() error = %v", err)
+	}
+	if retried.Name != archived.Name || !retried.DiedAt.Equal(archived.DiedAt) {
+		t.Fatalf("retried archive = %+v, want %+v", retried, archived)
+	}
+	var archivedRows int
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM dead_characters`).Scan(&archivedRows); err != nil {
+		t.Fatalf("count dead archive: %v", err)
+	}
+	if archivedRows != 1 {
+		t.Fatalf("dead archive rows = %d, want exactly 1", archivedRows)
+	}
+
+	// The account can create a replacement because the slot is free.
+	var used int
+	if err := f.db.QueryRow(
+		`SELECT COUNT(*) FROM living_characters WHERE account_id = ?`, account,
+	).Scan(&used); err != nil {
+		t.Fatalf("count account characters: %v", err)
+	}
+	if used != 0 {
+		t.Fatalf("account living characters = %d, want 0", used)
+	}
+}
+
+func TestDieRejectsAnUnknownRunTokenAndLivingCharacter(t *testing.T) {
+	f := newFixture(t)
+	account := f.account(t, "notdead@example.com")
+	session := f.session(t, account, "notdead")
+	character := f.character(t, account, "Bran", "#112233", defaultState())
+	entered := f.enter(t, account, session, character)
+
+	if _, err := f.service.Die(
+		context.Background(), "not-a-run-token", character,
+	); !errors.Is(err, gamesession.ErrInvalidRunToken) {
+		t.Fatalf("unknown token error = %v, want ErrInvalidRunToken", err)
+	}
+	var living int
+	if err := f.db.QueryRow(
+		`SELECT COUNT(*) FROM living_characters WHERE id = ?`, character,
+	).Scan(&living); err != nil {
+		t.Fatalf("count living character: %v", err)
+	}
+	if living != 1 {
+		t.Fatalf("living character rows = %d, want 1", living)
+	}
+
+	// A valid run token cannot archive a different character.
+	if _, err := f.service.Die(
+		context.Background(), entered.Token, character+1000,
+	); err != nil {
+		t.Fatalf("Die() with a mismatched id error = %v", err)
+	}
+	var archivedID int64
+	if err := f.db.QueryRow(
+		`SELECT character_id FROM dead_characters`,
+	).Scan(&archivedID); err != nil {
+		t.Fatalf("read archived character: %v", err)
+	}
+	if archivedID != character {
+		t.Fatalf("archived character = %d, want the attached character %d", archivedID, character)
 	}
 }
 

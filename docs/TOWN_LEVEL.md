@@ -6,6 +6,13 @@ identities, and killing all fifteen enemies shows **AREA CLEARED**. Falling into
 the harbour shows **YOU DIED**. Both end screens accept `R` to restart the town
 in place without pausing or reloading the shared simulation.
 
+Online, the dedicated server owns a shared sixty-second clear countdown. Every
+client sees the same deadline, a reconnect keeps the remaining time, and the
+authored roster respawns in place at safe posts away from active players. The
+countdown and roster slots travel in the versioned town snapshot described in
+[`NETWORKING.md`](NETWORKING.md). Local play keeps the immediate AREA CLEARED
+overlay and `R` restart.
+
 Run it with `./run.sh`. The original arena remains available directly:
 
 ```sh
@@ -100,6 +107,7 @@ dies. A reset removes every summoned body and restores the initial roster.
 
 ```sh
 godot --headless --path . res://tests/town_smoke.tscn
+godot --headless --path . res://tests/town_clear_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
 godot --headless --path . res://tests/reconnect_grace_smoke.tscn
 ```
@@ -114,3 +122,9 @@ street level to both tower parapets, the absence of walkable navmesh in the
 water, AREA CLEARED on a full clear, YOU DIED after falling into the harbour,
 the zero-player headless tick/reset path, and R restarting the town
 in place without a pause.
+
+The town clear scenario runs the real `GameServer` and two real clients. It
+proves the shared one-minute deadline reaches both clients, survives a token
+reconnect without restarting, keeps the world ticking and cleared, respawns the
+current authored roster in place, keeps every respawn on valid ground away from
+active players, and round-trips the versioned deadline and enemy slots.

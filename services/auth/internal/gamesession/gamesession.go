@@ -9,10 +9,11 @@
 // is cleanly released or expires.
 //
 // Only durable gameplay state is stored: health, position, the equipped weapon
-// stable ID, absolute skill cooldown deadlines, dodge timing, and lifetime
-// metadata. Combo counters, animation phases, input buffers, velocity, and other
-// transient presentation state are intentionally not represented here. Unknown
-// state keys supplied by the game server are ignored instead of being stored.
+// stable ID, absolute skill cooldown deadlines, dodge timing, the last combat
+// time used for offline regeneration, and lifetime metadata. Combo counters,
+// animation phases, input buffers, velocity, and other transient presentation
+// state are intentionally not represented here. Unknown state keys supplied by
+// the game server are ignored instead of being stored.
 package gamesession
 
 import (
@@ -92,6 +93,7 @@ type State struct {
 	DodgeCharges      int              `json:"dodge_charges"`
 	DodgeRechargeAtMS int64            `json:"dodge_recharge_at_ms"`
 	DodgeCooldownAtMS int64            `json:"dodge_cooldown_at_ms"`
+	LastCombatAtMS    int64            `json:"last_combat_at_ms"`
 	Deaths            int64            `json:"deaths"`
 	PlayedSeconds     float64          `json:"played_seconds"`
 }
@@ -103,6 +105,13 @@ type Character struct {
 	BodyColor string
 	CreatedAt time.Time
 	State     State
+}
+
+// ArchivedCharacter is the public result of a permanent death. The archive
+// intentionally exposes only the display name and death time.
+type ArchivedCharacter struct {
+	Name   string
+	DiedAt time.Time
 }
 
 // Session is the result of a successful character entry. Token is an opaque run
@@ -276,6 +285,129 @@ func (s *Service) Leave(ctx context.Context, runToken string, state State) (Char
 		return Character{}, err
 	}
 	return s.persist(ctx, runToken, state, true)
+}
+
+// Die permanently removes the online character and inserts exactly one public
+// dead-archive record in one transaction. The active lease disappears through
+// the character foreign-key cascade, so the account slot is free immediately.
+//
+// characterID is the identity the game server had attached. It is used only to
+// make a retried death idempotent after the first transaction committed and
+// consumed the run token: the public archive already holds the receipt. A
+// retry with an unknown character id still fails authentication, so a caller
+// cannot archive a living character by guessing.
+func (s *Service) Die(
+	ctx context.Context,
+	runToken string,
+	characterID int64,
+) (ArchivedCharacter, error) {
+	now := s.clock.Now().UTC()
+	nowText := timestamp(now)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ArchivedCharacter{}, fmt.Errorf("begin character death: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	lease, err := loadLease(ctx, tx, runToken, nowText)
+	if errors.Is(err, ErrInvalidRunToken) {
+		// A lost response is retried after the first death consumed the token.
+		// The archive row is the durable receipt; return it instead of
+		// inserting a duplicate or surfacing a spurious auth failure.
+		if characterID > 0 {
+			archived, lookupErr := archivedCharacter(ctx, tx, characterID)
+			switch {
+			case lookupErr == nil:
+				return archived, nil
+			case !errors.Is(lookupErr, ErrCharacterNotFound):
+				return ArchivedCharacter{}, lookupErr
+			}
+		}
+		return ArchivedCharacter{}, ErrInvalidRunToken
+	}
+	if err != nil {
+		return ArchivedCharacter{}, err
+	}
+
+	var name string
+	err = tx.QueryRowContext(ctx, `
+		SELECT name
+		FROM living_characters
+		WHERE id = ? AND account_id = ?`,
+		lease.CharacterID, lease.AccountID,
+	).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ArchivedCharacter{}, ErrCharacterNotFound
+	}
+	if err != nil {
+		return ArchivedCharacter{}, fmt.Errorf("read dying character: %w", err)
+	}
+
+	result, err := tx.ExecContext(ctx, `
+		DELETE FROM living_characters
+		WHERE id = ? AND account_id = ?`,
+		lease.CharacterID, lease.AccountID,
+	)
+	if err != nil {
+		return ArchivedCharacter{}, fmt.Errorf("remove dead character: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return ArchivedCharacter{}, fmt.Errorf("read removed character count: %w", err)
+	}
+	if removed != 1 {
+		return ArchivedCharacter{}, ErrCharacterNotFound
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO dead_characters (name, died_at, character_id)
+		VALUES (?, ?, ?)`,
+		name, nowText, lease.CharacterID,
+	); err != nil {
+		return ArchivedCharacter{}, fmt.Errorf("archive dead character: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return ArchivedCharacter{}, fmt.Errorf("commit character death: %w", err)
+	}
+
+	s.logger.Info("character died",
+		"account_id", lease.AccountID,
+		"character_id", lease.CharacterID,
+		"name", name,
+	)
+	return ArchivedCharacter{
+		Name:   name,
+		DiedAt: now.Truncate(time.Millisecond),
+	}, nil
+}
+
+func archivedCharacter(
+	ctx context.Context, tx *sql.Tx, characterID int64,
+) (ArchivedCharacter, error) {
+	var (
+		archived ArchivedCharacter
+		diedAt   string
+	)
+	err := tx.QueryRowContext(ctx, `
+		SELECT name, died_at
+		FROM dead_characters
+		WHERE character_id = ?`,
+		characterID,
+	).Scan(&archived.Name, &diedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ArchivedCharacter{}, ErrCharacterNotFound
+	}
+	if err != nil {
+		return ArchivedCharacter{}, fmt.Errorf("read archived character: %w", err)
+	}
+	parsed, err := parseTimestamp(diedAt)
+	if err != nil {
+		return ArchivedCharacter{}, fmt.Errorf("parse archived death time: %w", err)
+	}
+	archived.DiedAt = parsed
+	return archived, nil
 }
 
 // Switch saves the outgoing character and attaches the selected one in a single
@@ -452,13 +584,14 @@ func saveTx(
 		SET health = ?, position_x = ?, position_y = ?, position_z = ?,
 		    equipped_weapon_id = ?, cooldowns_json = ?, dodge_charges = ?,
 		    dodge_recharge_at_ms = ?, dodge_cooldown_at_ms = ?,
-		    deaths = ?, played_seconds = ?, last_played_at = ?, updated_at = ?
+		    last_combat_at_ms = ?, deaths = ?, played_seconds = ?,
+		    last_played_at = ?, updated_at = ?
 		WHERE id = ? AND account_id = ?`,
 		state.Health,
 		state.Position[0], state.Position[1], state.Position[2],
 		nullableWeapon(state.EquippedWeaponID), string(cooldowns),
 		state.DodgeCharges, state.DodgeRechargeAtMS, state.DodgeCooldownAtMS,
-		state.Deaths, state.PlayedSeconds, nowText, nowText,
+		state.LastCombatAtMS, state.Deaths, state.PlayedSeconds, nowText, nowText,
 		characterID, accountID,
 	)
 	if err != nil {
@@ -520,19 +653,21 @@ func loadCharacter(
 		dodgeCharges int
 		rechargeAt   int64
 		cooldownAt   int64
+		lastCombatAt int64
 	)
 	err := tx.QueryRowContext(ctx, `
 		SELECT id, name, body_color, created_at, health,
 		       position_x, position_y, position_z, equipped_weapon_id,
 		       cooldowns_json, dodge_charges, dodge_recharge_at_ms,
-		       dodge_cooldown_at_ms, deaths, played_seconds
+		       dodge_cooldown_at_ms, last_combat_at_ms, deaths, played_seconds
 		FROM living_characters
 		WHERE id = ? AND account_id = ?`,
 		characterID, accountID,
 	).Scan(
 		&character.ID, &character.Name, &character.BodyColor, &createdAt,
 		&character.State.Health, &positionX, &positionY, &positionZ, &weapon,
-		&cooldowns, &dodgeCharges, &rechargeAt, &cooldownAt, &deaths, &played,
+		&cooldowns, &dodgeCharges, &rechargeAt, &cooldownAt, &lastCombatAt,
+		&deaths, &played,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Character{}, ErrCharacterNotFound
@@ -559,6 +694,7 @@ func loadCharacter(
 	character.State.DodgeCharges = dodgeCharges
 	character.State.DodgeRechargeAtMS = rechargeAt
 	character.State.DodgeCooldownAtMS = cooldownAt
+	character.State.LastCombatAtMS = lastCombatAt
 	character.State.Deaths = deaths
 	character.State.PlayedSeconds = played
 	return character, nil
@@ -593,6 +729,9 @@ func ValidateState(state State) error {
 	if state.DodgeRechargeAtMS < 0 || state.DodgeRechargeAtMS > MaxTimestampMS ||
 		state.DodgeCooldownAtMS < 0 || state.DodgeCooldownAtMS > MaxTimestampMS {
 		return fmt.Errorf("%w: dodge timing", ErrInvalidState)
+	}
+	if state.LastCombatAtMS < 0 || state.LastCombatAtMS > MaxTimestampMS {
+		return fmt.Errorf("%w: last combat time", ErrInvalidState)
 	}
 	if state.Deaths < 0 || state.Deaths > MaxDeaths {
 		return fmt.Errorf("%w: deaths", ErrInvalidState)

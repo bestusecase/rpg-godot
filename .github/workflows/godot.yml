@@ -69,6 +69,13 @@ jobs:
           grep -q "TOWN SMOKE: PASS" town-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" town-smoke.log
 
+      - name: Town clear and timed respawn scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/town_clear_smoke.tscn 2>&1 | tee town-clear-smoke.log
+          grep -q "TOWN CLEAR SMOKE: PASS" town-clear-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" town-clear-smoke.log
+
       - name: Combat smoke scenario
         run: |
           set -o pipefail
@@ -159,6 +166,13 @@ jobs:
           grep -q "RECONNECT GRACE SMOKE: PASS" reconnect-grace-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" reconnect-grace-smoke.log
 
+      - name: Character persistence and offline progression scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/character_persistence_smoke.tscn 2>&1 | tee character-persistence-smoke.log
+          grep -q "CHARACTER PERSISTENCE SMOKE: PASS" character-persistence-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" character-persistence-smoke.log
+
       - name: Loadout smoke scenario
         run: |
           set -o pipefail
@@ -217,6 +231,7 @@ jobs:
           name: godot-smoke-logs-${{ github.run_number }}
           path: |
             town-smoke.log
+            town-clear-smoke.log
             combat-smoke.log
             hit-zone-smoke.log
             handoff-smoke.log
@@ -229,6 +244,7 @@ jobs:
             loadout-smoke.log
             death-flow-smoke.log
             reconnect-grace-smoke.log
+            character-persistence-smoke.log
             linux-server-start.log
             build/wss-harness/*.log
           if-no-files-found: ignore

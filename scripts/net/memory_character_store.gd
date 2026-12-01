@@ -17,12 +17,17 @@ var enter_calls := 0
 var save_calls := 0
 var switch_calls := 0
 var leave_calls := 0
+var death_calls := 0
 
 var characters: Dictionary = {}
 var selected: Dictionary = {}
 var game_tokens: Dictionary = {}
 var run_tokens: Dictionary = {}
 var online: Dictionary = {}
+## Public dead archive, newest last. Deaths only: manual deletion never calls
+## `death`, so it never appears here.
+var dead_archive: Array = []
+var dead_by_character: Dictionary = {}
 
 var _next_token := 1
 
@@ -71,6 +76,14 @@ func get_character(character_id: int) -> Dictionary:
 	if typeof(record) != TYPE_DICTIONARY:
 		return {}
 	return (record as Dictionary).duplicate(true)
+
+
+func get_dead_archive() -> Array:
+	return dead_archive.duplicate(true)
+
+
+func has_dead_archive_record(character_id: int) -> bool:
+	return dead_by_character.has(character_id)
 
 
 func is_online(account_id: int) -> bool:
@@ -188,6 +201,56 @@ func leave(run_token: String, state: Dictionary) -> Dictionary:
 	}
 
 
+## Permanently removes the attached living character and appends exactly one
+## public archive record. Retried requests for the same character return the
+## existing record instead of creating a duplicate.
+func death(run_token: String, character_id: int) -> Dictionary:
+	death_calls += 1
+	var lease := _lease(run_token)
+	if lease.is_empty():
+		if dead_by_character.has(character_id):
+			return {"ok": true, "character": dead_by_character[character_id].duplicate(true)}
+		return _failure("invalid_game_token", "game session is invalid or expired")
+
+	var dying_id := int(lease.get("character_id", 0))
+	var record: Variant = characters.get(dying_id)
+	if typeof(record) != TYPE_DICTIONARY:
+		if dead_by_character.has(dying_id):
+			return {"ok": true, "character": dead_by_character[dying_id].duplicate(true)}
+		return _failure("character_not_found", "character not found")
+	var archived := {
+		"id": dying_id,
+		"name": str(record.get("name", "")),
+		"died_at": _timestamp_now(),
+	}
+	characters.erase(dying_id)
+	if int(selected.get(int(lease.get("account_id", 0)), 0)) == dying_id:
+		selected.erase(int(lease.get("account_id", 0)))
+	var account_id := int(lease.get("account_id", 0))
+	if online.get(account_id, "") == run_token:
+		online.erase(account_id)
+	run_tokens.erase(run_token)
+	dead_by_character[dying_id] = archived
+	dead_archive.append(archived.duplicate(true))
+	_trim_dead_archive()
+	return {"ok": true, "character": archived.duplicate(true)}
+
+
+## Keeps the public archive bounded at fifty, matching the auth schema trigger.
+func _trim_dead_archive() -> void:
+	while dead_archive.size() > 50:
+		var evicted: Dictionary = dead_archive.pop_front()
+		var evicted_id := int(evicted.get("id", 0))
+		if evicted_id > 0:
+			dead_by_character.erase(evicted_id)
+
+
+func _timestamp_now() -> String:
+	return Time.get_datetime_string_from_unix_time(
+		int(Time.get_unix_time_from_system()), false
+	) + "Z"
+
+
 func describe() -> Dictionary:
 	return {
 		"kind": "memory",
@@ -198,6 +261,8 @@ func describe() -> Dictionary:
 		"save_calls": save_calls,
 		"switch_calls": switch_calls,
 		"leave_calls": leave_calls,
+		"death_calls": death_calls,
+		"dead_archive": dead_archive.size(),
 	}
 
 

@@ -72,6 +72,14 @@ func _ready() -> void:
 	print("CLIENT READY ", JSON.stringify({"url": connect_url}))
 
 
+func _process(_delta: float) -> void:
+	if client == null or hud == null:
+		return
+	hud.set_town_countdown(
+		client.get_town_countdown_ms(), client.is_town_countdown()
+	)
+
+
 func _on_joined(welcome: Dictionary) -> void:
 	print(
 		"CLIENT JOINED ",
@@ -111,9 +119,9 @@ func _on_prediction_updated(_state: Dictionary) -> void:
 	pass
 
 
-## Only the dying client receives this. A playable client shows its temporary
-## death menu here; the headless shell prints the event and keeps the connection
-## alive so the town and teammates continue without interruption.
+## Only the dying client receives this. A playable client returns to its
+## character menu here; the headless shell prints the event and keeps the
+## connection alive so the town and teammates continue without interruption.
 func _on_player_death(event: Dictionary) -> void:
 	print(
 		"CLIENT PLAYER DEATH ",
@@ -121,6 +129,7 @@ func _on_player_death(event: Dictionary) -> void:
 			"death_id": event.get("death_id", 0),
 			"cause": event.get("cause", ""),
 			"can_respawn": event.get("can_respawn", false),
+			"archived": event.get("archived", false),
 		})
 	)
 

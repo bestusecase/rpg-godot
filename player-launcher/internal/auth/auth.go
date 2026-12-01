@@ -128,6 +128,13 @@ type CharacterDeleteResult struct {
 	Message    string
 }
 
+// DeadCharacter is one public dead-archive record. The archive exposes only a
+// display name and death time.
+type DeadCharacter struct {
+	Name   string
+	DiedAt time.Time
+}
+
 // APIError is a non-2xx response. Status is the service's stable status string
 // such as "rejected" or "rate_limited".
 type APIError struct {
@@ -395,6 +402,28 @@ func (c *Client) ListCharacters(ctx context.Context, token string) (CharacterLis
 	return list, nil
 }
 
+// Archive returns the public dead archive, newest death first. The endpoint
+// needs no session because it exposes only names and death times.
+func (c *Client) Archive(ctx context.Context) ([]DeadCharacter, error) {
+	var wire struct {
+		Status     string              `json:"status"`
+		Characters []deadCharacterWire `json:"characters"`
+		Limit      int                 `json:"limit"`
+	}
+	if err := c.post(ctx, "/api/v1/archive/list", struct{}{}, &wire); err != nil {
+		return nil, err
+	}
+	archive := make([]DeadCharacter, 0, len(wire.Characters))
+	for _, item := range wire.Characters {
+		diedAt, err := parseTimestamp(item.DiedAt)
+		if err != nil {
+			return nil, fmt.Errorf("decode character death time: %w", err)
+		}
+		archive = append(archive, DeadCharacter{Name: item.Name, DiedAt: diedAt})
+	}
+	return archive, nil
+}
+
 // CreateCharacter adds a living character with the given display name and body
 // colour. The service validates both values and returns a stable error status.
 func (c *Client) CreateCharacter(ctx context.Context, token, name, bodyColor string) (Character, error) {
@@ -453,6 +482,11 @@ type characterWire struct {
 	Name      string `json:"name"`
 	BodyColor string `json:"body_color"`
 	CreatedAt string `json:"created_at"`
+}
+
+type deadCharacterWire struct {
+	Name   string `json:"name"`
+	DiedAt string `json:"died_at"`
 }
 
 func (w characterWire) decode() (Character, error) {

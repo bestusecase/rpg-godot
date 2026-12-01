@@ -12,7 +12,8 @@ extends the same authority to basic bow arrows: the server owns the projectile
 actor, travel, cover, first hit, damage, and per-weapon cooldowns, while clients
 render smooth tracers and reconcile presentation-only hit feedback.
 Authenticated character entry and durable state persistence land in issue #95;
-issue #89 adds the disconnect grace window and single-use ephemeral reconnect.
+issue #89 adds the disconnect grace window and single-use ephemeral reconnect;
+issue #96 replays offline progression from absolute server-time timestamps.
 
 ## Modes
 
@@ -158,11 +159,17 @@ Durable state is deliberately narrow:
  "skill_cooldowns":{"evasive_shot":1796114833307},
  "dodge_charges":1,"dodge_recharge_at_ms":1796114828307,
  "dodge_cooldown_at_ms":1796114825507,
+ "last_combat_at_ms":1796114800000,
  "deaths":4,"played_seconds":321.5}
 ```
 
 Cooldown, dodge-recharge, and dodge-gate values are absolute Unix-millisecond
 deadlines, so a restart resumes the same timer instead of restarting it.
+`last_combat_at_ms` records the absolute instant of the last hit dealt or taken;
+the server replays the out-of-combat delay and rate from it when the character
+is restored (see [Offline progression](#offline-progression)). A zero value
+means the row predates that field, so no offline regeneration is invented for
+it.
 `position` is the authoritative body position; the client can never supply one.
 Lifetime metadata (`deaths`, `played_seconds`, and the account's `created_at`)
 accumulates from a saved baseline, so repeated saves do not double-count.
@@ -200,20 +207,24 @@ untouched and reports `ok:false` with a stable `code`.
 Migration `006_character_game_state.sql` adds durable columns to
 `living_characters` (`deaths`, `played_seconds`, `dodge_recharge_at_ms`,
 `dodge_cooldown_at_ms`, `last_played_at`) and the
-`active_game_characters` lease table. `account_id` is the primary key there, so
-the one-online-character rule is a database invariant as well as a service
-check. A lease row carries the hashed run token, the issuing session, the game
-server identity, the accepted protocol, and an absolute expiry. Enter replaces
-an expired lease; save renews it; leave deletes it.
+`active_game_characters` lease table. Migration `007_offline_progression.sql`
+adds `last_combat_at_ms` for offline health regeneration. `account_id` is the
+primary key of the lease table, so the one-online-character rule is a database
+invariant as well as a service check. A lease row carries the hashed run token,
+the issuing session, the game server identity, the accepted protocol, and an
+absolute expiry. Enter replaces an expired lease; save renews it; leave deletes
+it.
 
 ### Protocol compatibility
 
 The wire protocol stays at version 1. The hello gains optional `game_token`,
 `character_id`, and `reconnect_token`; `welcome` gains an optional `character`
 identity object plus optional `reconnect_token` / `reconnect_grace_ms`;
-`actor_event` spawn gains an optional `rejoin:true` marker. Offline harnesses and
-protocol-1 clients that do not send or read the optional fields behave exactly
-as before.
+`actor_event` spawn gains an optional `rejoin:true` marker. The durable `state`
+object gains optional `last_combat_at_ms`; a store that predates it returns
+zero, which means "unknown", never a retroactive regeneration. Offline harnesses
+and protocol-1 clients that do not send or read the optional fields behave
+exactly as before.
 
 ## Disconnect grace and ephemeral reconnect
 
@@ -270,6 +281,52 @@ ten-second expiry and the unsafe-position fallback:
 godot --headless --path . res://tests/reconnect_grace_smoke.tscn
 ```
 
+## Offline progression
+
+Durable timers keep expiring while the character is offline. Every deadline in
+the durable state is an absolute Unix-epoch millisecond value, and the server
+builds them from `ServerClock` (system time, injectable in tests), never from
+`Time.get_ticks_msec()`. A process restart therefore cannot reset or shift a
+cooldown, a dodge charge, or the out-of-combat timer; only the frequently
+changing in-process cadences (handshake, reconnect grace, autosave, playtime)
+use the monotonic tick clock.
+
+When a character is restored — a fresh authenticated entry, an entry after a
+server restart, or a token-authenticated reconnect inside the grace window —
+`apply_persistent_state` replays the gap up to the current server time:
+
+- **Skill cooldowns** keep the stored deadline. `remaining = deadline - now`;
+  an expired deadline becomes zero and never starts a new cooldown.
+- **Dodge charges** treat `dodge_recharge_at_ms` as the completion time of the
+  next charge. Once that deadline has passed, the character has earned one
+  charge plus one for every further full `dodge_charge_time` interval in the
+  gap, capped at the maximum. No charge can be spent while offline, so a long
+  absence fills the whole bar instead of granting a single charge.
+- **The post-dodge gate** (`dodge_cooldown_at_ms`) expires the same way.
+- **Health** regenerates under the same rules as live play: after
+  `regen_delay` seconds without a hit dealt or taken, restore
+  `regen_per_second` for the remaining gap, capped at `max_health`. Both values
+  come from the character's validated player tunables, not a server-side copy.
+  The live out-of-combat timer resumes at the delay boundary, so regeneration
+  continues from the spawn frame instead of restarting a fresh ten-second wait.
+- A zero or missing `last_combat_at_ms` (a pre-#96 row) and a non-positive
+  health value never regenerate: no time is invented and a death record is not
+  turned into health. Permanent death removes the living row entirely, so the
+  death path is excluded by construction.
+
+The auth service only stores and validates the absolute fields; it does not
+reinterpret them. This keeps the gameplay rule (delay, rate, charge interval)
+with the same tunables that run live play.
+
+The standalone server can be restarted against the same store, and tests inject
+a `ServerClock` to jump time forward. Go tests cover persistence and restart
+around a simulated jump; the Godot scenarios cover the observable rules:
+
+```sh
+godot --headless --path . res://tests/character_persistence_smoke.tscn
+godot --headless --path . res://tests/reconnect_grace_smoke.tscn
+```
+
 ## Channels
 
 WebSocket runs on TCP, so every frame is ordered and reliable at the transport
@@ -278,9 +335,8 @@ layer. Channels are an application contract:
 - **`reliable`** — handshake, welcome, rejection, full `world_state` on join,
   join/leave `lifecycle` events (`player_joined`, `player_left`),
   `actor_event` spawn/death/despawn events, authoritative `combat_event`
-  messages, and the per-player temporary-death `player_death` /
-  `player_respawned` replies. The receiver processes every message in order and
-  never drops one.
+  messages, and the per-player permanent-death `player_death` event. The
+  receiver processes every message in order and never drops one.
 - **`state`** — 20 Hz snapshots of all actors, the authoritative simulation
   tick, enemy count, and run outcome. Every snapshot carries a monotonically
   increasing `seq`.
@@ -348,7 +404,9 @@ reliable full-world message to the joining client:
 ```json
 {"t":"world_state","ch":"reliable","seq":42,"tick":3000,
  "players":[{"slot":2,"actor_id":18,"pos":[...],"health":100.0,"alive":true}],
- "actors":[...],"enemies_alive":13,"ended":false}
+ "actors":[...],"enemies_alive":15,"ended":false,
+ "town":{"version":1,"phase":"active","respawn_at_ms":0,
+         "server_now_ms":1796114773307,"enemies":[...]}}
 ```
 
 `seq` is the current snapshot sequence. The client replaces its actor set from
@@ -376,12 +434,12 @@ Spawn, death, and despawn are reliable `actor_event` messages:
   death time rather than waiting for a later registry poll. The actor remains
   in snapshots (with `alive:false`) until despawn so late state cannot
   resurrect it.
-- A player death uses the per-player temporary flow below instead: every client
+- A player death uses the per-player permanent flow below instead: every client
   receives a `despawn` for the dead player, while only the dying connection
   receives the `player_death` menu event. No player `death` actor event is
   broadcast.
 - `despawn` is sent when an actor leaves the world: an arrow hits or expires, a
-  storm ends, an enemy corpse is freed, a player dies temporarily, or a player
+  storm ends, an enemy corpse is freed, a player dies permanently, or a player
   disconnects.
 
 The existing `lifecycle` `player_joined`/`player_left` messages remain for
@@ -433,63 +491,62 @@ Swing, damage, and death are reliable `combat_event` messages:
   existing clients, and no new field is required in `hello`, `welcome`, or a
   snapshot.
 
-## Per-player temporary death and respawn
+## Per-player permanent death and the dead archive
 
-Issue #88 makes death a per-player event. Combat damage or the town harbour kill
-plane kills only the player that was hit or fell; the town and every other
-player keep simulating on the same scene, with no pause, world reload, reset, or
-run-wide overlay. The dedicated server disables the local "last player dies"
-run outcome when it takes ownership of the simulation.
+Issue #88 makes death a per-player event; issue #97 makes it permanent. Combat
+damage or the town harbour kill plane kills only the player that was hit or
+fell. The town and every other player keep simulating on the same scene, with no
+pause, world reload, reset, or run-wide overlay. The dedicated server disables
+the local "last player dies" run outcome when it takes ownership.
 
 When the authoritative body dies, the server:
 
-1. captures that character's durable state and keeps its session, slot, online
-   lease, and attached character alive,
-2. removes the dead actor with a reliable `actor_event` `despawn` to every
-   client, and
+1. removes the dead actor with a reliable `actor_event` `despawn` to every
+   client,
+2. calls the auth service's `POST /api/v1/game/death` with the character's run
+   token. One database transaction deletes the living character, releases its
+   online lease through the foreign-key cascade, and inserts exactly one row
+   into `dead_characters` (`name` and `died_at` only), and
 3. sends one `player_death` menu message to the dying connection only.
 
 No reliable `death` actor event is broadcast for a player death. Other clients
 therefore update their actor set without receiving a death UI or an
-interruption, and a dying client is the only one that sees the menu:
+interruption, and only the dead player is sent back to the character menu:
 
 ```json
 {"t":"player_death","ch":"reliable","death_id":3,
  "actor_id":19,"slot":0,"cause":"harbour",
  "character":{"id":101,"name":"Ayla","body_color":"#aabbcc"},
- "can_respawn":true,"can_switch":true}
+ "can_respawn":false,"can_switch":false,"archived":true}
 ```
 
 `cause` is `combat` or `harbour`; `death_id` is server-monotonic, so a replayed
-menu event is ignored. The client's actor is already gone from its registry
-because the reliable despawn precedes the menu.
+menu event is ignored. `archived` reports whether the one archive transaction
+committed. The client's actor is already gone from its registry because the
+reliable despawn precedes the menu. There is no respawn: the dead character no
+longer exists in the roster, so a fresh game token cannot rejoin it, and a
+stale `respawn` request is refused with `ok:false` and `code:"permanent_death"`.
+Disconnecting from the menu never saves or resurrects the character.
 
-The dying client may ask for a temporary respawn:
+A retried death request is idempotent. The internal archive row keeps the
+character id, so a lost HTTP response returns the existing public record instead
+of inserting a duplicate; a retry cannot archive a character that is still
+living. The archive is global, newest first, and capped at fifty: inserting the
+fifty-first record deletes the oldest in the same transaction and statement.
+Roster deletion is unrelated and still never writes an archive row.
+
+The archive is public and read with `POST /api/v1/archive/list` (no session).
+It returns only names and death times:
 
 ```json
-{"t":"respawn","ch":"reliable"}
-{"t":"player_respawned","ch":"reliable","ok":true,
- "actor_id":24,"slot":0,"position":[44.0,0.05,14.0],
- "character":{"id":101,"name":"Ayla","body_color":"#aabbcc"}}
+{"status":"ok","limit":50,
+ "characters":[{"name":"Ayla","died_at":"2026-03-01T10:00:00Z"}]}
 ```
 
-The server owns the placement: it respawns at the slot's safe spawn point,
-restores a living health value, and assigns a fresh stable `actor_id` (IDs are
-never reused). The successful reply is followed by a fresh `world_state` for the
-respawning client, and other clients receive the reliable `spawn` for its new
-actor. A failure reports `ok:false` with a stable `code` such as `not_dead` or
-`server_full`.
-
-While dead, the existing `character_switch` path also works: the outgoing dead
-character is saved, the selected living character is attached atomically, and
-neither character is archived or deleted. Disconnecting from the death menu
-saves the character and releases its lease exactly like any other clean leave,
-so a fresh launcher token can rejoin the same living character. Permanent death,
-the dead archive, and automatic respawn without the menu remain follow-up work.
-
-These message types, the `respawn` request, and the actor-despawn behaviour are
-additive within protocol 1. A client that does not know them ignores the new
-types and keeps its existing actor-event handling.
+The launcher exposes the same list with
+`player-launcher character archive`. The message and endpoint additions stay
+inside protocol 1; a client that does not know `archived` ignores it and keeps
+its existing actor-event handling.
 
 ## Authoritative bow projectiles
 
@@ -535,10 +592,10 @@ draws one tracer per arrow actor; prediction never applies damage.
 
 Lifecycle is explicit: an arrow unregisters and emits one reliable `despawn` on
 its first hit, on its three-second expiry, or when the owning connection
-disconnects. A temporary player death (#88) does not cut the shot short: the
-arrow is world-owned and finishes its flight, but a disconnect or character
-switch retires it. Late joiners receive live arrows in the normal `world_state`
-actor set.
+disconnects. A player death (#88/#97) does not cut the shot short: the arrow is
+world-owned and finishes its flight, but a disconnect or character switch
+retires it. Late joiners receive live arrows in the normal `world_state` actor
+set.
 
 The focused two-client scenario covers shared first-hit damage and death, cover
 blocking with predicted-feedback correction, authoritative skill cooldowns,
@@ -572,22 +629,72 @@ The in-process acceptance test drives two real clients through this contract:
 godot --headless --path . res://tests/shared_melee_smoke.tscn
 ```
 
-The per-player death scenario drives two authenticated clients through combat
-and harbour deaths, the dying-client-only menu, live snapshots for the
-survivor, server-owned respawn placement, rejoin, and a temporary replacement
-character:
+The permanent-death scenario drives two authenticated clients through a combat
+death and proves that the living character is removed, exactly one archive row
+with its name and death time is written, only the dying client receives the
+menu, a respawn is refused, the archived character cannot rejoin, and the
+surviving client and town keep ticking and moving:
 
 ```sh
 godot --headless --path . res://tests/death_flow_smoke.tscn
 ```
 
 
+## Town clear and timed respawn
+
+Issue #90 makes the cleared town a shared, server-owned timeline. When the last
+living enemy dies, the server starts exactly one sixty-second countdown. The
+world keeps ticking and the town stays empty during that minute; there is no
+scene reload, no simulation reset, and no world pause. When the deadline
+expires, the authored roster respawns in place.
+
+The deadline is an absolute Unix-millisecond timestamp from `ServerClock`, not
+a per-connection timer. A client that disconnects and reconnects during the
+countdown receives the original `respawn_at_ms` in its first `world_state`, so
+the clock never restarts and the remaining time is shared by every client.
+SQLite/restart persistence is deliberately phase two; this ticket keeps the
+timeline in server memory while the server process runs.
+
+The versioned town snapshot is additive within protocol 1. It is embedded as
+the optional `town` field in every `world_state` and `snapshot`, and is also
+sent as a reliable `town_state` transition when the countdown starts and when
+the roster respawns:
+
+```json
+{"t":"town_state","ch":"reliable","version":1,"phase":"countdown",
+ "respawn_at_ms":1796114833307,"server_now_ms":1796114773307,
+ "enemies":[
+   {"slot":0,"content_id":"summoner","post":[8.0,0.05,1.0],
+    "alive":false},
+   {"slot":1,"content_id":"grunt","post":[3.0,0.05,-2.0],
+    "alive":true,"actor_id":31,"pos":[4.2,0.05,-1.1]}
+ ]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Town snapshot schema version; currently `1`. |
+| `phase` | `active` or `countdown`. |
+| `respawn_at_ms` | Absolute server deadline, or `0` while active. |
+| `server_now_ms` | Server time at snapshot creation, used for display and latency-independent remaining time. |
+| `enemies` | One entry per authored roster slot. `slot` is the stable roster index, never a node identity. `content_id` is the validated archetype ID, `post` is the authored spawn point, and live slots add `actor_id` and `pos`. |
+
+The roster is captured from the level's initial spawn pass, so it is the
+current content-driven roster (fifteen enemies across plaza, market, docks, and
+fields) rather than a hard-coded count. Summoned minions and later test spawns
+are not part of the respawn plan. Each slot keeps its authored post when that
+post is still safe. If an active player or an earlier respawn occupies it, the
+server searches deterministic navmesh rings for a valid nearby point on solid
+ground, outside every active player's minimum distance and clear of the other
+respawned enemies.
+
 ## Snapshots
 
 Every 20 Hz snapshot keeps the legacy `players`, `enemies_alive`, `ended`,
 `seq`, and `tick` fields and adds an `actors` array with one record per live
 replicated actor. `players` entries also carry `actor_id` alongside `slot`,
-`pos`, `health`, and `alive`.
+`pos`, `health`, and `alive`. The optional `town` field is the versioned town
+snapshot described above.
 
 Snapshots are the frequent-state channel. Reliable actor events are always sent
 before the snapshot that reflects them. A client applies a snapshot only when
@@ -721,6 +828,7 @@ local HUD never lags its own input.
 | Active characters | 4 | Sessions plus reconnect reservations counted before spawn; the fifth gets `server_full`. |
 | Online characters per account | 1 | Auth database primary key plus service check; second entry gets `character_online`. |
 | Disconnect grace | 10 s | Slot, actor ID, durable state, and lease reserved; a token-authenticated resume restores them, expiry releases them. |
+| Offline progression | absolute epoch ms | Cooldown, dodge, and last-combat deadlines resume across restart and offline gaps; health replays the live out-of-combat delay and rate. |
 | Reconnect token | 32 bytes, single use | Only the SHA-256 hash is stored; sent once in `welcome`, never logged or persisted. |
 | Message size | 16 KiB | WebSocket inbound buffer closes with code 1009; the parser also checks. |
 | Handshake deadline | 5 s default | Pending connection is rejected and closed. |
@@ -750,7 +858,9 @@ durable state, and online lease stay reserved for a token-authenticated resume
 If no reconnect arrives, the server saves again, releases the lease, retires the
 actor ID, and frees the slot. A server process that dies without releasing a
 lease leaves at most the two-minute lease window; after that the next entry
-replaces it.
+replaces it. Durable deadlines are absolute server time, so neither the grace
+nor a restart pauses cooldowns, dodge charges, or offline health regeneration
+(see [Offline progression](#offline-progression)).
 
 Offline/development servers without `--auth-url` keep the pre-#95 lifecycle:
 they create an unpersisted character per accepted handshake and reserve its
@@ -837,9 +947,8 @@ godot --headless --path . res://tests/reconnect_grace_smoke.tscn
 ## Out of scope
 
 - Party/social features beyond the teammate presence roster.
-- Session refresh inside a running game and the dead archive.
-- Permanent character death, dead-character archiving, and automatic respawn
-  without the temporary death menu.
+- Session refresh inside a running game.
+- Automatic respawn or reincarnation without returning to the character menu.
 - Public Caddy configuration, VPS deployment, systemd, and monitoring.
 - Rendering a full 3D client world; the client mode exposes prediction and
   presence data to presentation while the headless harness proves the paths.

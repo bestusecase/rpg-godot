@@ -72,9 +72,11 @@ class Connection:
 	var save_pending := false
 	var switch_pending := false
 	var session_deaths := 0
-	# Temporary per-player death. The connection keeps its character and slot
-	# while the dead body is gone; the dying client alone receives the death
-	# menu and may request respawn or switch a living replacement.
+	# Permanent per-player death. The character is removed from the living
+	# roster and archived; the dead body is gone while the dying client alone
+	# receives the menu. The lease is already released, so no later save,
+	# leave, or reconnect can resurrect the character.
+	var character_dead := false
 	var awaiting_respawn := false
 	var death_state: Dictionary = {}
 	var death_captured_ms := 0
@@ -115,6 +117,11 @@ class ReconnectReservation:
 ## shorten it to keep persistence scenarios fast.
 @export var reconnect_grace_ms := NetProtocol.RECONNECT_GRACE_MS
 
+## Shared clear deadline. The town stays empty for this long after the last
+## living enemy dies, then the authored roster respawns in place. The deadline
+## is absolute server time, so a client reconnect never restarts it.
+@export var town_clear_respawn_ms := NetProtocol.TOWN_CLEAR_RESPAWN_MS
+
 ## The server ticks the existing LevelSimulation. A town server supplies the
 ## concrete level; a bare GameServer without a simulation rejects character
 ## entry instead of inventing a second world.
@@ -125,6 +132,13 @@ var simulation: LevelSimulation = null
 ## store before any slot or body exists. A null store keeps the offline/dev
 ## behaviour where existing harness clients join without an account.
 var character_store: CharacterStore = null
+
+## Absolute server-time source for durable deadlines and offline progression.
+## Durable timestamps are Unix-epoch milliseconds so they survive a restart;
+## connection cadence and the reconnect grace keep using the monotonic tick
+## clock. Tests inject their own instance and advance it to simulate a time
+## jump without sleeping.
+var clock := ServerClock.new()
 
 ## Stable identity for this game server process. Stored with the online lease
 ## for operator diagnostics; it is not a security boundary.
@@ -176,6 +190,7 @@ var _metrics := {
 	"projectile_shots": 0,
 	"projectile_despawns": 0,
 	"player_deaths": 0,
+	"character_deaths": 0,
 	"player_respawns": 0,
 	"reconnect_reservations": 0,
 	"reconnect_resumes": 0,
@@ -183,6 +198,9 @@ var _metrics := {
 	"reconnect_rejections": 0,
 	"reconnect_position_fallbacks": 0,
 	"reconnect_identity_fallbacks": 0,
+	"town_clear_countdowns": 0,
+	"town_clear_respawns": 0,
+	"town_enemies_respawned": 0,
 }
 
 ## Disconnect grace reservations keyed by reconnect-token hash, plus a slot
@@ -198,6 +216,12 @@ var _swing_ids: Dictionary = {}
 ## bookkeeping uses `combat`; this labels the temporary-death flow and lets a
 ## client reject a replayed menu event.
 var _player_death_seq := 0
+
+## Shared town timeline. The deadline is absolute Unix-epoch milliseconds from
+## `clock`; there is deliberately no per-connection timer.
+var _town_phase := NetProtocol.TOWN_PHASE_ACTIVE
+var _town_respawn_at_ms := 0
+var _town_clear_count := 0
 
 
 func _ready() -> void:
@@ -226,6 +250,9 @@ func start(config: Dictionary = {}) -> Error:
 	tls_key_path = str(config.get("tls_key", tls_key_path))
 	reconnect_grace_ms = maxi(
 		0, int(config.get("reconnect_grace_ms", reconnect_grace_ms))
+	)
+	town_clear_respawn_ms = maxi(
+		0, int(config.get("town_clear_respawn_ms", town_clear_respawn_ms))
 	)
 	if config.has("server_id"):
 		server_id = str(config["server_id"])
@@ -297,6 +324,9 @@ func _physics_process(delta: float) -> void:
 	# A reservation that reaches its deadline is removed before snapshots are
 	# built, so the retired actor can never leak back into world state.
 	_expire_reconnect_reservations(Time.get_ticks_msec())
+	# Respawn the cleared town in place before actor discovery, so the new
+	# roster spawns are announced in the same tick.
+	_tick_town_clear()
 	# Pick up actors spawned by the simulation before building this tick's
 	# snapshot, and announce every reliable spawn/death/despawn first.
 	_sync_actors()
@@ -564,6 +594,7 @@ func _resume_character(
 	connection.session_deaths = 0
 	connection.entered_ms = now
 	connection.last_save_ms = now
+	connection.character_dead = false
 	connection.awaiting_respawn = false
 	connection.death_state = {}
 	connection.death_captured_ms = 0
@@ -851,7 +882,7 @@ func _spawn_character_body(
 		body.apply_persistent_state(
 			CharacterStore.whitelist_state(stored),
 			simulation.content,
-			Time.get_ticks_msec()
+			clock.now_ms()
 		)
 		connection.entered_ms = Time.get_ticks_msec()
 		connection.last_save_ms = connection.entered_ms
@@ -972,11 +1003,13 @@ func _capture_character_state(connection: Connection) -> Dictionary:
 	var base: Dictionary = CharacterStore.whitelist_state(
 		(connection.character.get("state", {}) as Dictionary)
 	)
+	# Lifetime playtime is a process-local delta and keeps the monotonic clock.
 	var now := Time.get_ticks_msec()
 	var state := base
 	var body: PlayerCharacter = connection.body
 	if body != null and is_instance_valid(body):
-		state = body.capture_persistent_state(now)
+		# Durable deadlines are absolute server time, never process uptime.
+		state = body.capture_persistent_state(clock.now_ms())
 		state["deaths"] = int(base.get("deaths", 0)) + connection.session_deaths
 		state["played_seconds"] = (
 			float(base.get("played_seconds", 0.0))
@@ -1059,6 +1092,12 @@ func _save_character(connection: Connection, explicit: bool) -> void:
 ## Saves the outgoing body and attaches the selected character atomically in the
 ## store. The local body is replaced only after the store reports success.
 func _switch_character(connection: Connection, character_id: int) -> void:
+	if connection.character_dead:
+		_send(connection, NetProtocol.character_switched(
+			false, {}, -1, -1, "permanent_death",
+			"this character has died permanently; return to the character menu"
+		))
+		return
 	if character_store == null or connection.run_token.is_empty():
 		_send(connection, NetProtocol.character_switched(
 			false, {}, -1, -1, "character_persistence_unavailable",
@@ -1108,6 +1147,7 @@ func _switch_character(connection: Connection, character_id: int) -> void:
 	connection.character_id = int(connection.character.get("id", character_id))
 	connection.name = str(connection.character.get("name", connection.name))
 	connection.session_deaths = 0
+	connection.character_dead = false
 	connection.awaiting_respawn = false
 	connection.death_state = {}
 	connection.death_captured_ms = 0
@@ -1183,7 +1223,8 @@ func _build_snapshot(input_acks: Dictionary = {}) -> Dictionary:
 		simulation.enemies_alive,
 		simulation.ended,
 		actors.records(),
-		input_acks
+		input_acks,
+		_build_town_snapshot()
 	)
 
 
@@ -1194,8 +1235,112 @@ func _build_world_state() -> Dictionary:
 		_build_player_records(),
 		actors.records(),
 		simulation.enemies_alive,
-		simulation.ended
+		simulation.ended,
+		_build_town_snapshot()
 	)
+
+
+## Versioned shared town state: the current clear phase, the absolute respawn
+## deadline, and one entry per authored roster slot. Enemy node names stay
+## server-local; the wire uses the stable slot index and content ID.
+func _build_town_snapshot() -> Dictionary:
+	var slots: Array = []
+	for spec in simulation.get_enemy_roster():
+		var slot_index := int(spec.get("slot", slots.size()))
+		var content_id := str(spec.get("content_id", ""))
+		var post: Vector3 = spec.get("post", Vector3.ZERO)
+		var node_name := str(spec.get("name", ""))
+		var enemy: EnemyCharacter = simulation.enemy_slots.get(node_name, null)
+		var alive := false
+		var actor_id := -1
+		var position := Vector3.INF
+		if enemy != null and is_instance_valid(enemy) and enemy.is_alive():
+			alive = true
+			position = enemy.global_position
+			var binding := actors.get_by_node(enemy)
+			if binding != null:
+				actor_id = binding.actor_id
+		slots.append(NetProtocol.town_enemy_slot(
+			slot_index, content_id, post, alive, actor_id, position
+		))
+	return NetProtocol.town_snapshot(
+		_town_phase, _town_respawn_at_ms, clock.now_ms(), slots
+	)
+
+
+## Starts exactly one shared countdown for the clear. `run_ended` is emitted
+## once per clear, and the phase guard makes a duplicate simulation signal
+## harmless.
+func _start_town_clear_countdown() -> void:
+	if _town_phase == NetProtocol.TOWN_PHASE_COUNTDOWN:
+		return
+	_town_phase = NetProtocol.TOWN_PHASE_COUNTDOWN
+	_town_respawn_at_ms = clock.now_ms() + town_clear_respawn_ms
+	_metrics["town_clear_countdowns"] = int(_metrics["town_clear_countdowns"]) + 1
+	print("SERVER TOWN CLEAR ", JSON.stringify({
+		"respawn_at_ms": _town_respawn_at_ms,
+		"respawn_in_ms": town_clear_respawn_ms,
+		"enemies_alive": simulation.enemies_alive,
+	}))
+	_broadcast_town_state()
+
+
+## Called every server tick. Expiry is evaluated from absolute server time, so
+## a client that was disconnected for part of the countdown observes the same
+## remaining time when it rejoins.
+func _tick_town_clear() -> void:
+	if _town_phase != NetProtocol.TOWN_PHASE_COUNTDOWN:
+		return
+	if clock.now_ms() < _town_respawn_at_ms:
+		return
+	var count := simulation.respawn_cleared_enemies()
+	_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
+	_town_respawn_at_ms = 0
+	_town_clear_count = count
+	_metrics["town_clear_respawns"] = int(_metrics["town_clear_respawns"]) + 1
+	_metrics["town_enemies_respawned"] = (
+		int(_metrics["town_enemies_respawned"]) + count
+	)
+	print("SERVER TOWN RESPAWN ", JSON.stringify({
+		"enemies": count,
+		"tick": simulation.simulation_ticks,
+	}))
+	_broadcast_town_state()
+
+
+func _on_simulation_run_ended(outcome: String, _title: String, _color: Color) -> void:
+	if outcome == "clear":
+		_start_town_clear_countdown()
+	else:
+		_cancel_town_clear_countdown()
+
+
+func _on_simulation_run_reset() -> void:
+	_cancel_town_clear_countdown()
+
+
+func _cancel_town_clear_countdown() -> void:
+	if _town_phase == NetProtocol.TOWN_PHASE_ACTIVE and _town_respawn_at_ms == 0:
+		return
+	_town_phase = NetProtocol.TOWN_PHASE_ACTIVE
+	_town_respawn_at_ms = 0
+	_broadcast_town_state()
+
+
+func _broadcast_town_state() -> void:
+	if _sessions.is_empty():
+		return
+	var message := NetProtocol.town_state(_build_town_snapshot())
+	for session_id in _sessions:
+		var connection: Connection = _sessions[session_id]
+		if connection.ready_for_state:
+			_send(connection, message)
+
+
+## Public diagnostics/test seam. The dictionary is the exact versioned state
+## embedded in snapshots and world state.
+func get_town_state() -> Dictionary:
+	return _build_town_snapshot()
 
 
 ## Legacy `players` array kept for existing probes. It gains a stable actor_id
@@ -1303,6 +1448,10 @@ func _connect_simulation_signals() -> void:
 		simulation.enemy_died.connect(_on_simulation_enemy_died)
 	if not simulation.enemy_spawned.is_connected(_on_simulation_enemy_spawned):
 		simulation.enemy_spawned.connect(_on_simulation_enemy_spawned)
+	if not simulation.run_ended.is_connected(_on_simulation_run_ended):
+		simulation.run_ended.connect(_on_simulation_run_ended)
+	if not simulation.run_reset.is_connected(_on_simulation_run_reset):
+		simulation.run_reset.connect(_on_simulation_run_reset)
 
 
 func _disconnect_simulation_signals() -> void:
@@ -1314,6 +1463,10 @@ func _disconnect_simulation_signals() -> void:
 		simulation.enemy_died.disconnect(_on_simulation_enemy_died)
 	if simulation.enemy_spawned.is_connected(_on_simulation_enemy_spawned):
 		simulation.enemy_spawned.disconnect(_on_simulation_enemy_spawned)
+	if simulation.run_ended.is_connected(_on_simulation_run_ended):
+		simulation.run_ended.disconnect(_on_simulation_run_ended)
+	if simulation.run_reset.is_connected(_on_simulation_run_reset):
+		simulation.run_reset.disconnect(_on_simulation_run_reset)
 
 
 ## Registers a newly spawned enemy immediately so its damage signal is already
@@ -1490,26 +1643,23 @@ func _on_simulation_player_died(player: PlayerCharacter) -> void:
 			NetProtocol.ACTOR_KIND_PLAYER, player, player.player_slot
 		)
 		return
+	if connection.character_dead:
+		return
 
 	connection.session_deaths += 1
-	# Capture durable state while the body is still readable, then remove it.
-	var state := _capture_character_state(connection)
-	# A temporary death must not leave a rejoin at the bottom of the harbour or
-	# with zero health. The server owns the safe respawn point and restores the
-	# living character there.
-	var respawn_point := simulation.get_player_spawn_position(connection.slot)
-	state["health"] = player.max_health
-	state["position"] = [
-		snappedf(respawn_point.x, 0.01),
-		snappedf(respawn_point.y, 0.01),
-		snappedf(respawn_point.z, 0.01),
-	]
-	connection.death_state = state
-	connection.death_captured_ms = Time.get_ticks_msec()
-	connection.awaiting_respawn = true
-
+	connection.character_dead = true
+	connection.awaiting_respawn = false
+	connection.death_state = {}
+	connection.death_captured_ms = 0
 	var dying_actor := connection.actor_id
 	var cause := String(player.death_cause)
+	var character_id := connection.character_id
+	var run_token := connection.run_token
+	# Stop every save/leave path before awaiting the archive transaction. A
+	# disconnect during the store call must not race a clean leave against the
+	# permanent death.
+	connection.run_token = ""
+
 	var binding := actors.get_by_node(player)
 	var despawn_record := actors.record(binding) if binding != null else {}
 	_remove_dead_player_body(connection)
@@ -1519,26 +1669,51 @@ func _on_simulation_player_died(player: PlayerCharacter) -> void:
 	# the death/menu message, so nobody else is interrupted or shown a menu.
 	_broadcast_actor_event("despawn", despawn_record)
 
+	# One transaction removes the living character and inserts exactly one
+	# archive record. The store retries idempotently, and the schema cap evicts
+	# the oldest record when the fifty-first arrives.
+	var archived := false
+	if character_store != null and not run_token.is_empty():
+		var result: Dictionary = await character_store.death(run_token, character_id)
+		archived = bool(result.get("ok", false))
+		if not archived:
+			printerr("SERVER DEATH ARCHIVE FAIL ", JSON.stringify({
+				"connection": connection.id,
+				"character_id": character_id,
+				"code": str(result.get("code", "archive_failed")),
+			}))
+	connection.last_save_ms = Time.get_ticks_msec()
+	connection.save_pending = false
+
+	if not _connections.has(connection.id):
+		return
 	_player_death_seq += 1
 	_send(connection, NetProtocol.player_death(
 		_player_death_seq,
 		dying_actor,
 		connection.slot,
 		cause,
-		_character_identity(connection)
+		_character_identity(connection),
+		false,
+		false,
+		archived
 	))
 	_metrics["player_deaths"] = int(_metrics["player_deaths"]) + 1
+	_metrics["character_deaths"] = int(_metrics["character_deaths"]) + 1
 	print("SERVER PLAYER DEATH ", JSON.stringify({
 		"connection": connection.id,
 		"slot": connection.slot,
 		"actor_id": dying_actor,
 		"cause": cause,
 		"death_id": _player_death_seq,
+		"character_id": character_id,
+		"archived": archived,
 	}))
 
 
-## Frees the authoritative body after a death while keeping the admission slot
-## and attached character reserved for respawn or a character switch.
+## Frees the authoritative body after a permanent death. The living character
+## and online lease are already gone, so only the connection's admission slot
+## remains for the menu/leave path.
 func _remove_dead_player_body(connection: Connection) -> void:
 	var body: PlayerCharacter = connection.body
 	if body != null and is_instance_valid(body):
@@ -1555,10 +1730,15 @@ func _remove_dead_player_body(connection: Connection) -> void:
 	connection.actor_id = -1
 
 
-## Handles the dying player's temporary respawn request. The server chooses the
-## placement and assigns a fresh stable actor; the character and its online
-## lease are untouched, so nothing is archived or deleted.
+## Permanent death has no respawn path. A stale menu asking anyway gets a stable
+## refusal and stays out of the world.
 func _respawn_character(connection: Connection) -> void:
+	if connection.character_dead:
+		_send(connection, NetProtocol.player_respawned(
+			false, -1, -1, Vector3.ZERO, {},
+			"permanent_death", "this character has died permanently"
+		))
+		return
 	if not connection.awaiting_respawn:
 		_send(connection, NetProtocol.player_respawned(
 			false, -1, -1, Vector3.ZERO, {},
@@ -1761,8 +1941,12 @@ func _detach_character(connection: Connection, allow_grace := true) -> void:
 	# body that left the active slot array is still reachable through the
 	# connection's body or death state.
 	var final_state := _capture_character_state(connection)
+	# A permanently dead character has nothing to resume: its roster row and
+	# lease are gone. Do not reserve the slot for a reconnect that the auth
+	# service would reject.
 	var reserved := (
 		allow_grace
+		and not connection.character_dead
 		and reconnect_grace_ms > 0
 		and not connection.reconnect_token_hash.is_empty()
 	)
@@ -1793,6 +1977,7 @@ func _detach_character(connection: Connection, allow_grace := true) -> void:
 	)
 	connection.character = {}
 	connection.run_token = ""
+	connection.character_dead = false
 	connection.awaiting_respawn = false
 	connection.death_state = {}
 	connection.death_captured_ms = 0
@@ -1956,6 +2141,9 @@ func describe() -> Dictionary:
 		"reconnect_reservations": _reservations.size(),
 		"character_store": character_store.describe() if character_store != null else {},
 		"simulation_ticks": simulation.simulation_ticks if simulation != null else 0,
+		"town": get_town_state() if simulation != null else {},
+		"town_clear_respawn_ms": town_clear_respawn_ms,
+		"town_clear_count": _town_clear_count,
 		"metrics": _metrics.duplicate(),
 		"combat": combat.describe(),
 	}

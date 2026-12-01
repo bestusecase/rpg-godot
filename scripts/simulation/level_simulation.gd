@@ -16,6 +16,7 @@ signal player_died(player: PlayerCharacter)
 signal enemy_spawned(enemy: EnemyCharacter)
 signal enemy_died(enemy: EnemyCharacter)
 signal enemies_changed(remaining: int)
+signal enemies_respawned(count: int)
 signal hit_landed(kind: String)
 signal player_hurt
 signal run_ended(outcome: String, title: String, color: Color)
@@ -48,6 +49,14 @@ const RECONNECT_MIN_PLAYER_SEPARATION := 1.2
 const RECONNECT_GROUND_PROBE_UP := 2.0
 const RECONNECT_GROUND_PROBE_DOWN := 6.0
 
+## Timed town respawn. The authored post is preferred; when an active player or
+## another freshly respawned enemy occupies it, deterministic navmesh rings are
+## searched for a valid nearby point.
+const RESPAWN_MIN_PLAYER_DISTANCE := 6.0
+const RESPAWN_MIN_ENEMY_SEPARATION := 1.2
+const RESPAWN_SEARCH_RADII: Array[float] = [2.0, 3.5, 5.0, 7.0, 9.0, 12.0]
+const RESPAWN_SEARCH_STEPS := 16
+
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
 
@@ -64,6 +73,12 @@ const RECONNECT_GROUND_PROBE_DOWN := 6.0
 ## before _ready or when the checked-in pack fails validation.
 var content: ContentRegistry = null
 var content_error := ""
+
+## Authored enemy roster captured during the initial spawn pass. It is the
+## current content-driven roster, not a fixed archetype count, and excludes
+## summons or test spawns created after the level has started.
+var _enemy_roster: Array[Dictionary] = []
+var _recording_roster := false
 
 var players: Array[PlayerCharacter] = []
 var enemies: Array[EnemyCharacter] = []
@@ -86,7 +101,7 @@ func _ready() -> void:
 		return
 	_build_environment()
 	_build_level_geometry()
-	_layout_spawns()
+	_record_initial_roster()
 	_capture_posts()
 	_build_navmesh()
 	simulation_ready.emit()
@@ -187,6 +202,16 @@ func _layout_spawns() -> void:
 	pass
 
 
+## Captures the level's authored placed-enemy roster while `_layout_spawns`
+## runs. Summons and later test spawns go through `spawn_enemy` with recording
+## disabled, so they never become part of the respawn plan.
+func _record_initial_roster() -> void:
+	_enemy_roster.clear()
+	_recording_roster = true
+	_layout_spawns()
+	_recording_roster = false
+
+
 ## Safe spawn position for a network player slot. Levels override this with
 ## their own spawn layout; the fallback keeps a bare simulation spawnable.
 func get_player_spawn_position(slot_id: int) -> Vector3:
@@ -208,6 +233,12 @@ func is_safe_reconnect_position(position: Vector3, slot_id := -1) -> bool:
 		var delta := body.global_position - position
 		if Vector2(delta.x, delta.z).length() < RECONNECT_MIN_PLAYER_SEPARATION:
 			return false
+	return _has_standable_ground(position)
+
+
+## Proves that a point has ground under it. Shared by reconnect and timed enemy
+## respawn so neither path can place a body over water or thin air.
+func _has_standable_ground(position: Vector3) -> bool:
 	var world := get_world_3d()
 	if world == null:
 		return false
@@ -227,6 +258,130 @@ func is_safe_reconnect_position(position: Vector3, slot_id := -1) -> bool:
 ## plane and everything outside its land footprint.
 func _is_reconnect_position_allowed(_position: Vector3, _slot_id: int) -> bool:
 	return true
+
+
+## A valid authored respawn post is finite, inside the level, on standable
+## ground, and not on top of an enemy already placed in this respawn pass.
+func is_valid_enemy_post(
+	position: Vector3,
+	occupied_positions: Array = [],
+	min_enemy_separation := RESPAWN_MIN_ENEMY_SEPARATION
+) -> bool:
+	if not position.is_finite():
+		return false
+	if not _is_reconnect_position_allowed(position, -1):
+		return false
+	if not _has_standable_ground(position):
+		return false
+	for other in occupied_positions:
+		if typeof(other) != TYPE_VECTOR3:
+			continue
+		var delta := (other as Vector3) - position
+		if Vector2(delta.x, delta.z).length() < min_enemy_separation:
+			return false
+	return true
+
+
+## Deep copy of the authored enemy roster captured at level start. Internal
+## `name` is server-local bookkeeping; the wire snapshot uses stable slot index
+## and content ID only.
+func get_enemy_roster() -> Array[Dictionary]:
+	return _enemy_roster.duplicate(true)
+
+
+## Respawns the authored roster without resetting the level, players, geometry,
+## navmesh, or simulation tick. Each slot keeps its content ID and authored post
+## when that post is still safe. A nearby navmesh point is chosen when an active
+## player or an earlier respawn occupies the post. Returns the spawn count.
+func respawn_cleared_enemies(
+	min_player_distance := RESPAWN_MIN_PLAYER_DISTANCE
+) -> int:
+	if _enemy_roster.is_empty():
+		return 0
+	var occupied: Array[Vector3] = []
+	var spawned := 0
+	for spec in _enemy_roster:
+		var node_name := str(spec.get("name", ""))
+		if node_name.is_empty():
+			continue
+		_remove_enemy_corpse(node_name)
+		var origin: Vector3 = spec.get("post", Vector3.ZERO)
+		var position := _choose_enemy_respawn_position(
+			origin, occupied, min_player_distance
+		)
+		var enemy := spawn_enemy(
+			node_name, position, str(spec.get("content_id", GRUNT_TUNABLES_ID))
+		)
+		if enemy == null:
+			continue
+		enemy.set_post(position)
+		occupied.append(position)
+		spawned += 1
+	if spawned > 0:
+		ended = false
+		run_outcome = ""
+		enemies_respawned.emit(spawned)
+	return spawned
+
+
+func _remove_enemy_corpse(node_name: String) -> void:
+	enemy_slots.erase(node_name)
+	for child in get_children():
+		if String(child.name) == node_name and child.is_in_group("enemies"):
+			_remove_actor(child)
+			return
+
+
+## Authored post first, then deterministic navmesh rings. Candidates that still
+## leave an active player inside the minimum gap win immediately. If a fully
+## separated point cannot be found, the safest valid point is used instead so a
+## respawn never leaves the town empty.
+func _choose_enemy_respawn_position(
+	origin: Vector3, occupied: Array[Vector3], min_player_distance: float
+) -> Vector3:
+	var candidates: Array[Vector3] = [origin]
+	var map := get_world_3d().navigation_map
+	if map.is_valid():
+		for radius in RESPAWN_SEARCH_RADII:
+			for step in range(RESPAWN_SEARCH_STEPS):
+				var angle := TAU * float(step) / float(RESPAWN_SEARCH_STEPS)
+				var requested := origin + Vector3(
+					cos(angle) * radius, 0.0, sin(angle) * radius
+				)
+				var candidate := NavigationServer3D.map_get_closest_point(map, requested)
+				if not candidate.is_finite():
+					continue
+				var snap_offset := Vector2(
+					candidate.x - requested.x, candidate.z - requested.z
+				).length()
+				if snap_offset > 3.0:
+					continue
+				if not candidates.has(candidate):
+					candidates.append(candidate)
+	var best := origin
+	var best_gap := -INF
+	var found_valid := false
+	for candidate in candidates:
+		if not is_valid_enemy_post(candidate, occupied):
+			continue
+		found_valid = true
+		var gap := _nearest_living_player_distance(candidate)
+		if gap >= min_player_distance:
+			return candidate
+		if gap > best_gap:
+			best_gap = gap
+			best = candidate
+	return best if found_valid else origin
+
+
+func _nearest_living_player_distance(position: Vector3) -> float:
+	var nearest := INF
+	for body in players:
+		if not is_instance_valid(body) or not body.is_alive():
+			continue
+		var delta := body.global_position - position
+		nearest = minf(nearest, Vector2(delta.x, delta.z).length())
+	return nearest
 
 
 ## Creates one player slot. `local_control` only decides whether that body owns
@@ -306,6 +461,13 @@ func spawn_enemy(
 	enemies.append(body)
 	enemies_alive += 1
 	body.died.connect(_on_enemy_died.bind(body))
+	if _recording_roster:
+		_enemy_roster.append({
+			"slot": _enemy_roster.size(),
+			"name": node_name,
+			"post": spawn_position,
+			"content_id": tunables_id,
+		})
 	enemy_spawned.emit(body)
 	enemies_changed.emit(enemies_alive)
 	return body
@@ -369,7 +531,7 @@ func reset() -> void:
 	run_outcome = ""
 	simulation_ticks = 0
 	_summon_serial = 0
-	_layout_spawns()
+	_record_initial_roster()
 	_capture_posts()
 	run_reset.emit()
 

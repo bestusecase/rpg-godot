@@ -31,7 +31,8 @@ authority, prediction, and channel contract live in
 reloads a scene. The player actor samples one `ActorIntent` per physics tick
 and the private `PlayerMoveSet` returns every decision as domain state or a
 locomotion request, so a headless or future server body can reuse the same
-combat runtime without camera nodes, local input, or presentation. It emits `run_ended(outcome, title, color)` and
+combat runtime without camera nodes, local input, or presentation.
+`LevelSimulation` also emits `run_ended(outcome, title, color)` and
 `run_reset`. The local adapter turns those into an overlay and a fresh HUD bind.
 
 ## Actor slots
@@ -57,17 +58,29 @@ combat runtime without camera nodes, local input, or presentation. It emits `run
 - The simulation loads the checked-in pack through the same validator as the
   deploy worker, server, and client. If validation fails, no actor spawns from
   guessed defaults and the validation errors are logged.
+- The initial level spawn pass records the authored enemy roster (slot index,
+  content ID, and post). `summon` and later test spawns are excluded, so a timed
+  respawn restores exactly the current placed roster instead of a hard-coded
+  archetype count.
 - Enemy death removes the enemy from the active slot array immediately, even
   while the corpse finishes its short visual tween.
 - Player death removes the body from the active player slots and run logic. Local
   play leaves the corpse node in the scene for the presentation layer until
-  reset. A dedicated co-op server treats the death as temporary: it removes the
-  dead actor for every client, keeps the session/character alive, and owns the
-  respawn or replacement placement (see [`NETWORKING.md`](NETWORKING.md)).
+  reset. A dedicated co-op server treats the death as permanent: it removes the
+  dead actor for every client, archives the character in one auth transaction,
+  and returns only that player to the character menu while the town keeps
+  simulating (see [`NETWORKING.md`](NETWORKING.md)).
 - On a dedicated server, `GameServer` assigns every player, enemy, arrow, and
   storm a stable `actor_id` and replicates them in world state, reliable actor
   events, and snapshots. The simulation itself never depends on network IDs;
   see [`NETWORKING.md`](NETWORKING.md).
+- A restored character body replays offline progression before it spawns.
+  `PlayerCharacter.apply_persistent_state` receives the absolute server time,
+  keeps skill cooldowns and the dodge gate at their stored deadlines, refills
+  every dodge charge whose interval elapsed, and regenerates health with the
+  same out-of-combat delay and rate as live tick. Durable deadlines come from
+  `ServerClock`, never from process-uptime ticks, so they survive a restart;
+  see [Offline progression](NETWORKING.md#offline-progression).
 - Enemy targeting only considers player bodies whose `targetable` flag is set
   and that are alive and in the tree. Acquisition is deterministic by stable
   player slot. The first player who damages an enemy claims it; a brief
@@ -104,11 +117,16 @@ sim.reset()          # replaces actors in place; no HUD or camera required
 ## Run outcomes
 
 - Clearing every enemy sets `run_outcome = "clear"` and emits `run_ended`.
+- On the dedicated server, the clear starts one shared sixty-second deadline.
+  `GameServer` owns the absolute `ServerClock` timestamp, keeps the world
+  ticking, and calls `respawn_cleared_enemies()` in place on expiry. No scene,
+  player, navmesh, or simulation tick is reset. The respawn prefers each
+  authored post and searches nearby navmesh points when an active player or an
+  earlier respawn occupies it.
 - The last living player dying sets `run_outcome = "death"` and emits
   `run_ended`. A co-op world keeps running while another slot is alive. A
-  dedicated server disables the last-death run outcome so every death is
-  temporary and the town keeps simulating; only the dying client gets the
-  death menu.
+  dedicated server disables the last-death run outcome so a permanent death
+  never stops the town; only the dying client gets the death menu.
 - Death or clear during an in-flight hitstop cancels that hitstop; the visible
   world keeps running at normal speed.
 - The world keeps ticking after both outcomes. Only the client overlays change.

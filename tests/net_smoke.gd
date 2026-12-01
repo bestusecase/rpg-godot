@@ -39,6 +39,7 @@ func _run() -> void:
 	_test_presence_model()
 	_test_character_protocol()
 	_test_reconnect_protocol()
+	_test_town_protocol()
 
 
 func _test_rate_targets() -> void:
@@ -730,11 +731,13 @@ func _test_character_protocol() -> void:
 
 	var death := NetProtocol.player_death(3, 21, 0, "harbour", {
 		"id": 7, "name": "Ayla", "body_color": "#aabbcc",
-	})
-	_check(death["t"] == "player_death", "temporary death menus use their own message type")
-	_check(death["ch"] == NetProtocol.CHANNEL_RELIABLE, "temporary death menus are reliable")
+	}, false, false, true)
+	_check(death["t"] == "player_death", "permanent death menus use their own message type")
+	_check(death["ch"] == NetProtocol.CHANNEL_RELIABLE, "permanent death menus are reliable")
 	_check(death["death_id"] == 3 and death["cause"] == "harbour", "the death menu carries id and cause")
-	_check(death["can_respawn"] and death["can_switch"], "the death menu offers respawn and switch")
+	_check(not death["can_respawn"], "the permanent death menu offers no respawn")
+	_check(not death["can_switch"], "the permanent death menu sends the player to the character menu")
+	_check(death["archived"], "the death menu reports the archive transaction")
 	_check(
 		NetProtocol.player_death(4, 21, 0, "not_a_cause")["cause"] == "combat",
 		"an unknown death cause falls back to combat"
@@ -816,6 +819,54 @@ func _test_reconnect_protocol() -> void:
 	registry.apply_event(NetProtocol.actor_event("spawn", record), 1040)
 	_check(registry.reuse_violations == 1, "an unmarked old-ID spawn is still a reuse violation")
 	_check(not registry.has_actor(1), "an unmarked reuse is not resurrected")
+
+
+## Versioned shared town state (#90). The clear deadline and authored enemy
+## slots are additive within protocol 1 and ride both in full world state and
+## frequent snapshots.
+func _test_town_protocol() -> void:
+	_check(NetProtocol.TOWN_CLEAR_RESPAWN_MS == 60_000, "the shared clear countdown is sixty seconds")
+	var slot := NetProtocol.town_enemy_slot(
+		3, "archer", Vector3(1.0, 2.0, 3.0), true, 42, Vector3(4.0, 5.0, 6.0)
+	)
+	_check(slot["slot"] == 3 and slot["content_id"] == "archer", "town slots carry stable index and content ID")
+	_check(slot["post"] == [1.0, 2.0, 3.0], "town slots round-trip the authored post")
+	_check(slot["alive"] and slot["actor_id"] == 42, "live town slots carry the stable actor ID")
+	_check(slot["pos"] == [4.0, 5.0, 6.0], "live town slots carry the authoritative position")
+	_check(
+		not NetProtocol.town_enemy_slot(0, "grunt", Vector3.ZERO, false).has("actor_id"),
+		"dead town slots omit the actor ID"
+	)
+	_check(
+		not NetProtocol.town_enemy_slot(0, "grunt", Vector3.ZERO, false).has("pos"),
+		"dead town slots omit the live position"
+	)
+
+	var body := NetProtocol.town_snapshot(
+		NetProtocol.TOWN_PHASE_COUNTDOWN, 1_800_000, 1_740_000, [slot]
+	)
+	_check(body["version"] == NetProtocol.TOWN_STATE_VERSION, "town snapshots carry a version")
+	_check(body["phase"] == NetProtocol.TOWN_PHASE_COUNTDOWN, "town snapshots carry the clear phase")
+	_check(body["respawn_at_ms"] - body["server_now_ms"] == 60_000, "town snapshots carry the absolute deadline")
+	_check(body["enemies"].size() == 1, "town snapshots carry the enemy slots")
+
+	var transition := NetProtocol.town_state(body)
+	_check(transition["t"] == "town_state", "town transitions use their own message type")
+	_check(transition["ch"] == NetProtocol.CHANNEL_RELIABLE, "town transitions are reliable")
+	_check(transition["version"] == NetProtocol.TOWN_STATE_VERSION, "town transitions stay versioned")
+
+	var world := NetProtocol.world_state(9, 480, [], [], 0, true, body)
+	_check(world["town"]["respawn_at_ms"] == 1_800_000, "world state round-trips the clear deadline")
+	var snapshot := NetProtocol.snapshot(10, 481, [], 0, true, [], {}, body)
+	_check(snapshot["town"]["enemies"].size() == 1, "snapshots round-trip the enemy slots")
+	_check(
+		not NetProtocol.world_state(9, 480, [], [], 0, false).has("town"),
+		"a caller without town state keeps the old wire shape"
+	)
+	_check(
+		not NetProtocol.snapshot(10, 481, [], 0, false).has("town"),
+		"a snapshot without town state keeps the old wire shape"
+	)
 
 
 func _check(condition: bool, message: String) -> void:

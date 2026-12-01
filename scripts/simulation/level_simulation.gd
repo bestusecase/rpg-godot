@@ -25,9 +25,20 @@ const NAV_GROUP := "nav_geometry"
 const PLAYER_SCENE := preload("res://scenes/player.tscn")
 const ENEMY_SCENE := preload("res://scenes/enemy.tscn")
 const Blockout = preload("res://scripts/blockout_kit.gd")
+const ContentRegistryScript = preload("res://scripts/content/content_registry.gd")
+
+const CONTENT_MANIFEST := "res://content/manifest.json"
+const PLAYER_TUNABLES_ID := "player_default"
+const GRUNT_TUNABLES_ID := "grunt"
+const BRUTE_TUNABLES_ID := "brute"
 
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
+
+## The validated pack this simulation resolves its stable IDs through. Null
+## before _ready or when the checked-in pack fails validation.
+var content: ContentRegistry = null
+var content_error := ""
 
 var players: Array[PlayerCharacter] = []
 var enemies: Array[EnemyCharacter] = []
@@ -40,12 +51,47 @@ var simulation_ticks := 0
 
 
 func _ready() -> void:
+	_load_content()
+	if content == null:
+		return
 	_build_environment()
 	_build_level_geometry()
 	_layout_spawns()
 	_capture_posts()
 	_build_navmesh()
 	simulation_ready.emit()
+
+
+## Loads the checked-in pack through the same validator the deploy worker,
+## server, and client use. A failed pack never spawns actors from guessed
+## defaults; it leaves a diagnostic for the bootstrap/CI to surface.
+func _load_content() -> void:
+	var result = ContentRegistryScript.load_and_validate(CONTENT_MANIFEST)
+	if not result.is_valid():
+		content_error = result.error_text()
+		push_error(
+			"LevelSimulation: content pack failed validation; actors were not spawned:\n%s"
+			% content_error
+		)
+		return
+
+	var registry: ContentRegistry = result.registry
+	var missing: Array[String] = []
+	if registry.get_player_tunables(PLAYER_TUNABLES_ID) == null:
+		missing.append(PLAYER_TUNABLES_ID)
+	if registry.get_enemy_tunables(GRUNT_TUNABLES_ID) == null:
+		missing.append(GRUNT_TUNABLES_ID)
+	if registry.get_enemy_tunables(BRUTE_TUNABLES_ID) == null:
+		missing.append(BRUTE_TUNABLES_ID)
+	if not missing.is_empty():
+		content_error = "missing required tunables: %s" % ", ".join(PackedStringArray(missing))
+		push_error(
+			"LevelSimulation: content pack is missing required stable IDs; actors were not spawned: %s"
+			% content_error
+		)
+		return
+
+	content = registry
 
 
 func _physics_process(delta: float) -> void:
@@ -117,10 +163,18 @@ func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := t
 	if player_slots.has(slot_id):
 		push_error("Player slot %d already exists" % slot_id)
 		return player_slots[slot_id]
+	if content == null:
+		push_error("Player slot %d needs a validated content pack" % slot_id)
+		return null
+	var tunables: PlayerTunables = content.get_player_tunables(PLAYER_TUNABLES_ID)
+	if tunables == null:
+		push_error("Player slot %d is missing tunables '%s'" % [slot_id, PLAYER_TUNABLES_ID])
+		return null
 	var body: PlayerCharacter = PLAYER_SCENE.instantiate()
 	body.name = "Player" if slot_id == 0 else "Player%d" % (slot_id + 1)
 	body.player_slot = slot_id
 	body.local_control = local_control
+	body.apply_tunables(tunables)
 	add_child(body)
 	body.global_position = spawn_position
 	player_slots[slot_id] = body
@@ -142,16 +196,24 @@ func despawn_player_slot(slot_id: int) -> void:
 	player_removed.emit(body)
 
 
-## Creates one enemy slot from the shared enemy scene. Brutes use the same
-## archetype profile the scene files used to carry inline.
+## Creates one enemy slot from the shared enemy scene. Grunts and brutes resolve
+## their combat stats, awareness timings, and archetype body from stable-ID
+## content instead of a hard-coded profile in the simulation.
 func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> EnemyCharacter:
 	if enemy_slots.has(node_name):
 		push_error("Enemy slot %s already exists" % node_name)
 		return enemy_slots[node_name]
+	if content == null:
+		push_error("Enemy slot %s needs a validated content pack" % node_name)
+		return null
+	var tunables_id := BRUTE_TUNABLES_ID if brute else GRUNT_TUNABLES_ID
+	var tunables: EnemyTunables = content.get_enemy_tunables(tunables_id)
+	if tunables == null:
+		push_error("Enemy slot %s is missing tunables '%s'" % [node_name, tunables_id])
+		return null
 	var body: EnemyCharacter = ENEMY_SCENE.instantiate()
 	body.name = node_name
-	if brute:
-		_apply_brute_profile(body)
+	body.apply_tunables(tunables)
 	add_child(body)
 	body.global_position = spawn_position
 	enemy_slots[node_name] = body
@@ -203,23 +265,6 @@ func get_living_players() -> Array[PlayerCharacter]:
 
 func is_cleared() -> bool:
 	return run_outcome == "clear"
-
-
-func _apply_brute_profile(body: EnemyCharacter) -> void:
-	body.max_health = 320.0
-	body.move_speed = 2.4
-	body.damage = 40.0
-	body.attack_range = 2.4
-	body.windup_time = 0.9
-	body.active_time = 0.2
-	body.recovery_time = 1.0
-	body.attack_interval = 1.6
-	body.is_brute = true
-	body.light_stun_immune = true
-	body.body_height = 2.6
-	body.body_radius = 0.6
-	body.body_color = Color(0.38, 0.12, 0.11, 1)
-	body.weapon_length = 1.2
 
 
 func _remove_actor(actor: Node3D) -> void:

@@ -28,8 +28,12 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
   actions, movement, jump, dodge, attack, and skill inputs are all disabled.
   The body still ticks gravity, collisions, cooldowns, and regeneration.
 - `spawn_enemy(name, position, brute)` creates a grunt or brute from the shared
-  scene and the typed brute profile. Brute stats no longer live as inline scene
-  overrides. Issue #101 moves them into live content.
+  scene and resolves its stats, awareness timings, and archetype presentation
+  from the validated `grunt` or `brute` stable ID. Brute stats no longer live as
+  inline scene overrides or a hard-coded simulation profile.
+- The simulation loads the checked-in pack through the same validator as the
+  deploy worker, server, and client. If validation fails, no actor spawns from
+  guessed defaults and the validation errors are logged.
 - Enemy death removes the enemy from the active slot array immediately, even
   while the corpse finishes its short visual tween.
 - Player death removes the body from the active player slots and run logic, but

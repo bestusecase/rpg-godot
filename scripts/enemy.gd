@@ -1,8 +1,9 @@
 class_name EnemyCharacter
 extends CharacterBody3D
 
-## Shared melee enemy for the combat prototype. Stats are overridden per
-## instance in arena.tscn (grunts vs the brute).
+## Shared melee enemy for the combat prototype. Stats, awareness timings, and
+## archetype presentation come from the validated EnemyTunables resource
+## resolved by the simulation (grunt vs brute).
 
 signal died
 signal aggro_changed(active: bool)
@@ -63,6 +64,9 @@ var knockback := Vector3.ZERO
 var weakness_time := 0.0
 var home_position := Vector3.ZERO
 
+## Stable ID of the validated EnemyTunables resource applied at spawn.
+var tunables_id: StringName = &""
+
 var _dead := false
 var _lost_sight_time := 0.0
 var _provoked := false
@@ -74,6 +78,36 @@ var _weak_label: Label3D
 var _bar_width := 90.0
 var _flash_token := 0
 var _weapon_tween: Tween
+
+
+## Copies a validated archetype definition onto the body. The simulation calls
+## this before add_child, so _ready builds the collider, mesh, and health bar
+## from the final content values.
+func apply_tunables(tunables: EnemyTunables) -> void:
+	if tunables == null:
+		return
+	tunables_id = tunables.id
+	max_health = tunables.max_health
+	move_speed = tunables.move_speed
+	damage = tunables.damage
+	attack_range = tunables.attack_range
+	windup_time = tunables.windup_time
+	active_time = tunables.active_time
+	recovery_time = tunables.recovery_time
+	attack_interval = tunables.attack_interval
+	gravity = tunables.gravity
+	aggro_radius = tunables.aggro_radius
+	give_up_time = tunables.give_up_time
+	leash_radius = tunables.leash_radius
+	vertical_hit_band = tunables.vertical_hit_band
+	return_tolerance = tunables.return_tolerance
+	is_brute = tunables.is_brute
+	light_stun_immune = tunables.light_stun_immune
+	body_height = tunables.body_height
+	body_radius = tunables.body_radius
+	body_color = tunables.body_color
+	weapon_length = tunables.weapon_length
+	carried_release_stun = tunables.carried_release_stun
 
 
 func _ready() -> void:

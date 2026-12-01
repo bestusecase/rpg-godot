@@ -115,6 +115,9 @@ var local_control := true
 ## Stable slot id assigned by the simulation; -1 for a standalone body.
 var player_slot := -1
 
+## Stable ID of the validated PlayerTunables resource applied at spawn.
+var tunables_id: StringName = &""
+
 ## Compatibility accessor for the existing HUD/arena contract. Assigning a set
 ## overrides the active weapon for this player without mutating the shared
 ## WeaponDef resource.
@@ -215,6 +218,43 @@ var _flash_timer := 0.0
 var _shake_time := 0.0
 var _shake_duration := 0.18
 var _shake_amplitude := 0.0
+
+
+## Copies a validated content definition onto the body. The simulation calls
+## this before add_child, so _ready observes the final values and health ratio.
+func apply_tunables(tunables: PlayerTunables) -> void:
+	if tunables == null:
+		return
+	tunables_id = tunables.id
+	max_health = tunables.max_health
+	regen_delay = tunables.regen_delay
+	regen_per_second = tunables.regen_per_second
+	walk_speed = tunables.walk_speed
+	sprint_speed = tunables.sprint_speed
+	acceleration = tunables.acceleration
+	air_control = tunables.air_control
+	air_drag = tunables.air_drag
+	gravity = tunables.gravity
+	mouse_sensitivity = tunables.mouse_sensitivity
+	min_pitch_deg = tunables.min_pitch_deg
+	max_pitch_deg = tunables.max_pitch_deg
+	turn_speed = tunables.turn_speed
+	jump_height = tunables.jump_height
+	air_jump_height = tunables.air_jump_height
+	coyote_time = tunables.coyote_time
+	jump_buffer_time = tunables.jump_buffer_time
+	camera_height = tunables.camera_height
+	shoulder_offset = tunables.shoulder_offset
+	dodge_distance = tunables.dodge_distance
+	dodge_duration = tunables.dodge_duration
+	dodge_iframes = tunables.dodge_iframes
+	dodge_cooldown_time = tunables.dodge_cooldown_time
+	dodge_max_charges = tunables.dodge_max_charges
+	dodge_charge_time = tunables.dodge_charge_time
+	aim_assist_radius = tunables.aim_assist_radius
+	combo_window = tunables.combo_window
+	input_buffer_time = tunables.input_buffer_time
+	vertical_hit_band = tunables.vertical_hit_band
 
 
 func _ready() -> void:

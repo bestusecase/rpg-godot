@@ -58,6 +58,22 @@ func _test_town_loads() -> void:
 	_check(player != null, "town has a player")
 	_check(hud != null, "town has the existing HUD")
 	_check(get_tree().get_nodes_in_group("enemies").size() == 13, "thirteen enemies are registered")
+	_check(town.content != null, "town resolves the validated content registry")
+	if town.content != null:
+		var tunables: PlayerTunables = town.content.get_player_tunables("player_default")
+		_check(tunables != null, "town resolves player tunables by stable ID")
+		if tunables != null:
+			_check(
+				String(player.tunables_id) == "player_default",
+				"player records the applied tunables stable ID"
+			)
+			_check(
+				player.max_health == tunables.max_health
+					and player.walk_speed == tunables.walk_speed
+					and player.sprint_speed == tunables.sprint_speed
+					and player.jump_height == tunables.jump_height,
+				"player stats come from the live tunables resource"
+			)
 	_check(player.health == 100.0, "player starts at full health")
 	_check(player.is_on_floor(), "player spawns standing on solid ground")
 	_check(player.global_position.y > 0.0, "player spawns above the water line")
@@ -93,6 +109,21 @@ func _test_occupying_force() -> void:
 	var grunts := 0
 	var posts: Array[Vector3] = []
 	for enemy in get_tree().get_nodes_in_group("enemies"):
+		var tunables_id := "brute" if enemy.is_brute else "grunt"
+		var enemy_tunables: EnemyTunables = (
+			town.content.get_enemy_tunables(tunables_id) if town.content != null else null
+		)
+		_check(
+			String(enemy.tunables_id) == tunables_id,
+			"%s records the applied '%s' stable ID" % [enemy.name, tunables_id]
+		)
+		_check(
+			enemy_tunables != null
+				and enemy.max_health == enemy_tunables.max_health
+				and enemy.damage == enemy_tunables.damage
+				and enemy.move_speed == enemy_tunables.move_speed,
+			"%s stats come from its live tunables resource" % enemy.name
+		)
 		if enemy.is_brute:
 			brutes += 1
 			_check(enemy.max_health == 320.0, "%s keeps brute health" % enemy.name)

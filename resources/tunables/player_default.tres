@@ -1,0 +1,36 @@
+[gd_resource type="Resource" script_class="PlayerTunables" format=3]
+
+[ext_resource type="Script" path="res://scripts/player_tunables.gd" id="1_player"]
+
+[resource]
+script = ExtResource("1_player")
+id = &"player_default"
+max_health = 100.0
+regen_delay = 10.0
+regen_per_second = 10.0
+walk_speed = 5.5
+sprint_speed = 8.0
+acceleration = 35.0
+air_control = 0.4
+air_drag = 2.0
+gravity = 22.0
+mouse_sensitivity = 0.0028
+min_pitch_deg = -70.0
+max_pitch_deg = 75.0
+turn_speed = 16.0
+jump_height = 1.6
+air_jump_height = 1.25
+coyote_time = 0.1
+jump_buffer_time = 0.1
+camera_height = 1.65
+shoulder_offset = 0.75
+dodge_distance = 4.0
+dodge_duration = 0.25
+dodge_iframes = 0.35
+dodge_cooldown_time = 0.5
+dodge_max_charges = 2
+dodge_charge_time = 4.0
+aim_assist_radius = 0.9
+combo_window = 0.6
+input_buffer_time = 0.3
+vertical_hit_band = 1.2

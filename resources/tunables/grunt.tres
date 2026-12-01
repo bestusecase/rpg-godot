@@ -1,0 +1,28 @@
+[gd_resource type="Resource" script_class="EnemyTunables" format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy_tunables.gd" id="1_enemy"]
+
+[resource]
+script = ExtResource("1_enemy")
+id = &"grunt"
+max_health = 80.0
+move_speed = 3.6
+damage = 16.0
+attack_range = 1.8
+windup_time = 0.45
+active_time = 0.12
+recovery_time = 0.6
+attack_interval = 1.0
+gravity = 22.0
+aggro_radius = 10.0
+give_up_time = 3.0
+leash_radius = 15.0
+vertical_hit_band = 1.2
+return_tolerance = 0.6
+is_brute = false
+light_stun_immune = false
+body_height = 1.5
+body_radius = 0.35
+body_color = Color(0.62, 0.24, 0.19, 1)
+weapon_length = 0.7
+carried_release_stun = 0.8

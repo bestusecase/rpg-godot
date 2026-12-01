@@ -14,6 +14,7 @@ const LevelSimulationScript = preload("res://scripts/simulation/level_simulation
 const PlayerScene = preload("res://scenes/player.tscn")
 
 const MANIFEST_PATH := "res://content/manifest.json"
+const TEMP_MANIFEST_DIR := "user://loadout_smoke"
 
 var failures: Array[String] = []
 var registry: ContentRegistry
@@ -36,6 +37,7 @@ func _ready() -> void:
 
 
 func _run() -> void:
+	_cleanup_temp_files()
 	var result = ContentRegistryScript.load_and_validate(MANIFEST_PATH)
 	_check(result.is_valid(), "checked-in content pack validates")
 	if not result.is_valid():
@@ -87,11 +89,14 @@ func _run() -> void:
 		simulation.queue_free()
 		return
 	await _test_round_trip_and_restore(saved, player)
+	_test_override_cleared(player, saved)
 	_test_rejections(player)
 	await _test_independent_registry_agreement(saved)
+	_test_default_loadout_requirement()
 
 	await _wait(0.05)
 	simulation.queue_free()
+	_cleanup_temp_files()
 	await _wait(0.05)
 
 
@@ -174,19 +179,13 @@ func _test_capture_and_serialize(
 		return {}
 
 	var data := loadout.to_dictionary()
-	_check(data.size() == 3, "the saved loadout has exactly the stable-ID fields")
+	_check(data.size() == 1, "the saved loadout has exactly the required stable-ID field")
 	_check(
 		data.get("equipped_weapon_id") == "bow",
 		"the saved loadout preserves the equipped weapon ID"
 	)
-	_check(
-		data.get("weapon_ids") == ["greatsword", "bow"],
-		"the saved loadout preserves the ordered weapon IDs"
-	)
-	_check(
-		data.get("skill_set_id") == "bow_skills",
-		"the saved loadout preserves the active skill-set ID"
-	)
+	_check(not data.has("weapon_ids"), "the saved loadout does not duplicate the content-defined weapon list")
+	_check(not data.has("skill_set_id"), "the saved loadout does not persist the derived skill-set ID")
 
 	var only_ids := true
 	for value in data.values():
@@ -210,7 +209,10 @@ func _test_round_trip_and_restore(data: Dictionary, player: PlayerCharacter) -> 
 		return
 
 	var decoded: PlayerLoadout = PlayerLoadout.from_dictionary(parsed)
-	_check(decoded.validate(registry), "the round-tripped loadout validates through the registry")
+	_check(
+		decoded.validate(registry, ["greatsword", "bow"]),
+		"the round-tripped loadout validates through the registry"
+	)
 	_check(decoded.to_dictionary() == data, "the round trip preserves the serialized contract")
 
 	# Restore before _ready, the same timing the simulation uses for new slots.
@@ -225,11 +227,11 @@ func _test_round_trip_and_restore(data: Dictionary, player: PlayerCharacter) -> 
 	_check(fresh.get_active_weapon_id() == &"bow", "the restored player equips the saved weapon ID")
 	_check(
 		fresh.get_weapon_ids() == [&"greatsword", &"bow"],
-		"the restored player keeps the saved weapon order"
+		"the restored player uses the content-defined weapon order"
 	)
 	_check(
 		fresh.get_active_skill_set_id() == &"bow_skills",
-		"the restored player keeps the saved skill-set selection"
+		"the restored player derives the skill-set selection from the saved weapon"
 	)
 	_check(
 		fresh.get_active_weapon() == registry.get_weapon("bow"),
@@ -264,119 +266,100 @@ func _test_round_trip_and_restore(data: Dictionary, player: PlayerCharacter) -> 
 	)
 
 
-func _test_rejections(player: PlayerCharacter) -> void:
-	var valid_weapon_ids := ["greatsword", "bow"]
+func _test_override_cleared(player: PlayerCharacter, saved: Dictionary) -> void:
+	var override := WeaponSkillSet.new()
+	override.id = &"test_override"
+	override.display_name = "Test Override"
+	override.skills = [registry.get_skill("dash_attack")] as Array[SkillDef]
+	player.skill_set = override
+	_check(
+		player.get_active_skill_set_id() == &"test_override",
+		"the override is active before restore"
+	)
+	_check(
+		player.get_active_weapon_id() == &"bow",
+		"the override regression starts on the saved weapon"
+	)
 
-	_assert_rejected(
-		player,
-		"an unknown weapon ID",
-		{
-			"equipped_weapon_id": "greatsword",
-			"weapon_ids": ["greatsword", "missing_weapon"],
-			"skill_set_id": "greatsword_skills",
-		},
-		"not registered"
+	var decoded: PlayerLoadout = PlayerLoadout.from_dictionary(saved)
+	_check(
+		player.restore_loadout(decoded, registry),
+		"restoring clears a live skill-set override"
 	)
-	_assert_rejected(
-		player,
-		"a skill ID used as a weapon",
-		{
-			"equipped_weapon_id": "dash_attack",
-			"weapon_ids": ["dash_attack"],
-			"skill_set_id": "greatsword_skills",
-		},
-		"expected 'weapon'"
+	_check(
+		player.get_active_weapon_id() == &"bow",
+		"the restore preserves the saved equipped weapon"
 	)
-	_assert_rejected(
-		player,
-		"a weapon ID used as a skill set",
-		{
-			"equipped_weapon_id": "greatsword",
-			"weapon_ids": valid_weapon_ids,
-			"skill_set_id": "greatsword",
-		},
-		"expected 'weapon_skill_set'"
+	_check(
+		player.get_active_skill_set_id() == &"bow_skills",
+		"the restored skill-set ID is derived from the validated weapon"
 	)
-	_assert_rejected(
-		player,
-		"a missing skill set",
-		{
-			"equipped_weapon_id": "greatsword",
-			"weapon_ids": valid_weapon_ids,
-			"skill_set_id": "missing_skills",
-		},
-		"not registered"
+	_check(
+		player.skill_set == registry.get_weapon_skill_set("bow_skills"),
+		"the validated bow skill set is active after restore"
 	)
+
+
+func _test_rejections(player: PlayerCharacter) -> void:
 	_assert_rejected(
 		player,
-		"a skill set that does not match the equipped weapon",
-		{
-			"equipped_weapon_id": "bow",
-			"weapon_ids": valid_weapon_ids,
-			"skill_set_id": "greatsword_skills",
-		},
-		"does not match"
-	)
-	_assert_rejected(
-		player,
-		"a duplicate weapon",
-		{
-			"equipped_weapon_id": "greatsword",
-			"weapon_ids": ["greatsword", "greatsword"],
-			"skill_set_id": "greatsword_skills",
-		},
-		"duplicated"
-	)
-	_assert_rejected(
-		player,
-		"an equipped weapon outside the weapon list",
-		{
-			"equipped_weapon_id": "bow",
-			"weapon_ids": ["greatsword"],
-			"skill_set_id": "greatsword_skills",
-		},
+		"an unknown equipped weapon ID",
+		{"equipped_weapon_id": "missing_weapon"},
 		"not in weapon_ids"
 	)
 	_assert_rejected(
 		player,
-		"a resource path used as a weapon reference",
-		{
-			"equipped_weapon_id": "greatsword",
-			"weapon_ids": ["res://resources/weapons/greatsword.tres"],
-			"skill_set_id": "greatsword_skills",
-		},
+		"a skill ID used as the equipped weapon",
+		{"equipped_weapon_id": "dash_attack"},
+		"not in weapon_ids"
+	)
+	_assert_rejected(
+		player,
+		"a padded equipped weapon ID",
+		{"equipped_weapon_id": " greatsword "},
+		"leading or trailing whitespace"
+	)
+	_assert_rejected(
+		player,
+		"a resource path used as the equipped weapon",
+		{"equipped_weapon_id": "res://resources/weapons/greatsword.tres"},
 		"not a valid stable id"
 	)
 	_assert_rejected(
 		player,
-		"an empty weapon list",
-		{
-			"equipped_weapon_id": "greatsword",
-			"weapon_ids": [],
-			"skill_set_id": "greatsword_skills",
-		},
-		"at least one weapon"
+		"an empty equipped weapon ID",
+		{"equipped_weapon_id": ""},
+		"is empty"
 	)
 	_assert_rejected(
 		player,
-		"a non-string weapon reference",
-		{
-			"equipped_weapon_id": "greatsword",
-			"weapon_ids": ["greatsword", 42],
-			"skill_set_id": "greatsword_skills",
-		},
+		"a non-string equipped weapon ID",
+		{"equipped_weapon_id": 42},
+		"must be a stable-id string"
+	)
+	_assert_rejected(
+		player,
+		"a missing equipped weapon ID",
+		{},
 		"must be a stable-id string"
 	)
 
-	var malformed: PlayerLoadout = PlayerLoadout.from_dictionary({
-		"equipped_weapon_id": "greatsword",
-		"weapon_ids": "greatsword",
-	})
-	_check(not malformed.validate(registry), "a malformed weapon_ids value is rejected")
-	_check(not player.restore_loadout(malformed, registry), "a malformed loadout cannot restore")
+	var no_candidates: PlayerLoadout = PlayerLoadout.from_dictionary(
+		{"equipped_weapon_id": "greatsword"}
+	)
+	_check(
+		not no_candidates.validate(registry, []),
+		"a saved loadout needs a candidate weapon list"
+	)
 	_check(not player.restore_loadout(null, registry), "a null loadout cannot restore")
 	_check(
-		not player.restore_loadout(PlayerLoadout.from_dictionary({}), null),
+		not player.restore_loadout(PlayerLoadout.from_dictionary({}), registry),
+		"a malformed loadout cannot restore"
+	)
+	_check(
+		not player.restore_loadout(
+			PlayerLoadout.from_dictionary({"equipped_weapon_id": "greatsword"}), null
+		),
 		"restoring without a registry is rejected"
 	)
 
@@ -386,7 +369,7 @@ func _assert_rejected(
 ) -> void:
 	var before := player.capture_loadout().to_dictionary()
 	var loadout: PlayerLoadout = PlayerLoadout.from_dictionary(data)
-	var invalid := not loadout.validate(registry)
+	var invalid := not loadout.validate(registry, ["greatsword", "bow"])
 	_check(invalid, "%s is rejected" % label)
 	if invalid:
 		_check(
@@ -469,6 +452,77 @@ func _test_independent_registry_agreement(saved: Dictionary) -> void:
 			"the cross-registry restore preserves the saved weapon values"
 		)
 	fresh.queue_free()
+
+
+func _test_default_loadout_requirement() -> void:
+	var path := _write_manifest_without_default_weapons()
+	_check(not path.is_empty(), "a pack without default weapons was generated")
+	if path.is_empty():
+		return
+
+	var result = ContentRegistryScript.load_and_validate(path)
+	_check(result.is_valid(), "a pack without default weapons still validates")
+	if not result.is_valid():
+		for error in result.errors:
+			printerr("  ", error)
+		return
+
+	var simulation: LevelSimulation = LevelSimulationScript.new()
+	simulation.content_manifest_path = path
+	_check(
+		not simulation._load_content(),
+		"LevelSimulation refuses a validating pack without default weapons"
+	)
+	_check(
+		simulation.content == null,
+		"a refused default loadout leaves the simulation without active content"
+	)
+	_check(
+		simulation.content_error.contains("default weapon loadout"),
+		"the simulation refusal names the default weapon loadout requirement"
+	)
+	simulation.free()
+
+
+func _write_manifest_without_default_weapons() -> String:
+	var text := FileAccess.get_file_as_string(MANIFEST_PATH)
+	var parsed: Variant = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		_check(false, "could not parse the checked-in manifest for the refused-pack fixture")
+		return ""
+
+	var data: Dictionary = (parsed as Dictionary).duplicate(true)
+	var kept: Array = []
+	for entry in data.get("resources", []):
+		var type := String(entry.get("type", ""))
+		if type == "player_tunables" or type == "enemy_tunables":
+			kept.append(entry)
+	data["resources"] = kept
+	data["content_version"] = "1.1.0-no-default-weapons"
+
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEMP_MANIFEST_DIR))
+	var path := TEMP_MANIFEST_DIR.path_join("manifest_without_default_weapons.json")
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		_check(
+			false,
+			"could not write the refused-pack fixture: %s"
+			% error_string(FileAccess.get_open_error())
+		)
+		return ""
+	file.store_string(JSON.stringify(data, "\t", false) + "\n")
+	file.close()
+	return path
+
+
+func _cleanup_temp_files() -> void:
+	var dir := DirAccess.open(TEMP_MANIFEST_DIR)
+	if dir != null:
+		for file_name in dir.get_files():
+			dir.remove(file_name)
+	var absolute := ProjectSettings.globalize_path(TEMP_MANIFEST_DIR)
+	if DirAccess.dir_exists_absolute(absolute):
+		DirAccess.remove_absolute(absolute)
 
 
 func _same_skill(skill: SkillDef, registered: SkillDef) -> bool:

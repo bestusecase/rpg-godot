@@ -326,35 +326,79 @@ func _test_saved_equipment_references(registry) -> void:
 		not path_reference.is_valid() and path_reference.weapons.is_empty(),
 		"a resource path used as a saved weapon reference is rejected"
 	)
+	_check(
+		_errors_contain(path_reference.errors, "not a valid stable id"),
+		"resource-path rejection names the stable-ID grammar"
+	)
+
+	var padded_list: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		[" greatsword ", "bow"], "greatsword"
+	)
+	_check(
+		not padded_list.is_valid() and padded_list.weapons.is_empty(),
+		"a padded saved weapon ID is rejected instead of trimmed"
+	)
+	_check(
+		_errors_contain(padded_list.errors, "not a valid stable id"),
+		"padded weapon rejection names the stable-ID grammar"
+	)
+
+	var padded_equipped: ContentRegistry.WeaponLoadout = registry.resolve_weapon_loadout(
+		["greatsword", "bow"], " bow "
+	)
+	_check(not padded_equipped.is_valid(), "a padded equipped weapon ID is rejected")
+	_check(
+		_errors_contain(padded_equipped.errors, "not a valid stable id"),
+		"padded equipped rejection names the stable-ID grammar"
+	)
 
 	var saved_loadout: PlayerLoadout = PlayerLoadout.new()
 	saved_loadout.equipped_weapon_id = "greatsword"
-	saved_loadout.weapon_ids = ["greatsword", "bow"]
-	saved_loadout.skill_set_id = "greatsword_skills"
-	_check(saved_loadout.validate(registry), "a stable-ID PlayerLoadout validates through the registry")
 	_check(
+		saved_loadout.validate(registry, ["greatsword", "bow"]),
+		"a stable-ID PlayerLoadout validates through the registry"
+	)
+	_check(
+		saved_loadout.to_dictionary() == {"equipped_weapon_id": "greatsword"},
+		"a saved loadout serializes only the equipped stable ID"
+	)
+
+	var decoded_loadout: PlayerLoadout = PlayerLoadout.from_dictionary(
 		saved_loadout.to_dictionary()
-			== {
-				"equipped_weapon_id": "greatsword",
-				"weapon_ids": ["greatsword", "bow"],
-				"skill_set_id": "greatsword_skills",
-			},
-		"a saved loadout serializes to stable string IDs only"
+	)
+	_check(
+		decoded_loadout.validate(registry, ["greatsword", "bow"]),
+		"a serialized PlayerLoadout round-trips through the registry"
 	)
 
-	saved_loadout.skill_set_id = "dash_attack"
-	_check(not saved_loadout.validate(registry), "a skill ID used as a saved skill set is rejected")
+	saved_loadout.equipped_weapon_id = " greatsword "
 	_check(
-		_errors_contain(saved_loadout.errors, "expected 'weapon_skill_set'"),
-		"saved skill-set type rejection names the expected type"
+		not saved_loadout.validate(registry, ["greatsword", "bow"]),
+		"a padded saved equipped weapon ID is rejected instead of trimmed"
+	)
+	_check(
+		_errors_contain(saved_loadout.errors, "leading or trailing whitespace"),
+		"padded saved equipped rejection explains the whitespace"
 	)
 
-	saved_loadout.skill_set_id = "greatsword_skills"
-	saved_loadout.equipped_weapon_id = "bow"
-	_check(not saved_loadout.validate(registry), "a saved skill set that mismatches the equipped weapon is rejected")
+	saved_loadout.equipped_weapon_id = "res://resources/weapons/greatsword.tres"
 	_check(
-		_errors_contain(saved_loadout.errors, "does not match"),
-		"mismatched saved skill-set rejection explains the inconsistency"
+		not saved_loadout.validate(registry, ["greatsword", "bow"]),
+		"a resource path saved as the equipped weapon is rejected"
+	)
+	_check(
+		_errors_contain(saved_loadout.errors, "not a valid stable id"),
+		"path-like saved equipped rejection names the stable-ID grammar"
+	)
+
+	saved_loadout.equipped_weapon_id = "dash_attack"
+	_check(
+		not saved_loadout.validate(registry, ["greatsword", "bow"]),
+		"a skill ID saved as the equipped weapon is rejected"
+	)
+	_check(
+		_errors_contain(saved_loadout.errors, "not in weapon_ids"),
+		"wrong-type saved equipped rejection explains the weapon list mismatch"
 	)
 
 

@@ -177,7 +177,7 @@ func _read_resources(data: Dictionary, errors: Array[String]) -> void:
 
 func _read_entry(raw: Dictionary, label: String, errors: Array[String]) -> Dictionary:
 	var id := _required_string(raw, "id", label, errors)
-	if not id.is_empty() and not _is_valid_id(id):
+	if not id.is_empty() and not is_valid_stable_id(id):
 		errors.append(
 			"%s: stable ID '%s' must match [a-z][a-z0-9_]* and be at most %d characters"
 			% [label, id, MAX_ID_LENGTH]
@@ -213,7 +213,7 @@ func _read_entry(raw: Dictionary, label: String, errors: Array[String]) -> Dicti
 
 	if type == "weapon":
 		var skill_set := _required_string(raw, "skill_set", label, errors)
-		if not skill_set.is_empty() and not _is_valid_id(skill_set):
+		if not skill_set.is_empty() and not is_valid_stable_id(skill_set):
 			errors.append(
 				"%s: skill_set '%s' must match [a-z][a-z0-9_]*" % [label, skill_set]
 			)
@@ -245,7 +245,7 @@ func _read_references(
 			errors.append("%s.references[%d]: reference must be a non-empty string" % [label, index])
 			continue
 		var reference_id := String(reference)
-		if not _is_valid_id(reference_id):
+		if not is_valid_stable_id(reference_id):
 			errors.append(
 				"%s.references[%d]: '%s' is not a valid stable ID" % [label, index, reference_id]
 			)
@@ -347,7 +347,9 @@ static func _validate_range(
 		errors.append("%s minimum %d exceeds maximum %d" % [label, minimum, maximum])
 
 
-static func _is_valid_id(id: String) -> bool:
+## Shared stable-ID grammar for manifest entries, references, and saved
+## equipment. IDs are lower-case ASCII `[a-z][a-z0-9_]*`, at most 64 characters.
+static func is_valid_stable_id(id: String) -> bool:
 	if id.is_empty() or id.length() > MAX_ID_LENGTH:
 		return false
 	for index in id.length():

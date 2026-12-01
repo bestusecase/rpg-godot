@@ -306,6 +306,10 @@ func apply_content_loadout(
 func apply_weapons(new_weapons: Array[WeaponDef], equipped_index := 0) -> void:
 	weapons = new_weapons.duplicate()
 	active_weapon_index = clampi(equipped_index, 0, maxi(weapons.size() - 1, 0))
+	# The new validated loadout owns every skill-set selection. Drop per-player
+	# overrides so a stale test or presentation set cannot mask the saved weapon.
+	_skill_set_overrides.clear()
+	_standalone_skill_set = null
 	_sync_weapon_ids()
 
 	if not is_node_ready():
@@ -2245,11 +2249,12 @@ func get_active_weapon_id() -> StringName:
 	return weapon.id if weapon != null else &""
 
 
-## Stable IDs of every equipped weapon in swap order.
+## Stable IDs of every equipped weapon in swap order. This is a pure read; the
+## recorded `weapon_ids` field is refreshed by apply_weapons/_setup_weapons.
 func get_weapon_ids() -> Array[StringName]:
-	_sync_weapon_ids()
 	var ids: Array[StringName] = []
-	ids.assign(weapon_ids)
+	for weapon in weapons:
+		ids.append(weapon.id if weapon != null else &"")
 	return ids
 
 
@@ -2265,24 +2270,26 @@ func get_active_skill_set_id() -> StringName:
 	return active_set.id if active_set != null else &""
 
 
-## Captures only stable IDs for the equipped weapons and active selections.
+## Captures only the equipped weapon stable ID. The weapon list and its order
+## stay content-defined and are not persisted.
 func capture_loadout() -> PlayerLoadout:
 	var loadout := PlayerLoadout.new()
-	for id in get_weapon_ids():
-		loadout.weapon_ids.append(String(id))
 	loadout.equipped_weapon_id = String(get_active_weapon_id())
-	loadout.skill_set_id = String(get_active_skill_set_id())
 	return loadout
 
 
-## Restores a saved equipment loadout through one validated registry. Returns
-## false and leaves every equipped weapon unchanged when any reference is
-## unknown, duplicated, or the wrong type.
+## Restores a saved equipped weapon through one validated registry. A fresh body
+## uses the content-defined default weapon list; a live body uses its existing
+## list. Returns false and leaves every equipped weapon unchanged when the saved
+## ID is unknown, padded, or the wrong type.
 func restore_loadout(loadout: PlayerLoadout, registry: ContentRegistry) -> bool:
 	if loadout == null or registry == null:
 		return false
-	var resolved := loadout.resolve(registry)
-	if resolved == null or not resolved.is_valid():
+	var candidate_weapon_ids: Array = get_weapon_ids()
+	if candidate_weapon_ids.is_empty():
+		candidate_weapon_ids = DEFAULT_WEAPON_IDS
+	var resolved := loadout.resolve(registry, candidate_weapon_ids)
+	if resolved == null:
 		return false
 	apply_weapons(resolved.weapons, resolved.active_index)
 	return true

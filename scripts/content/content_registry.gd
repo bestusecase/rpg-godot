@@ -679,11 +679,12 @@ func _resource_stable_id(resource: Resource) -> String:
 	return ""
 
 
-## Saved references are strings (or StringNames when built in memory). Anything
-## else, including resource paths and object references, is rejected.
+## Saved references are strings (or StringNames when built in memory). Values
+## are returned verbatim so padded IDs and resource paths fail the stable-ID
+## grammar instead of being trimmed into a match.
 func _saved_id(value: Variant) -> String:
 	if typeof(value) == TYPE_STRING or typeof(value) == TYPE_STRING_NAME:
-		return String(value).strip_edges()
+		return String(value)
 	return ""
 
 
@@ -742,6 +743,9 @@ func resolve_weapon_loadout(
 		if id.is_empty():
 			result.errors.append("loadout weapon reference must be a non-empty stable ID")
 			continue
+		if not ManifestReader.is_valid_stable_id(id):
+			result.errors.append("loadout weapon '%s' is not a valid stable ID" % id)
+			continue
 		if result.weapon_ids.has(id):
 			result.errors.append("loadout weapon '%s' is duplicated" % id)
 			continue
@@ -768,6 +772,10 @@ func resolve_weapon_loadout(
 	var equipped := _saved_id(equipped_weapon_id)
 	if equipped.is_empty():
 		result.errors.append("loadout equipped_weapon_id must be a non-empty stable ID")
+	elif not ManifestReader.is_valid_stable_id(equipped):
+		result.errors.append(
+			"loadout equipped_weapon_id '%s' is not a valid stable ID" % equipped
+		)
 	else:
 		result.active_index = result.weapon_ids.find(equipped)
 		if result.active_index < 0:

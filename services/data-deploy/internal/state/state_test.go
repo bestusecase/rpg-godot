@@ -2,7 +2,9 @@ package state
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -247,5 +249,32 @@ func TestStorePersistsAndLocksConcurrentWriters(t *testing.T) {
 	}
 	if final.Sequence != 1+writers {
 		t.Fatalf("sequence = %d, want %d; writers were not serialised", final.Sequence, 1+writers)
+	}
+}
+
+// TestStateFileIsGroupReadable pins the deployment contract: the worker runs as
+// a separate build user, while the game server and ops CLI read state.json
+// through the shared runtime group.
+func TestStateFileIsGroupReadable(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose Unix permission bits")
+	}
+
+	dir := filepath.Join(t.TempDir(), "deploy")
+	store, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := store.Save(New()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	info, err := os.Stat(filepath.Join(dir, stateFileName))
+	if err != nil {
+		t.Fatalf("stat state.json: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Fatalf("state.json mode = %04o, want 0640", got)
 	}
 }

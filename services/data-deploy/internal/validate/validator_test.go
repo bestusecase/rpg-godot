@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// These tests write and execute temporary fake Godot binaries. They run
+// sequentially (no t.Parallel): a concurrent fork can inherit another test's
+// open write descriptor and make exec fail with ETXTBSY on Linux.
+
 func writeFakeGodot(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fake-godot")
@@ -37,8 +41,6 @@ func TestGodotValidatorAcceptsPassMarker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell binary requires a Unix shell")
 	}
-	t.Parallel()
-
 	binary := writeFakeGodot(t, `echo "CONTENT VALIDATION: PASS"`)
 	result := (GodotValidator{Binary: binary, Timeout: 5 * time.Second}).Validate(
 		context.Background(), projectWithCache(t), "content/manifest.json",
@@ -55,8 +57,6 @@ func TestGodotValidatorRejectsNonZeroExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell binary requires a Unix shell")
 	}
-	t.Parallel()
-
 	binary := writeFakeGodot(t, `
 echo "CONTENT VALIDATION ERROR: duplicate stable id 'greatsword'"
 echo "CONTENT VALIDATION: FAIL"
@@ -77,8 +77,6 @@ func TestGodotValidatorRejectsIncompatiblePack(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell binary requires a Unix shell")
 	}
-	t.Parallel()
-
 	binary := writeFakeGodot(t, `
 echo "CONTENT VALIDATION ERROR: pack requires protocol 2, build speaks 1"
 echo "CONTENT VALIDATION: INCOMPATIBLE"
@@ -99,8 +97,6 @@ func TestGodotValidatorTimesOut(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell binary requires a Unix shell")
 	}
-	t.Parallel()
-
 	binary := writeFakeGodot(t, `sleep 30`)
 	started := time.Now()
 	result := (GodotValidator{Binary: binary, Timeout: 150 * time.Millisecond}).Validate(
@@ -121,8 +117,6 @@ func TestGodotValidatorRejectsFailedImport(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell binary requires a Unix shell")
 	}
-	t.Parallel()
-
 	binary := writeFakeGodot(t, `
 for argument in "$@"; do
   if [ "$argument" = "--import" ]; then
@@ -147,8 +141,6 @@ func TestGodotValidatorSkipsImportWhenCacheExists(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake shell binary requires a Unix shell")
 	}
-	t.Parallel()
-
 	binary := writeFakeGodot(t, `
 for argument in "$@"; do
   if [ "$argument" = "--import" ]; then

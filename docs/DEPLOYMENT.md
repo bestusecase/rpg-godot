@@ -1,0 +1,297 @@
+# Systemd and Caddy deployment
+
+This is the operator runbook for the online stack:
+
+- **Caddy** is the only public listener. It obtains and renews certificates
+  automatically and serves HTTPS for the portal/API and WSS for the game.
+- **systemd** supervises three unprivileged services: the Godot dedicated
+  server, the auth/portal service, and the data-deploy worker.
+- Every backend binds a loopback address. No service except Caddy has a public
+  socket, and the data-deploy worker has no socket at all.
+- There is **no public deployment webhook**. Content only moves forward when the
+  worker fetches Git, validates a pack, and swaps `state.json` under a file lock.
+
+The checked-in configuration lives in [`deploy/`](../deploy/).
+
+## Topology
+
+| Public name | Caddy site | Upstream | Protocol |
+| --- | --- | --- | --- |
+| `RPG_PORTAL_DOMAIN` | portal/API | `127.0.0.1:8081` | HTTPS → plaintext loopback HTTP |
+| `RPG_GAME_DOMAIN` | game | `127.0.0.1:9100` | WSS → plaintext loopback WebSocket |
+| — | ops diagnostics | `127.0.0.1:9101` | loopback admin socket, read-only `status` |
+| — | data-deploy | none | pull-only Git worker, no listener |
+
+Caddy's own admin API is pinned to `127.0.0.1:2019` and is used by
+`systemctl reload caddy`. It is never proxied. The game admin socket rejects a
+non-loopback bind at startup, and the auth service rejects a non-loopback
+listen address at startup, so a misconfigured unit fails closed instead of
+exposing a backend.
+
+## What the operator must provision
+
+1. **DNS.** Two hostnames (portal and game) pointing at the host. Caddy obtains
+   certificates over ACME once these resolve.
+2. **Caddy** with write access to `/var/lib/caddy` and ports 80/443. Set
+   `RPG_PORTAL_DOMAIN`, `RPG_GAME_DOMAIN`, and `RPG_TLS_EMAIL` in Caddy's
+   environment (for example `/etc/default/caddy` or a systemd drop-in).
+3. **Binaries** at the documented paths:
+   `/usr/local/bin/portal`, `/usr/local/bin/rpg-godot-server`,
+   `/usr/local/bin/data-deploy`, `/usr/local/bin/ops`, and
+   `/usr/local/bin/godot`.
+4. **The project** at `/srv/rpg-godot`, readable by the `rpg-godot` user. The
+   installer creates a writable `/srv/rpg-godot/.godot` for Godot's import
+   cache; an exported server with an embedded PCK can omit the checkout
+   entirely by changing `RPG_GODOT_PROJECT_DIR` and `--path`.
+5. **A private join code** and, if email delivery is enabled, the mail
+   transport configuration. Replace the placeholders in
+   `/etc/rpg-godot/auth.env`. Never commit a filled-in env file.
+6. **A read-only Git deploy key** for the worker. Put it where the
+   `rpg-godot-client` user can read it (for example an `IdentityFile` in that
+   user's SSH config) and set `DATA_DEPLOY_REPO` in
+   `/etc/rpg-godot/deploy.env`.
+7. **A database backup** before changing binaries, because the auth service is
+   the only migration authority and runs migrations at startup.
+
+## Install
+
+```sh
+sudo ./deploy/install.sh            # users, directories, units, examples
+sudo ./deploy/install.sh --start    # also start the services
+```
+
+The installer is idempotent. It keeps existing env files, `ops.json`, and
+`Caddyfile` unless `--force` is passed. It never writes a real secret: the
+installed files contain placeholders.
+
+It creates:
+
+| Path | Owner:group | Mode | Purpose |
+| --- | --- | --- | --- |
+| `/srv/rpg-godot` | `root:rpg-godot` | `0750` | read-only game checkout |
+| `/srv/rpg-godot/.godot` | `rpg-godot:rpg-godot` | `0750` | the only writable path in the checkout: Godot's import cache |
+| `/var/lib/rpg-godot` | `rpg-godot:rpg-godot` | `0750` | auth data and SQLite database |
+| `/var/lib/rpg-godot-server` | `rpg-godot:rpg-godot` | `0750` | game server `HOME` and Godot user cache |
+| `/var/lib/rpg-deploy` | `rpg-godot-client:rpg-godot` | `0750` | worker mirror, packs, `state.json` |
+| `/etc/rpg-godot` | `root:rpg-godot` | `0750` | env files and `ops.json` |
+| `/etc/systemd/system/rpg-godot-*.service` | `root:root` | `0644` | units |
+| `/etc/caddy/Caddyfile` | `root:caddy` | `0644` | public TLS/proxy config |
+
+The deploy worker runs as `rpg-godot-client` because it executes validation
+builds against fetched content. The game server runs as `rpg-godot` and reads
+the activated pack through the shared `rpg-godot` group. The auth service runs
+as `rpg-godot` and is the only writer of the online database.
+
+After installing, edit the env files and start:
+
+```sh
+sudoedit /etc/rpg-godot/auth.env
+sudoedit /etc/rpg-godot/server.env
+sudoedit /etc/rpg-godot/deploy.env
+
+sudo systemctl start rpg-godot-auth rpg-godot-deploy
+sudo systemctl start rpg-godot-server
+sudo systemctl start rpg-godot-healthcheck.timer
+sudo systemctl reload caddy
+```
+
+## Units
+
+| Unit | Role | Restart policy |
+| --- | --- | --- |
+| `rpg-godot-auth.service` | auth/portal on `127.0.0.1:8081` | `on-failure`, `RestartSec=2s`, 5 starts / 60s |
+| `rpg-godot-server.service` | game on `127.0.0.1:9100`, admin on `127.0.0.1:9101` | `on-failure`, `RestartSec=3s`, 10 starts / 60s |
+| `rpg-godot-deploy.service` | pull-only content worker | `on-failure`, `RestartSec=10s`, 5 starts / 120s |
+| `rpg-godot-healthcheck.service` + `.timer` | `ops status --json` every minute | oneshot, retried by the timer |
+
+All three long-running units:
+
+- declare `Wants=network-online.target` and `After=network-online.target` so
+  they start after boot networking is usable;
+- run as an unprivileged `User=`/`Group=` with `NoNewPrivileges=yes`,
+  `PrivateTmp=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, and a restricted
+  address-family set;
+- log stdout and stderr to journald with a stable `SyslogIdentifier`;
+- have a graceful `TimeoutStopSec` and a bounded start-limit window so a crash
+  loop stops instead of spinning forever.
+
+`rpg-godot-server.service` waits for `rpg-godot-auth.service` so character
+entry is not attempted against a service that has not bound its socket.
+
+### Health checks
+
+`rpg-godot-healthcheck.timer` runs after two minutes and then every minute. It
+executes `/usr/local/bin/rpg-godot-healthcheck`, which reads
+`/etc/rpg-godot/ops.json` and delegates to the ops CLI:
+
+```sh
+/usr/local/bin/ops status --config /etc/rpg-godot/ops.json --json
+```
+
+The installed `ops.json` deliberately omits the optional `services` map. That
+map is for the ops CLI's own PID-file control mode; systemd owns these process
+lifecycles, so probing absent PID files would report a false degradation. The
+health check therefore relies on the live auth health endpoint, the game admin
+socket, the database, and the deploy state — all of which the running services
+publish. To use `ops start/stop/restart` instead of systemd, add a `services`
+map from [`services/ops/README.md`](../../services/ops/README.md) and do not
+enable the units.
+
+The ops CLI is the single health authority. It probes the auth health endpoint,
+the game admin socket, the auth database, the data-deploy state, autosave
+freshness, and content version. It exits `2` when the
+connected-player count is unknown, `1` when a surface is degraded, and `0` when
+healthy. A failed timer run is visible with:
+
+```sh
+systemctl status rpg-godot-healthcheck.service
+journalctl -u rpg-godot-healthcheck.service
+```
+
+The wrapper has no retry loop and no fallback status. It fails closed.
+
+## Caddy
+
+[`deploy/Caddyfile`](../deploy/Caddyfile) has two sites and a global block:
+
+- `email` sets the ACME account; automatic HTTPS is left at its default, so
+  Caddy obtains and renews certificates for both names.
+- `admin 127.0.0.1:2019` keeps Caddy's API loopback-only for reloads.
+- The portal site pins TLS 1.2/1.3, adds HSTS and `nosniff`, compresses API
+  responses, and proxies to `127.0.0.1:8081`.
+- The game site pins the same TLS versions and proxies WebSocket upgrades to
+  `127.0.0.1:9100` with `flush_interval -1`, no streaming read/write or
+  response-header deadline, and `stream_close_delay 5m` so a reload does not
+  disconnect every player at once.
+- The portal site explicitly returns `404` for `/hooks*`, `/webhook*`,
+  `/deploy*`, and `/api/v1/deploy*`. The worker has no HTTP listener, so there
+  is nothing else a webhook could reach.
+
+Validate and reload:
+
+```sh
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo systemctl reload caddy
+```
+
+A reload applies the new configuration without terminating existing WebSocket
+tunnels immediately: the old config stays alive for the
+`stream_close_delay 5m` window. If validation fails, the running config is
+unchanged.
+
+## Operator runbook
+
+### Daily status
+
+```sh
+systemctl is-active rpg-godot-auth rpg-godot-server rpg-godot-deploy
+systemctl list-timers rpg-godot-healthcheck.timer
+/usr/local/bin/ops status --config /etc/rpg-godot/ops.json
+```
+
+Use `--json` for scripts. Exit code `2` means the player count is unknown: do
+not treat it as zero.
+
+### Logs
+
+```sh
+journalctl -u rpg-godot-auth -u rpg-godot-server -u rpg-godot-deploy -f
+journalctl -u rpg-godot-server --since "10 min ago"
+```
+
+Logs contain no passwords, join codes, session tokens, run tokens, or reconnect
+tokens. Request bodies are not logged.
+
+### Restart one service
+
+```sh
+sudo systemctl restart rpg-godot-server
+sudo systemctl restart rpg-godot-auth
+sudo systemctl restart rpg-godot-deploy
+```
+
+The game server keeps the town and durable state in auth; a restart is safe.
+Auth restarts invalidate no durable character state, but connected game
+sessions lose their run-token requests during the gap. Restarting auth while
+players are connected is acceptable but causes autosave retries; prefer a quiet
+window.
+
+### Content rollback
+
+Rollback is a worker operation, not a web request:
+
+```sh
+/usr/local/bin/ops rollback content --config /etc/rpg-godot/ops.json
+```
+
+It delegates to data-deploy, which owns `state.json` and its lock. Run it again
+to roll forward.
+
+### Certificate problem
+
+```sh
+journalctl -u caddy --since "30 min ago"
+curl -I https://$RPG_PORTAL_DOMAIN/health
+```
+
+Check DNS, ports 80/443, and that both hostnames resolve. Caddy renews
+automatically; never copy a certificate into the repository.
+
+### Health-check failure
+
+1. Run the ops command manually and read `errors`.
+2. If `connected_players` is `null`, the game admin socket is unreachable;
+   check `rpg-godot-server` and `--admin-port=9101`.
+3. If auth is degraded, check `journalctl -u rpg-godot-auth` and the database
+   schema version.
+4. If the worker is stale, check its Git credentials and the last poll time in
+   `ops status --json`.
+
+## Validation without a VPS
+
+The deployment configuration is tested locally, without root, Caddy, or a
+public hostname:
+
+```sh
+cd tests/deploy
+gofmt -l .        # must print nothing
+go vet ./...
+go test ./...
+
+# Optional if systemd is installed:
+systemd-analyze verify ../../deploy/systemd/*.service ../../deploy/systemd/*.timer
+
+# Optional if Caddy is installed:
+caddy validate --config ../../deploy/Caddyfile --adapter caddyfile
+```
+
+`systemd-analyze verify` reports the unit's `ExecStart` binaries as missing on a
+workstation or CI runner that has not installed them; that is expected. The Go
+tests parse the same unit files and assert restart policy, start limits,
+`network-online.target`, the unprivileged user, journald logging, hardening, and
+loopback-only binds. CI stubs the documented binary paths before running
+`systemd-analyze verify` so syntax and dependency errors still fail the build.
+
+The Go test suite covers:
+
+- **Fake supervision.** It parses `Restart=`, `RestartSec=`, and the start-limit
+  window and simulates clean exits, crash loops, and spaced crashes, asserting
+  that a clean exit is not restarted, a burst stops the service, and spaced
+  failures keep restarting.
+- **Caddyfile policy.** A strict parser and a golden tree assert automatic
+  HTTPS, TLS 1.2/1.3, loopback-only upstreams, WebSocket upgrade forwarding and
+  streaming timeouts, a loopback admin API, and the 404 webhook guard. If
+  `caddy` is installed, `caddy validate` runs as an additional test.
+- **Local TLS/WSS.** A generated self-signed certificate terminates TLS in a
+  local reverse proxy built from the parsed Caddyfile routes. A real WebSocket
+  client upgrades, exchanges a frame, and proves HTTPS works, while a plaintext
+  request to the public port is rejected. Every backend address is asserted to
+  be a loopback plaintext listener.
+
+## Not exposed
+
+- No public deployment webhook or activation HTTP endpoint.
+- No public game admin socket; the only command is read-only `status`.
+- No public Caddy admin API.
+- No secret, generated certificate, runtime database, or `.godot/` cache in the
+  repository.

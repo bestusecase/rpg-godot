@@ -418,6 +418,8 @@ func _test_tunables(registry) -> void:
 		_check(player.walk_speed == 5.5, "player tunables preserve walk speed")
 		_check(player.sprint_speed == 12.0, "player tunables preserve sprint speed")
 		_check(player.jump_height == 1.6, "player tunables preserve jump height")
+		_check(player.wall_jump_height == 1.5, "player tunables preserve wall jump height")
+		_check(player.wall_jump_push == 5.0, "player tunables preserve wall jump push")
 		_check(player.dodge_max_charges == 2, "player tunables preserve dodge charges")
 		_check(
 			player.dodge_sprint_blend_time == 0.15,
@@ -683,7 +685,9 @@ func _test_invalid_manifests() -> void:
 			"walk_speed must be > 0",
 			"dodge_duration must be > 0",
 			"dodge_max_charges must be >= 1",
-			"dodge_sprint_blend_time must be >= 0",
+			"wall_jump_height must be > 0",
+			"wall_jump_push must be > 0",
+			"wall_jump_cooldown_time must be >= 0",
 			"min_pitch_deg must be less than max_pitch_deg",
 		]
 	)
@@ -795,7 +799,9 @@ func _write_invalid_player_tunables_resource() -> String:
 	invalid.walk_speed = 0.0
 	invalid.dodge_duration = 0.0
 	invalid.dodge_max_charges = 0
-	invalid.dodge_sprint_blend_time = -1.0
+	invalid.wall_jump_height = 0.0
+	invalid.wall_jump_push = 0.0
+	invalid.wall_jump_cooldown_time = -1.0
 	invalid.min_pitch_deg = 90.0
 	invalid.max_pitch_deg = -90.0
 	var error := ResourceSaver.save(invalid, TEMP_INVALID_PLAYER_PATH)

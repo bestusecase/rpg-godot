@@ -37,6 +37,14 @@ extends Resource
 @export var coyote_time: float = 0.1
 @export var jump_buffer_time: float = 0.1
 
+@export_group("Wall Jump")
+## Apex of a wall jump. A wall jump never refreshes the midair jump.
+@export var wall_jump_height: float = 1.5
+## Horizontal speed away from the wall when a wall jump starts.
+@export var wall_jump_push: float = 5.0
+## Minimum time between wall jumps, so one press cannot chain twice.
+@export var wall_jump_cooldown_time: float = 0.12
+
 @export_group("Camera")
 ## The yaw/pitch pivot sits on the character so it never drifts across the
 ## screen while turning. The shoulder offset is applied to the arm instead.

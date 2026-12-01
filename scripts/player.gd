@@ -34,6 +34,9 @@ const CHEST_HEIGHT := 1.0
 const ARROW_START_HEIGHT := 1.1
 const ARROW_AIM_DISTANCE := 300.0
 const STORM_MARKER_RAY_STEPS := 12
+## A wall jump starts from a wall slide, not from brushing a wall while still
+## rising. This keeps the normal double jump usable next to tier walls.
+const WALL_JUMP_MIN_FALL_SPEED := 2.0
 
 ## Standard starting loadout, resolved through the validated ContentRegistry by
 ## LevelSimulation before each player's _ready. The order also defines the swap
@@ -94,6 +97,13 @@ var finisher_stun := 0.0
 @export var air_jump_height: float = 1.25
 @export var coyote_time: float = 0.1
 @export var jump_buffer_time: float = 0.1
+@export_group("Wall Jump")
+## Apex of a wall jump. A wall jump never refreshes the midair jump.
+@export var wall_jump_height: float = 1.5
+## Horizontal speed away from the wall when a wall jump starts.
+@export var wall_jump_push: float = 5.0
+## Minimum time between wall jumps, so one press cannot chain twice.
+@export var wall_jump_cooldown_time: float = 0.12
 
 @export_group("Camera")
 ## The yaw/pitch pivot sits on the character so it never drifts across the
@@ -193,6 +203,7 @@ var _air_jumps_left := 1
 var _coyote_timer := 0.0
 var _jump_buffer := 0.0
 var _jump_launch_pending := false
+var _wall_jump_cooldown := 0.0
 
 var _air_slash_available := true
 var _air_slash_active := false
@@ -261,6 +272,9 @@ func apply_tunables(tunables: PlayerTunables) -> void:
 	air_jump_height = tunables.air_jump_height
 	coyote_time = tunables.coyote_time
 	jump_buffer_time = tunables.jump_buffer_time
+	wall_jump_height = tunables.wall_jump_height
+	wall_jump_push = tunables.wall_jump_push
+	wall_jump_cooldown_time = tunables.wall_jump_cooldown_time
 	camera_height = tunables.camera_height
 	shoulder_offset = tunables.shoulder_offset
 	dodge_distance = tunables.dodge_distance
@@ -574,6 +588,7 @@ func _physics_process(delta: float) -> void:
 	if not preserve_air_combo:
 		_combo_grace = maxf(_combo_grace - delta, 0.0)
 	_jump_buffer = maxf(_jump_buffer - delta, 0.0)
+	_wall_jump_cooldown = maxf(_wall_jump_cooldown - delta, 0.0)
 	_tick_skill_cooldowns(delta)
 	_emit_skill_state()
 	_tick_regen(delta)
@@ -765,6 +780,21 @@ func _try_jump() -> bool:
 		_air_jumps_left = 1
 		return true
 
+	if _wall_jump_cooldown <= 0.0:
+		var wall_normal := _wall_jump_contact()
+		if wall_normal.length_squared() > 0.0001:
+			_cancel_attack(_continues_combo_in_air())
+			_cancel_air_slash()
+			# The wall pushes the body up and away. This deliberately does not
+			# touch _air_jumps_left: a wall jump never refreshes the double jump.
+			velocity.x = wall_normal.x * wall_jump_push
+			velocity.z = wall_normal.z * wall_jump_push
+			velocity.y = _jump_speed(wall_jump_height)
+			_jump_buffer = 0.0
+			_jump_launch_pending = true
+			_wall_jump_cooldown = wall_jump_cooldown_time
+			return true
+
 	if _air_jumps_left > 0:
 		_cancel_attack(_continues_combo_in_air())
 		_cancel_air_slash()
@@ -778,6 +808,19 @@ func _try_jump() -> bool:
 
 func _jump_speed(height: float) -> float:
 	return sqrt(2.0 * gravity * height)
+
+
+## Returns the outward normal of a wall the airborne body can jump from, or
+## zero when it is not sliding down a wall. Requiring wall contact and a falling
+## body keeps the ordinary double jump working next to tier walls.
+func _wall_jump_contact() -> Vector3:
+	if not is_on_wall() or velocity.y > -WALL_JUMP_MIN_FALL_SPEED:
+		return Vector3.ZERO
+	var contact := get_wall_normal()
+	contact.y = 0.0
+	if contact.length_squared() < 0.0001:
+		return Vector3.ZERO
+	return contact.normalized()
 
 
 func _jump_input_allowed() -> bool:

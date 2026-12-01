@@ -10,6 +10,7 @@ var connect_url := ""
 var rejected := false
 var hud: Hud
 var projectile_presentation: ClientProjectilePresentation
+var storm_presentation: ClientStormPresentation
 ## One automatic resume attempt per process, using the ephemeral token from the
 ## last welcome. A second drop ends the process instead of looping.
 var reconnect_attempted := false
@@ -46,6 +47,11 @@ func _ready() -> void:
 	projectile_presentation = ClientProjectilePresentation.new()
 	projectile_presentation.client = client
 	add_child(projectile_presentation)
+	# Draw server-owned Arrow Storm zones plus client-side cosmetic falling
+	# arrows and the local aiming marker.
+	storm_presentation = ClientStormPresentation.new()
+	storm_presentation.client = client
+	add_child(storm_presentation)
 	client.joined.connect(_on_joined)
 	client.rejected.connect(_on_rejected)
 	client.disconnected.connect(_on_disconnected)
@@ -78,6 +84,13 @@ func _process(_delta: float) -> void:
 	hud.set_town_countdown(
 		client.get_town_countdown_ms(), client.is_town_countdown()
 	)
+
+
+## Escape cancels the local storm marker immediately. The client also asks the
+## server-side aim to cancel, so the two can never disagree about the next cast.
+func _unhandled_input(event: InputEvent) -> void:
+	if client != null and event.is_action_pressed("ui_cancel"):
+		client.cancel_storm_aim()
 
 
 func _on_joined(welcome: Dictionary) -> void:

@@ -56,6 +56,23 @@ class Actor:
 	var player_slot := -1
 	var weapon_id := ""
 	var player_name := ""
+	## Authoritative skill cooldowns/charge data for the active weapon. Each
+	## entry carries slot, id, behavior, cooldown_ms, remaining_ms, radius,
+	## storm_radius, and cast_range. Client prediction is corrected from here.
+	var skills: Array = []
+	## Authoritative dodge charges, max, recharge ratio, and gate timer.
+	var dodge: Dictionary = {}
+	## In-progress server skill or storm-aim phase, or empty.
+	var cast: Dictionary = {}
+	## Storm zone geometry and cadence, present only for `kind == storm`.
+	var storm_radius := 0.0
+	var storm_caster := -1
+	var storm_duration_ms := 0
+	var storm_remaining_ms := 0
+	var storm_tick_interval_ms := 0
+	var storm_tick_damage := 0.0
+	var storm_ticks_total := 0
+	var storm_ticks_done := 0
 	var updated_ms := 0
 	var last_seq := -1
 
@@ -355,6 +372,23 @@ func _upsert(record: Dictionary, sequence: int, now_ms: int) -> void:
 	actor.player_slot = int(record.get("player_slot", -1))
 	actor.weapon_id = String(record.get("weapon_id", ""))
 	actor.player_name = String(record.get("player_name", ""))
+	var skills_value: Variant = record.get("skills", [])
+	actor.skills = (skills_value as Array).duplicate(true) \
+		if typeof(skills_value) == TYPE_ARRAY else []
+	var dodge_value: Variant = record.get("dodge", {})
+	actor.dodge = (dodge_value as Dictionary).duplicate(true) \
+		if typeof(dodge_value) == TYPE_DICTIONARY else {}
+	var cast_value: Variant = record.get("cast", {})
+	actor.cast = (cast_value as Dictionary).duplicate(true) \
+		if typeof(cast_value) == TYPE_DICTIONARY else {}
+	actor.storm_radius = float(record.get("radius", 0.0))
+	actor.storm_caster = int(record.get("caster", -1))
+	actor.storm_duration_ms = int(record.get("duration_ms", 0))
+	actor.storm_remaining_ms = int(record.get("remaining_ms", 0))
+	actor.storm_tick_interval_ms = int(record.get("tick_interval_ms", 0))
+	actor.storm_tick_damage = float(record.get("tick_damage", 0.0))
+	actor.storm_ticks_total = int(record.get("ticks_total", 0))
+	actor.storm_ticks_done = int(record.get("ticks_done", 0))
 	actor.updated_ms = now_ms
 	actor.last_seq = sequence
 	if refresh_segment:

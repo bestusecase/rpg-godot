@@ -252,6 +252,92 @@ func get_weapon_cooldowns() -> Array:
 	return weapon_cooldowns.duplicate(true)
 
 
+## Authoritative cooldown/charge view for the active weapon skill set. Every
+## client receives the same remaining times; a client prediction may animate a
+## spend immediately, but this is the value that corrects it. The storm radius
+## and cast range are included so a client can draw a local aiming marker
+## without owning a copy of the skill resource.
+func get_network_skill_state() -> Array:
+	var result: Array = []
+	for slot in range(skill_cooldowns.size()):
+		var skill := _skill_at(slot)
+		if skill == null:
+			continue
+		result.append({
+			"slot": slot,
+			"id": String(skill.id),
+			"behavior": int(skill.behavior),
+			"cooldown_ms": int(round(maxf(skill.cooldown, 0.0) * 1000.0)),
+			"remaining_ms": int(ceil(maxf(float(skill_cooldowns[slot]), 0.0) * 1000.0)),
+			"radius": snappedf(skill.radius, 0.01),
+			"storm_radius": snappedf(skill.storm_radius, 0.01),
+			"cast_range": snappedf(skill.storm_cast_range, 0.01),
+		})
+	return result
+
+
+## Authoritative dodge charges and recharge progress. The server owns the count,
+## the shared recharge timer, and the post-dodge gate; clients mirror them for
+## the HUD and correct any local prediction.
+func get_network_dodge_state() -> Dictionary:
+	return {
+		"charges": dodge_charges,
+		"max": int(body.dodge_max_charges),
+		"recharge_ratio": snappedf(get_dodge_recharge_ratio(), 0.001),
+		"recharge_ms": int(ceil(maxf(dodge_recharge_timer, 0.0) * 1000.0)),
+		"gate_ms": int(ceil(maxf(dodge_cooldown, 0.0) * 1000.0)),
+	}
+
+
+## Authoritative in-progress skill/charge/storm-aim state. It lets a client
+## animate the server's charged shot or storm aiming without owning the phase
+## machine, and it is optional/additive on the wire.
+func get_network_cast_state() -> Dictionary:
+	if storm.is_aiming():
+		return {
+			"kind": "storm_aim",
+			"slot": storm.slot,
+			"id": String(storm.skill.id) if storm.skill != null else "",
+			"target_valid": storm.target_valid,
+		}
+	if state != CombatEnums.State.SKILL or cast.skill == null:
+		return {}
+	return {
+		"kind": "skill",
+		"slot": cast.slot,
+		"id": String(cast.skill.id),
+		"behavior": int(cast.skill.behavior),
+		"phase": int(cast.phase),
+		"phase_name": _skill_phase_name(cast.phase),
+		"timer_ms": int(ceil(maxf(cast.timer, 0.0) * 1000.0)),
+	}
+
+
+static func _skill_phase_name(phase: int) -> String:
+	match phase:
+		CombatEnums.SkillPhase.WINDUP:
+			return "windup"
+		CombatEnums.SkillPhase.CHARGE:
+			return "charge"
+		CombatEnums.SkillPhase.ACTIVE:
+			return "active"
+		CombatEnums.SkillPhase.RECOVERY:
+			return "recovery"
+		CombatEnums.SkillPhase.LAUNCH:
+			return "launch"
+		CombatEnums.SkillPhase.BURST:
+			return "burst"
+		CombatEnums.SkillPhase.HOP_UP:
+			return "hop_up"
+		CombatEnums.SkillPhase.DROP:
+			return "drop"
+		CombatEnums.SkillPhase.DIVE:
+			return "dive"
+		CombatEnums.SkillPhase.IMPACT:
+			return "impact"
+	return "unknown"
+
+
 func set_skill_cooldown(slot: int, seconds: float) -> void:
 	if slot >= 0 and slot < skill_cooldowns.size():
 		skill_cooldowns[slot] = maxf(seconds, 0.0)

@@ -216,6 +216,17 @@ func record(binding: Binding) -> Dictionary:
 			extra["weapon_id"] = String(weapon.id)
 		if not node.display_name.is_empty():
 			extra["player_name"] = node.display_name
+		# Authoritative cooldown/charge snapshots. Clients mirror these values
+		# and correct a local prediction; the server still validates every cast.
+		var skills: Array = node.get_network_skill_state()
+		if not skills.is_empty():
+			extra["skills"] = skills
+		var dodge: Dictionary = node.get_network_dodge_state()
+		if not dodge.is_empty():
+			extra["dodge"] = dodge
+		var cast_state: Dictionary = node.get_network_cast_state()
+		if not cast_state.is_empty():
+			extra["cast"] = cast_state
 	elif binding.kind == NetProtocol.ACTOR_KIND_ENEMY and node is EnemyCharacter:
 		velocity = node.velocity
 		health = node.health
@@ -227,8 +238,20 @@ func record(binding: Binding) -> Dictionary:
 		if direction.length_squared() > 0.0001:
 			velocity = direction.normalized() * node.speed
 		state = "flying"
-	elif binding.kind == NetProtocol.ACTOR_KIND_STORM:
-		state = "active"
+	elif binding.kind == NetProtocol.ACTOR_KIND_STORM and node is ArrowStorm:
+		var zone := node as ArrowStorm
+		state = "active" if zone.get_remaining_ms() > 0 else "expired"
+		# Zone geometry and cadence are authoritative. Every client renders the
+		# same radius, caster, tick count, and remaining lifetime from this
+		# record; falling arrows remain cosmetic and client-side.
+		extra["radius"] = snappedf(zone.radius, 0.01)
+		extra["caster"] = int(zone.attacker_actor_id)
+		extra["duration_ms"] = int(round(maxf(zone.duration, 0.0) * 1000.0))
+		extra["remaining_ms"] = zone.get_remaining_ms()
+		extra["tick_interval_ms"] = int(round(maxf(zone.tick_interval, 0.0) * 1000.0))
+		extra["tick_damage"] = snappedf(zone.tick_damage, 0.01)
+		extra["ticks_total"] = zone.get_tick_count()
+		extra["ticks_done"] = zone.get_ticks_done()
 
 	var result := NetProtocol.actor(
 		binding.actor_id,

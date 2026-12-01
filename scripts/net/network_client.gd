@@ -32,6 +32,10 @@ signal combat_death_received(event: Dictionary)
 signal projectile_event_received(event: Dictionary)
 ## The local predicted hit feedback moved between predicted/confirmed/corrected.
 signal projectile_feedback_changed(feedback: Dictionary)
+## Reliable server-owned Arrow Storm placement, including its stable actor id.
+signal storm_event_received(event: Dictionary)
+## One reliable authoritative Arrow Storm tick.
+signal storm_tick_received(event: Dictionary)
 ## Reliable temporary-death menu, sent only to the dying player.
 signal player_death_received(event: Dictionary)
 signal player_respawned(event: Dictionary)
@@ -66,6 +70,14 @@ var prediction := MovementPrediction.new()
 var combat := ClientCombat.new()
 ## Authoritative arrow tracers and predicted-hit reconciliation.
 var projectiles := ClientProjectiles.new()
+## Authoritative skill cooldown/charge mirror plus local prediction.
+var skills := ClientSkills.new()
+## Client-local storm aiming and predicted placement.
+var storm_aim := ClientStormAim.new()
+var storm_events_applied := 0
+var storm_tick_events_applied := 0
+var last_storm_event: Dictionary = {}
+var last_storm_tick: Dictionary = {}
 ## Configurable interpolation delay used to smooth previous/current positions.
 var interpolation_delay_ms := NetProtocol.INTERPOLATION_DELAY_MS
 var snapshots_applied := 0
@@ -129,6 +141,7 @@ var _synthetic_sprint := false
 var _synthetic_look := Vector2.ZERO
 var _synthetic_buttons := 0
 var _last_buttons := 0
+var _pending_storm_cancel_slot := -1
 var _client_tick := 0
 var _town_state_received_ms := 0
 var _last_url := ""
@@ -198,7 +211,14 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	combat.reset()
 	projectiles.reset()
 	projectiles.set_registry(actor_registry)
+	skills.reset()
+	storm_aim.reset()
+	storm_events_applied = 0
+	storm_tick_events_applied = 0
+	last_storm_event = {}
+	last_storm_tick = {}
 	_last_buttons = 0
+	_pending_storm_cancel_slot = -1
 	_tracker = NetProtocol.SnapshotTracker.new()
 	latest_snapshot = {}
 	latest_snapshot_seq = -1
@@ -302,7 +322,10 @@ func _physics_process(delta: float) -> void:
 	if _peer == null:
 		return
 	if state == State.JOINED:
-		projectiles.prune(Time.get_ticks_msec())
+		var now := Time.get_ticks_msec()
+		projectiles.prune(now)
+		skills.prune(now)
+		storm_aim.prune(now)
 	_peer.poll()
 	var ws_state := _peer.get_ready_state()
 
@@ -427,6 +450,8 @@ func _handle_welcome(message: Dictionary) -> void:
 	)
 	combat.set_local_actor(int(message.get("actor_id", -1)))
 	projectiles.set_local_actor(int(message.get("actor_id", -1)))
+	skills.set_local_actor(int(message.get("actor_id", -1)))
+	storm_aim.set_local_actor(int(message.get("actor_id", -1)))
 	joined.emit(message)
 
 
@@ -454,6 +479,7 @@ func _handle_snapshot(message: Dictionary) -> void:
 	actor_registry.apply_snapshot(message)
 	_apply_town_state(message.get("town", {}))
 	_apply_local_authority(message)
+	_sync_local_skills()
 	snapshot_applied.emit(message)
 	presence_changed.emit(presence.teammates(actor_registry))
 
@@ -470,6 +496,7 @@ func _handle_world_state(message: Dictionary) -> void:
 	actor_registry.apply_world_state(message)
 	_apply_town_state(message.get("town", {}))
 	_seed_local_authority()
+	_sync_local_skills()
 	# Every snapshot generated after this world state has a newer sequence.
 	_tracker.seed(latest_world_state_seq)
 	world_state_applied.emit(message)
@@ -551,6 +578,19 @@ func _handle_combat_event(message: Dictionary) -> void:
 	if state != State.JOINED:
 		return
 	var event := String(message.get("event", ""))
+	if event == "storm":
+		if storm_aim.apply_storm_event(message, Time.get_ticks_msec()):
+			storm_events_applied += 1
+			last_storm_event = message.duplicate(true)
+			combat_event_received.emit(message)
+			storm_event_received.emit(message)
+		return
+	if event == "storm_tick":
+		storm_tick_events_applied += 1
+		last_storm_tick = message.duplicate(true)
+		combat_event_received.emit(message)
+		storm_tick_received.emit(message)
+		return
 	# Projectile launches are tracked by the tracer model, not the melee combat
 	# mirror. They are still reliable combat events within protocol 1.
 	if event == "projectile":
@@ -621,6 +661,12 @@ func _handle_player_respawned(message: Dictionary) -> void:
 		combat.reset(actor_id)
 		projectiles.reset(actor_id)
 		projectiles.set_registry(actor_registry)
+		skills.reset(actor_id)
+		storm_aim.reset(actor_id)
+		storm_events_applied = 0
+		storm_tick_events_applied = 0
+		last_storm_event = {}
+		last_storm_tick = {}
 	player_respawned.emit(message)
 
 
@@ -683,6 +729,8 @@ func _handle_character_switch_result(message: Dictionary) -> void:
 		combat.reset(int(message.get("actor_id", -1)))
 		projectiles.reset(int(message.get("actor_id", -1)))
 		projectiles.set_registry(actor_registry)
+		skills.reset(int(message.get("actor_id", -1)))
+		storm_aim.reset(int(message.get("actor_id", -1)))
 		awaiting_respawn = false
 		death_event = {}
 	character_switched.emit(message)
@@ -736,6 +784,12 @@ func _send_input() -> Error:
 	_client_tick += maxi(1, NetProtocol.SIMULATION_HZ / NetProtocol.INPUT_HZ)
 	var sampled := _sample_command()
 	var buttons := int(sampled["buttons"])
+	# Escape/UI cancellation asks the server-side storm aim to cancel through
+	# the same skill edge the server already understands. The client cancels
+	# its local marker immediately; this one-shot bit keeps both sides aligned.
+	if _pending_storm_cancel_slot >= 0:
+		buttons |= NetProtocol.INPUT_BUTTON_SKILL_1 << _pending_storm_cancel_slot
+		_pending_storm_cancel_slot = -1
 	var pressed := buttons & ~_last_buttons
 	_last_buttons = buttons
 	var command := NetProtocol.input_command(
@@ -748,15 +802,25 @@ func _send_input() -> Error:
 	# Local presentation reacts to the button edge immediately. The server
 	# still owns the swing, hit, damage, cooldown, and death; this only keeps
 	# the local animation from waiting for a round trip.
-	if pressed & NetProtocol.INPUT_BUTTON_ATTACK:
-		combat.begin_local_swing("light")
-		_predict_local_projectile(sampled.get("look", Vector2.ZERO))
-	elif pressed & (
-		NetProtocol.INPUT_BUTTON_SKILL_1 | NetProtocol.INPUT_BUTTON_SKILL_2
-		| NetProtocol.INPUT_BUTTON_SKILL_3 | NetProtocol.INPUT_BUTTON_SKILL_4
-		| NetProtocol.INPUT_BUTTON_SKILL_5
-	):
-		combat.begin_local_swing("skill")
+	var now := Time.get_ticks_msec()
+	var local_actor := actor_registry.get_actor(presence.local_actor_id)
+	if storm_aim.is_aiming():
+		storm_aim.update(local_actor, sampled.get("look", Vector2.ZERO), now)
+		if pressed & (NetProtocol.INPUT_BUTTON_JUMP | NetProtocol.INPUT_BUTTON_DODGE):
+			storm_aim.cancel()
+	var skill_slot := _pressed_skill_slot(pressed)
+	if skill_slot >= 0:
+		_handle_local_skill_press(skill_slot, sampled.get("look", Vector2.ZERO), local_actor, now)
+	elif pressed & NetProtocol.INPUT_BUTTON_ATTACK:
+		if storm_aim.is_aiming():
+			var placed := storm_aim.predict_place(now)
+			if not placed.is_empty():
+				skills.predict_skill(storm_aim.slot, now)
+				combat.begin_local_swing("skill", storm_aim.slot, now)
+			storm_aim.cancel()
+		else:
+			combat.begin_local_swing("light")
+			_predict_local_projectile(sampled.get("look", Vector2.ZERO))
 	_recent_commands.push_front(command)
 	while _recent_commands.size() > NetProtocol.INPUT_REDUNDANCY:
 		_recent_commands.pop_back()
@@ -770,6 +834,86 @@ func _send_input() -> Error:
 
 	_queue_or_send(NetProtocol.input_message(_recent_commands))
 	return OK
+
+
+func _pressed_skill_slot(pressed: int) -> int:
+	for slot in range(5):
+		if pressed & (NetProtocol.INPUT_BUTTON_SKILL_1 << slot):
+			return slot
+	return -1
+
+
+## One skill edge. Storm aiming starts locally and stays responsive; every other
+## skill records a presentation cooldown that the authoritative record corrects.
+## The server still decides whether anything is cast.
+func _handle_local_skill_press(
+	slot: int, look: Vector2, actor: ClientActorRegistry.Actor, now_ms: int
+) -> void:
+	if storm_aim.is_aiming() and storm_aim.slot != slot and skills.is_ready(slot, now_ms):
+		# The authoritative skill flow cancels storm aim when another ready
+		# skill starts. Mirror that immediately so the local marker does not
+		# linger for a round trip.
+		storm_aim.cancel()
+	var entry := skills.skill(slot)
+	if entry.is_empty():
+		skills.predict_skill(slot, now_ms)
+		combat.begin_local_swing("skill", slot, now_ms)
+		return
+	if int(entry.get("behavior", -1)) == ClientSkills.BEHAVIOR_STORM:
+		if storm_aim.is_aiming() and storm_aim.slot == slot:
+			storm_aim.cancel()
+			return
+		if not skills.is_ready(slot, now_ms):
+			skills.predict_skill(slot, now_ms)
+			return
+		storm_aim.start(slot, entry)
+		storm_aim.update(actor, look, now_ms)
+		combat.begin_local_swing("skill", slot, now_ms)
+		return
+	if not skills.is_ready(slot, now_ms):
+		skills.predict_skill(slot, now_ms)
+		return
+	skills.predict_skill(slot, now_ms)
+	combat.begin_local_swing("skill", slot, now_ms)
+
+
+## Mirrors the authoritative cooldown/charge record and cancels a local storm
+## aim that the server says can no longer be cast.
+func _sync_local_skills() -> void:
+	var actor := actor_registry.get_actor(presence.local_actor_id)
+	if actor != null:
+		skills.apply_actor(actor, Time.get_ticks_msec())
+	var now := Time.get_ticks_msec()
+	if storm_aim.is_aiming() and not skills.is_ready(storm_aim.slot, now):
+		storm_aim.cancel()
+		return
+	# If the server never entered storm aiming (for example a cooldown gate that
+	# the local mirror had not yet observed), drop the local marker instead of
+	# leaving a prediction on screen forever.
+	if storm_aim.is_aiming() and actor != null and actor.cast.is_empty() \
+		and now - storm_aim.started_ms > 600:
+		storm_aim.cancel()
+
+
+## Local aiming marker and predicted zones for presentation.
+func get_storm_aim_state() -> Dictionary:
+	var state := storm_aim.get_state()
+	state["predicted"] = storm_aim.predicted_zones(Time.get_ticks_msec())
+	return state
+
+
+func get_predicted_storms(now_ms: int = -1) -> Array[Dictionary]:
+	return storm_aim.predicted_zones(now_ms)
+
+
+## Cancels storm aiming locally and asks the server to cancel through one skill
+## edge on the next command. Without this, a client-side Escape would leave the
+## authoritative aim active.
+func cancel_storm_aim() -> void:
+	if not storm_aim.is_aiming():
+		return
+	_pending_storm_cancel_slot = storm_aim.slot
+	storm_aim.cancel()
 
 
 ## Presentation-only local arrow prediction. It starts a tracer and a best-effort
@@ -961,6 +1105,10 @@ func describe() -> Dictionary:
 		"prediction": prediction.get_state(Time.get_ticks_msec()),
 		"combat": combat.describe(),
 		"projectiles": projectiles.describe(),
+		"skills": skills.describe(),
+		"storm_aim": storm_aim.describe(),
+		"storm_events_applied": storm_events_applied,
+		"storm_tick_events_applied": storm_tick_events_applied,
 		"death_events_applied": death_events_applied,
 		"respawn_events_applied": respawn_events_applied,
 		"awaiting_respawn": awaiting_respawn,

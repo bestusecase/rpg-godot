@@ -68,6 +68,19 @@ const ACTOR_RECORD_KEYS := [
 	"player_slot",
 	"weapon_id",
 	"player_name",
+	# Authoritative skill/charge mirror (#86). Optional on protocol 1.
+	"skills",
+	"dodge",
+	"cast",
+	# Arrow Storm geometry and cadence (#86). Present only for `kind == storm`.
+	"radius",
+	"caster",
+	"duration_ms",
+	"remaining_ms",
+	"tick_interval_ms",
+	"tick_damage",
+	"ticks_total",
+	"ticks_done",
 ]
 
 ## Hard wire limit. A snapshot with four players is far below this.
@@ -701,12 +714,14 @@ static func actor_event(event: String, record: Dictionary, rejoin := false) -> D
 
 
 ## Reliable authoritative combat event. `event` is `swing`, `damage`, `death`,
-## or `projectile`. A `projectile` event is the server-owned launch of a bow
-## arrow: it carries the stable actor id, the shooter, the content id, and the
-## spawn position/velocity so clients can start a smooth tracer immediately.
-## These are additive within protocol 1: a client that does not know the type
-## ignores it, and every field is plain identity/damage data.
-const COMBAT_EVENTS := ["swing", "damage", "death", "projectile"]
+## `projectile`, `storm`, or `storm_tick`. A `projectile` event is the
+## server-owned launch of a bow arrow: it carries the stable actor id, the
+## shooter, the content id, and the spawn position/velocity so clients can start
+## a smooth tracer immediately. A `storm` event is the server-owned placement of
+## an Arrow Storm zone (radius, cadence, tick count), and `storm_tick` labels one
+## applied tick. These are additive within protocol 1: a client that does not
+## know the type ignores it, and every field is plain identity/damage data.
+const COMBAT_EVENTS := ["swing", "damage", "death", "projectile", "storm", "storm_tick"]
 
 
 static func combat_event(event: String, fields: Dictionary = {}) -> Dictionary:

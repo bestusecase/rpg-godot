@@ -95,6 +95,60 @@ func _test_hello_versions() -> void:
 		"character entry requires the handshake first"
 	)
 
+	# The pre-entry compatibility matrix. Each rejection carries a stable
+	# update-required reason and the required/allowed versions the launcher
+	# explains; the old specific codes stay for protocol-1 compatibility.
+	var current := good.duplicate()
+	current["content_sync"] = true
+	current["content_schema"] = 1
+	current["content_version"] = "1.8.0"
+	var current_result := NetProtocol.evaluate_hello(current, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0")
+	_check(bool(current_result.get("ok", false)), "the current client passes the full compatibility gate")
+
+	var too_old := current.duplicate()
+	too_old["protocol"] = 0
+	var old_result := NetProtocol.evaluate_hello(too_old, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0")
+	_check(old_result.get("code", "") == "incompatible_protocol", "a too-old protocol is rejected")
+	_check(old_result.get("reason", "") == "client_too_old", "the too-old reason is stable")
+	_check(
+		bool(old_result.get("extra", {}).get("update_required", false)),
+		"a too-old client is told an update is required"
+	)
+	_check(
+		int(old_result.get("extra", {}).get("required_protocol", 0)) == 1,
+		"the rejection names the required protocol"
+	)
+
+	var too_new := current.duplicate()
+	too_new["protocol"] = 2
+	var new_result := NetProtocol.evaluate_hello(too_new, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0")
+	_check(new_result.get("code", "") == "incompatible_protocol", "a too-new protocol is rejected")
+	_check(new_result.get("reason", "") == "client_too_new", "the too-new reason is stable")
+
+	var bad_schema := current.duplicate()
+	bad_schema["content_schema"] = 2
+	var content_result := NetProtocol.evaluate_hello(
+		bad_schema, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0"
+	)
+	_check(content_result.get("code", "") == "incompatible_content", "an incompatible content schema is rejected")
+	_check(content_result.get("reason", "") == "content_schema_mismatch", "the content reason is stable")
+	_check(
+		int(content_result.get("extra", {}).get("required_content_schema", 0)) == 1,
+		"the rejection names the required content schema"
+	)
+
+	var stale_unsynced := current.duplicate()
+	stale_unsynced["content_sync"] = false
+	stale_unsynced["content_version"] = "1.7.0"
+	var stale_result := NetProtocol.evaluate_hello(
+		stale_unsynced, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0"
+	)
+	_check(
+		stale_result.get("code", "") == "incompatible_content"
+			and stale_result.get("reason", "") == "content_version_mismatch",
+		"a non-syncing stale content version is rejected"
+	)
+
 
 func _test_rejection_and_welcome() -> void:
 	var rejection := NetProtocol.reject("incompatible_protocol", "update required", {

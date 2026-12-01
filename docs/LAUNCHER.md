@@ -398,6 +398,42 @@ public key. The release workflow refuses to sign with a key the embedded trust
 store does not match. See [`RELEASES.md`](RELEASES.md) for the manifest schema,
 artifact names, provisioning, and rotation.
 
+## Compatibility and update-required UX
+
+The server rejects an incompatible client before character entry with a stable
+update-required reason and the required/allowed protocol, build, and content
+matrix (see [`NETWORKING.md`](NETWORKING.md#compatibility-and-update-required-rejection)).
+The Godot client prints one whitelisted line:
+
+```text
+CLIENT REJECTED {"code":"incompatible_protocol","reason":"client_too_old",
+ "reason_code":"update_required","update_required":true,
+ "required_protocol":1,"client_protocol":0,"required_content_schema":1}
+```
+
+`run --mode online` forwards the child output unchanged and parses only that
+line. On an update-required mismatch it prints a plain-language explanation of
+what the server requires versus what the client reported, then checks the signed
+release feed for a newer build that matches the required protocol and content
+schema:
+
+- **Compatible release found** — prints the version and the exact action, for
+  example
+  `player-launcher update --with-client --required-protocol=2 --required-content-schema=1`.
+  The explicit flags let the older launcher install the signed release for the
+  server's contract even when its own compiled protocol predates the bump.
+- **No compatible release** — says so plainly and points the player at the
+  server operator.
+- **Feed unreachable or unverified** — says the check could not complete and
+  still offers the update action.
+
+The check only discovers and verifies a signed manifest; it never installs until
+the player runs `update`. The parsed rejection is restricted to version metadata,
+so a password, session token, game token, reconnect capability, or arbitrary
+server field can never appear in the launcher's explanation, arguments, logs, or
+diagnostics. A compatible client receives a normal `welcome` and continues to
+character selection without any extra prompt.
+
 ## Self-update and rollback
 
 `player-launcher update` discovers a signed release, verifies it, and installs
@@ -416,7 +452,16 @@ player-launcher update --release-url https://releases.example.com/rpg-godot
 
 # Restore the previous launcher after a bad update.
 player-launcher rollback
+
+# Compatibility update for a server that requires a newer protocol/schema.
+player-launcher update --with-client --required-protocol=2 --required-content-schema=1
 ```
+
+`--required-protocol` and `--required-content-schema` override the release
+contract that `update` compares before installing. The compatibility UX fills
+them from the server's rejection so a launcher that predates a protocol bump can
+still install the newer signed bridge release. They default to `0`, which keeps
+the existing "must match this launcher" behaviour.
 
 `--release-url` is also read from `RPG_GODOT_RELEASE_URL`; the default is
 `https://github.com/bestusecase/rpg-godot/releases/latest/download`. The
@@ -437,7 +482,9 @@ Nothing is installed until every check below succeeds:
    equal to the release version, target newer than the installed version, and
    target at or above `compatibility.min_launcher` and `launcher.min_version`.
 4. Require the release's `compatibility.protocol` and
-   `compatibility.content_schema` to equal the values this launcher supports.
+   `compatibility.content_schema` to equal the values this launcher supports,
+   or the server-required values supplied by `--required-protocol` and
+   `--required-content-schema` from the compatibility UX.
 5. Select the `launcher` artifact (and optionally `client`) for the current
    `platform`/`arch`. A missing artifact is an incompatible release.
 6. Download each artifact into a private staging directory, enforcing the

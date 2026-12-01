@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/compat"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
@@ -35,6 +36,13 @@ const (
 	ExitOK    = 0
 	ExitError = 1
 	ExitUsage = 2
+)
+
+// Test seams. Production uses the package defaults; tests replace these to
+// exercise the compatibility UX without a network or a real Godot process.
+var (
+	runClient              = launcher.Run
+	checkCompatibleRelease = compat.CheckRelease
 )
 
 // Main runs the CLI with a background context. It is the seam used by tests.
@@ -227,16 +235,26 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 		return ExitError
 	}
 
-	err = launcher.Run(ctx, launcher.Config{
+	// The client prints one structured rejection line when the server's
+	// pre-entry compatibility gate refuses it. Forwarding through the monitor
+	// keeps the launcher output unchanged while capturing only the whitelisted
+	// version matrix.
+	monitor := compat.NewMonitor(stdout, stderr)
+	err = runClient(ctx, launcher.Config{
 		Executable: *godot,
 		GameDir:    *gameDir,
 		Mode:       *mode,
 		ExtraArgs:  flags.Args(),
-		Stdout:     stdout,
-		Stderr:     stderr,
+		Stdout:     monitor.Stdout(),
+		Stderr:     monitor.Stderr(),
 		Log:        stderr,
 		Handoff:    handoffOptions,
 	})
+	monitor.Flush()
+	if mismatch, ok := monitor.Rejection(); ok && mismatch.UpdateRequired {
+		reportCompatibilityMismatch(ctx, mismatch, stderr)
+		return ExitError
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return ExitOK
@@ -245,6 +263,54 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 		return ExitError
 	}
 	return ExitOK
+}
+
+// reportCompatibilityMismatch explains a pre-entry server rejection and offers
+// the signed self-update. It reports whether a compatible release exists, or
+// says so plainly when the release feed has none. Only version metadata from
+// the whitelisted rejection is printed: never a password, session token, game
+// token, or reconnect capability.
+func reportCompatibilityMismatch(ctx context.Context, mismatch compat.Mismatch, stderr io.Writer) {
+	command := compat.UpdateCommandFor(mismatch.RequiredProtocol, mismatch.RequiredContentSchema)
+	fmt.Fprintln(stderr, "player-launcher: update required")
+	for _, line := range strings.Split(strings.TrimRight(mismatch.Explain(), "\n"), "\n") {
+		fmt.Fprintf(stderr, "player-launcher: %s\n", line)
+	}
+	if mismatch.RequiredProtocol <= 0 && mismatch.RequiredContentSchema <= 0 {
+		fmt.Fprintf(stderr, "player-launcher: run %q for a compatible launcher and game client\n", command)
+		return
+	}
+	status := checkCompatibleRelease(ctx, compat.CheckConfig{
+		ReleaseBaseURL: os.Getenv(releaseURLEnv),
+		InstallDir:     os.Getenv(launcherDirEnv),
+		CurrentVersion: Version,
+		Protocol:       mismatch.RequiredProtocol,
+		ContentSchema:  mismatch.RequiredContentSchema,
+	})
+	switch status.Status {
+	case compat.StatusAvailable:
+		fmt.Fprintf(
+			stderr,
+			"player-launcher: compatible release %s is available; run %q to install it\n",
+			status.Version,
+			command,
+		)
+	case compat.StatusNoCompatible:
+		fmt.Fprintf(
+			stderr,
+			"player-launcher: no compatible release is available yet; the server requires protocol %d and content schema %d, so contact the server operator\n",
+			mismatch.RequiredProtocol,
+			mismatch.RequiredContentSchema,
+		)
+	case compat.StatusCheckFailed:
+		fmt.Fprintf(
+			stderr,
+			"player-launcher: could not check the signed release feed; when it is reachable run %q\n",
+			command,
+		)
+	default:
+		fmt.Fprintf(stderr, "player-launcher: run %q for a compatible launcher and game client\n", command)
+	}
 }
 
 func renderScreen(w io.Writer, state *shell.State) {

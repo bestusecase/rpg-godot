@@ -54,6 +54,30 @@ enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
 const DEFAULT_HANDSHAKE_TIMEOUT := 5.0
 
+## Fields a launcher or presentation may see from a reject message. Unknown
+## fields are dropped so a malformed or hostile server cannot smuggle a token,
+## password, or other capability into launcher output and diagnostics.
+const REJECTION_DETAIL_KEYS := [
+	"code",
+	"message",
+	"reason",
+	"reason_code",
+	"update_required",
+	"required_protocol",
+	"allowed_protocol",
+	"server_protocol",
+	"client_protocol",
+	"required_build",
+	"server_build",
+	"client_build",
+	"required_content_schema",
+	"allowed_content_schema",
+	"server_content_schema",
+	"client_content_schema",
+	"server_content_version",
+	"client_content_version",
+]
+
 var state := State.IDLE
 var url := ""
 var welcome: Dictionary = {}
@@ -100,8 +124,21 @@ var duplicate_inputs := false
 var reorder_inputs := false
 var rejection_code := ""
 var rejection_message := ""
+## Whitelisted machine-readable rejection metadata. It carries the stable
+## update-required reason and the required/allowed version matrix, never a
+## game token, session token, password, or reconnect capability.
+var rejection: Dictionary = {}
 var close_code := -1
 var close_reason := ""
+
+## Optional connection overrides for the version-matrix tests. Production keeps
+## these at the build defaults and reads the checked-in pack identity.
+var content_sync_override := -1
+var content_schema_override := -1
+var content_version_override := ""
+var content_fingerprint_override := ""
+var _has_content_version_override := false
+var _has_content_fingerprint_override := false
 
 ## Test and launcher overrides. Production callers leave these at the build
 ## defaults so the server can reject a mismatched binary.
@@ -210,6 +247,15 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	reconnect_grace_ms = int(options.get("reconnect_grace_ms", 0))
 	character_id = int(options.get("character_id", character_id))
 	character = {}
+	rejection_code = ""
+	rejection_message = ""
+	rejection = {}
+	content_sync_override = int(options.get("content_sync", -1))
+	content_schema_override = int(options.get("content_schema", -1))
+	content_version_override = str(options.get("content_version", ""))
+	content_fingerprint_override = str(options.get("content_fingerprint", ""))
+	_has_content_version_override = options.has("content_version")
+	_has_content_fingerprint_override = options.has("content_fingerprint")
 	death_event = {}
 	death_events_applied = 0
 	respawn_events_applied = 0
@@ -265,6 +311,8 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	town_states_applied = 0
 	_town_state_received_ms = 0
 	sync_content = bool(options.get("sync_content", true))
+	if content_sync_override >= 0:
+		sync_content = content_sync_override != 0
 	content_manifest_path = str(
 		options.get("content_manifest_path", "res://content/manifest.json")
 	)
@@ -287,8 +335,10 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	_content_chunks_received = 0
 	_pending_content = {}
 	_content_request_sent = false
-	if sync_content:
-		_read_local_content_identity()
+	# Always advertise the local pack identity. A syncing client uses it as a
+	# negotiation hint; a non-syncing client must already match the server's
+	# active version or the pre-entry gate rejects it.
+	_read_local_content_identity()
 
 	_peer = WebSocketPeer.new()
 	_peer.inbound_buffer_size = NetProtocol.MAX_MESSAGE_BYTES
@@ -438,6 +488,15 @@ func _read_local_content_identity() -> void:
 		_local_content_version = String((parsed as Dictionary).get("content_version", ""))
 
 
+## The schema this build can validate. It comes from the compiled content
+## contract, not a pack a stale client happens to have installed, so a server
+## can tell a recoverable old pack from a build that cannot speak the schema.
+func _client_content_schema() -> int:
+	if content_schema_override >= 0:
+		return content_schema_override
+	return ContentRegistry.CURRENT_CONTENT_SCHEMA_VERSION
+
+
 func _send_hello() -> void:
 	var hello := {
 		"t": "hello",
@@ -445,10 +504,19 @@ func _send_hello() -> void:
 		"build": build_override,
 		"name": client_name,
 	}
-	if sync_content:
-		hello["content_sync"] = true
-		hello["content_version"] = _local_content_version
-		hello["content_fingerprint"] = _local_content_fingerprint
+	# Content identity is always advertised so the server's pre-entry gate can
+	# reject an incompatible schema or a non-syncing client that reports a
+	# different active version. Older servers ignore the additive fields.
+	var hello_version := _local_content_version
+	var hello_fingerprint := _local_content_fingerprint
+	if _has_content_version_override:
+		hello_version = content_version_override
+	if _has_content_fingerprint_override:
+		hello_fingerprint = content_fingerprint_override
+	hello["content_sync"] = sync_content
+	hello["content_version"] = hello_version
+	hello["content_fingerprint"] = hello_fingerprint
+	hello["content_schema"] = _client_content_schema()
 	# Authenticated entry is additive within protocol 1: servers that do not
 	# require a token ignore these fields, and offline clients omit them.
 	if not game_token.is_empty():
@@ -560,7 +628,15 @@ func _handle_welcome(message: Dictionary) -> void:
 		_request_content()
 
 
+func _record_rejection(message: Dictionary) -> void:
+	rejection = {}
+	for key in REJECTION_DETAIL_KEYS:
+		if message.has(key):
+			rejection[key] = message[key]
+
+
 func _handle_rejection(message: Dictionary) -> void:
+	_record_rejection(message)
 	rejection_code = String(message.get("code", "rejected"))
 	rejection_message = String(message.get("message", "server rejected the client"))
 	rejected.emit(rejection_code, rejection_message)
@@ -1350,6 +1426,7 @@ func _fail_handshake(code: String, message: String) -> void:
 		return
 	rejection_code = code
 	rejection_message = message
+	rejection = {"code": code, "message": message}
 	rejected.emit(code, message)
 	close(NetProtocol.CLOSE_POLICY, code)
 

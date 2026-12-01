@@ -190,10 +190,16 @@ func _on_player_respawned(event: Dictionary) -> void:
 
 func _on_rejected(code: String, message: String) -> void:
 	rejected = true
-	printerr(
-		"CLIENT REJECTED ",
-		JSON.stringify({"code": code, "message": message})
-	)
+	# The launcher parses this one structured line to explain an update-required
+	# mismatch and offer the signed self-update. `client.rejection` is already
+	# whitelisted to version metadata, so no token or password can reach it.
+	var details: Dictionary = {"code": code, "message": message}
+	if client != null:
+		for key in client.rejection:
+			if key == "code":
+				continue
+			details[key] = client.rejection[key]
+	printerr("CLIENT REJECTED ", JSON.stringify(details))
 	get_tree().quit(1)
 
 

@@ -171,6 +171,11 @@ func _run_incompatible() -> void:
 	_check(rejection_code == "incompatible_protocol", "incompatible protocol is rejected")
 	_check(not joined_flag, "incompatible client never receives a welcome")
 	_check(not welcome.has("slot"), "incompatible client never enters a character slot")
+	_check(
+		String(client.rejection.get("reason", "")) == "client_too_new"
+			and bool(client.rejection.get("update_required", false)),
+		"incompatible protocol carries the update-required reason matrix"
+	)
 
 
 func _run_timeout() -> void:

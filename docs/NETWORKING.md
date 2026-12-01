@@ -82,11 +82,18 @@ loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
 1. Client connects with a WebSocket upgrade (TLS when the URL is `wss://`).
 2. Client sends one `hello` immediately:
    ```json
-   {"t":"hello","protocol":1,"build":"0.1.0","name":"player"}
+   {"t":"hello","protocol":1,"build":"0.1.0","name":"player",
+    "content_sync":true,"content_version":"1.8.0",
+    "content_fingerprint":"<sha256>","content_schema":1}
    ```
+   `content_sync` says the client can stage a pack through the #107 transfer.
+   `content_schema` is the schema the client build can validate. The version and
+   fingerprint are a negotiation hint; all four fields are additive within
+   protocol 1 and older servers ignore them.
    An authenticated launch adds two optional fields:
    ```json
    {"t":"hello","protocol":1,"build":"0.1.0","name":"player",
+    "content_sync":true,"content_version":"1.8.0","content_schema":1,
     "game_token":"<single-use game handoff token>","character_id":7}
    ```
    `character_id` may be omitted or `0`, which asks the auth service to use the
@@ -94,14 +101,16 @@ loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
    single-use capability issued in its previous `welcome` instead:
    ```json
    {"t":"hello","protocol":1,"build":"0.1.0","name":"player",
+    "content_sync":true,"content_version":"1.8.0","content_schema":1,
     "reconnect_token":"<opaque 32-byte capability>","character_id":7}
    ```
    A reconnect token takes precedence over game-token entry. An unknown,
    expired, or already-consumed token is rejected with
    `invalid_reconnect_token` before any slot or body exists.
-3. Server validates the protocol and build **before** allocating a character
-   slot, contacting the character store, or applying any gameplay state. An
-   incompatible protocol therefore never consumes the single-use game token.
+3. Server validates the protocol, build, and content compatibility **before**
+   allocating a character slot, contacting the character store, or applying any
+   gameplay state. An incompatible client therefore never consumes the
+   single-use game token, creates a character, or receives world state.
 4. When the server is configured with an auth URL (`--auth-url=`), it then
    consumes the game token and loads the selected character. A missing, unknown,
    expired, revoked, or already-consumed token is rejected with
@@ -122,8 +131,10 @@ loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
    `character`, `reconnect_token`, and `reconnect_grace_ms` are additive;
    offline entries omit `character`.
 7. An incompatible client receives a `reject` with `code` one of
-   `incompatible_protocol`, `incompatible_build`, `bad_hello`,
-   `handshake_required`, or `handshake_timeout`, then the server closes.
+   `incompatible_protocol`, `incompatible_build`, `incompatible_content`,
+   `bad_hello`, `handshake_required`, or `handshake_timeout`, then the server
+   closes. A version rejection is marked `update_required: true` and carries the
+   matrix described below.
 8. A compatible client arriving when four characters are active receives a
    `reject` with `code: "server_full"` and `max_players: 4`. There is no queue
    and no spectator slot.
@@ -137,6 +148,47 @@ loopback-backend layout when Caddy terminates public TLS. With a pair it speaks
 The client is closed if the full TLS/WebSocket/hello/entry exchange exceeds the
 server deadline. The harness sets a one-second deadline for the timeout probe;
 the product default is five seconds.
+
+### Compatibility and update-required rejection
+
+The pre-entry gate is evaluated in this order: transport handshake, `hello`
+type, protocol, build, then content. It always runs before the reconnect
+reservation, the four-character capacity gate, the game-token exchange, and any
+character-store call. A rejected client therefore owns no slot, no character,
+and no actor ID, and its single-use game token stays unspent.
+
+The stable, machine-readable update contract is `reason_code:
+"update_required"` (also `update_required: true`). The specific legacy `code`
+remains for protocol-1 compatibility. `reason` says which direction the matrix
+failed.
+
+| `code` | `reason` | Meaning |
+| --- | --- | --- |
+| `incompatible_protocol` | `client_too_old` | Client protocol is below the server protocol. |
+| `incompatible_protocol` | `client_too_new` | Client protocol is above the server protocol. |
+| `incompatible_build` | `client_build_mismatch` | Protocol matches but the build identity differs. |
+| `incompatible_content` | `content_schema_mismatch` | The client cannot validate the active pack schema. |
+| `incompatible_content` | `content_version_mismatch` | A non-syncing client reports a different active pack version. |
+
+A rejection carries the required and current values so a launcher can explain
+the mismatch without guessing:
+
+```json
+{"t":"reject","ch":"reliable","code":"incompatible_protocol",
+ "reason":"client_too_old","reason_code":"update_required","update_required":true,
+ "protocol":1,"build":"0.1.0",
+ "required_protocol":1,"allowed_protocol":{"min":1,"max":1},
+ "server_protocol":1,"client_protocol":0,
+ "required_build":"0.1.0","server_build":"0.1.0","client_build":"0.0.9",
+ "required_content_schema":1,"server_content_version":"1.8.0"}
+```
+
+A content rejection additionally carries `allowed_content_schema`,
+`server_content_schema`, `client_content_schema`, and the client version. None
+of these fields contains a password, session token, game token, or reconnect
+capability. `content_schema` is a build capability, so a stale but schema-
+compatible pack is still recoverable through the #107 transfer and is not
+rejected; a non-syncing client must already report the active version.
 
 ## Authenticated character entry and persistence
 

@@ -85,6 +85,13 @@ type Config struct {
 	// Zero selects the defaults.
 	Protocol      int
 	ContentSchema int
+	// RequiredProtocol and RequiredContentSchema override the release contract
+	// compared before an install. The compatibility UX sets them to the
+	// server's required versions so a launcher that predates a protocol bump
+	// can still install the newer signed bridge release. Zero keeps the
+	// launcher's own Protocol/ContentSchema.
+	RequiredProtocol      int
+	RequiredContentSchema int
 	// TrustedKeys defaults to release.DefaultTrustedKeys.
 	TrustedKeys []release.TrustedKey
 	// PublicKey is an explicit ed25519 public key (PEM or base64) for local
@@ -391,13 +398,21 @@ func (c *Config) checkManifest(manifest release.Manifest) (bool, error) {
 		return false, fmt.Errorf("%w: release launcher %s is below its own minimum %s",
 			ErrIncompatible, target, manifest.Launcher.MinVersion)
 	}
-	if manifest.Compatibility.Protocol != c.Protocol {
-		return false, fmt.Errorf("%w: release protocol %d, launcher supports %d",
-			ErrIncompatible, manifest.Compatibility.Protocol, c.Protocol)
+	requiredProtocol := c.Protocol
+	if c.RequiredProtocol > 0 {
+		requiredProtocol = c.RequiredProtocol
 	}
-	if manifest.Compatibility.ContentSchema != c.ContentSchema {
-		return false, fmt.Errorf("%w: release content schema %d, launcher supports %d",
-			ErrIncompatible, manifest.Compatibility.ContentSchema, c.ContentSchema)
+	requiredContentSchema := c.ContentSchema
+	if c.RequiredContentSchema > 0 {
+		requiredContentSchema = c.RequiredContentSchema
+	}
+	if manifest.Compatibility.Protocol != requiredProtocol {
+		return false, fmt.Errorf("%w: release protocol %d, required %d",
+			ErrIncompatible, manifest.Compatibility.Protocol, requiredProtocol)
+	}
+	if manifest.Compatibility.ContentSchema != requiredContentSchema {
+		return false, fmt.Errorf("%w: release content schema %d, required %d",
+			ErrIncompatible, manifest.Compatibility.ContentSchema, requiredContentSchema)
 	}
 	return false, nil
 }

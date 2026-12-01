@@ -571,21 +571,30 @@ func _handle_message(connection: Connection, message: Dictionary) -> void:
 
 
 func _handle_hello(connection: Connection, message: Dictionary) -> void:
-	# Protocol and build compatibility is always checked first. A client that
-	# cannot speak this protocol never reaches the character store, so it cannot
-	# create or attach a character or burn a game token.
-	var hello_error := NetProtocol.verify_hello(message)
-	if not hello_error.is_empty():
-		var extra := {
-			"expected_protocol": NetProtocol.PROTOCOL_VERSION,
-			"expected_build": NetProtocol.BUILD_VERSION,
-			"client_protocol": message.get("protocol", null),
-			"client_build": message.get("build", null),
-		}
-		_reject(connection, hello_error, "this client is not compatible with the server", extra)
+	# Protocol, build, and content compatibility are always checked first. A
+	# client that cannot speak this protocol or the active content schema never
+	# reaches the character store, so it cannot create or attach a character,
+	# burn a single-use game token, or receive state.
+	var content := _active_content_advertisement()
+	var compatibility := NetProtocol.evaluate_hello(
+		message,
+		NetProtocol.PROTOCOL_VERSION,
+		NetProtocol.BUILD_VERSION,
+		int(content.get("schema_version", 0)),
+		String(content.get("version", ""))
+	)
+	if not bool(compatibility.get("ok", false)):
+		var code := String(compatibility.get("code", "bad_hello"))
+		_reject(
+			connection,
+			code,
+			_client_compatibility_message(code),
+			compatibility.get("extra", {})
+		)
 		return
-	# Content advertisement is a negotiation hint. It never gates the handshake;
-	# a mismatched client is brought up to date before the next activation.
+	# Content advertisement is a negotiation hint for a compatible client. A
+	# matching schema that is behind the active version is brought up to date
+	# before the next activation; an incompatible schema was rejected above.
 	connection.content_sync_enabled = bool(message.get("content_sync", false))
 	connection.content_version = str(message.get("content_version", ""))
 	connection.content_fingerprint = str(message.get("content_fingerprint", ""))
@@ -1085,6 +1094,21 @@ func offer_content_update(manifest_path: String) -> Dictionary:
 
 func _active_content_advertisement() -> Dictionary:
 	return content_sync.advertisement() if content_sync != null else {}
+
+
+## Player-facing rejection text for the pre-entry compatibility gate. The
+## machine-readable reason matrix travels beside it in the reject message; this
+## text never includes a token, password, or other credential.
+func _client_compatibility_message(code: String) -> String:
+	match code:
+		"incompatible_protocol":
+			return "this game client uses a different network protocol; update the launcher and game client"
+		"incompatible_build":
+			return "this game client build is not the one the server runs; update the launcher and game client"
+		"incompatible_content":
+			return "this game client cannot use the server's active content pack; update the launcher and game client"
+		_:
+			return "this client is not compatible with the server"
 
 
 ## A late join either receives the candidate the group is already negotiating

@@ -105,6 +105,12 @@ func _layout_spawns() -> void:
 	pass
 
 
+## Safe spawn position for a network player slot. Levels override this with
+## their own spawn layout; the fallback keeps a bare simulation spawnable.
+func get_player_spawn_position(slot_id: int) -> Vector3:
+	return Vector3(float(slot_id) * 1.5, 2.0, 0.0)
+
+
 ## Creates one player slot. `local_control` only decides whether that body owns
 ## the camera and reads local input; the simulation owns the slot either way.
 func spawn_player_slot(slot_id: int, spawn_position: Vector3, local_control := true) -> PlayerCharacter:

@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Process-level WSS harness: starts the real dedicated server and real scripted
+# Godot client processes with a temporary self-signed certificate.
+#
+# Prints named PASS/FAIL lines and exits nonzero on failure. Logs are kept in
+# build/wss-harness/ (ignored by Git) so CI can upload them on failure.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+GODOT_BIN="${GODOT_BIN:-godot}"
+LOG_DIR="${WSS_HARNESS_LOG_DIR:-$ROOT/build/wss-harness}"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rpg-wss-harness.XXXXXX")"
+SERVER_PID=""
+FAILURES=0
+
+cleanup() {
+  if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+pass() {
+  echo "PASS: $1"
+}
+
+fail() {
+  echo "FAIL: $1"
+  FAILURES=$((FAILURES + 1))
+}
+
+finish() {
+  echo ""
+  if (( FAILURES == 0 )); then
+    echo "WSS HARNESS: PASS"
+    exit 0
+  fi
+  echo "WSS HARNESS: FAIL ($FAILURES)"
+  exit 1
+}
+
+mkdir -p "$LOG_DIR"
+
+if ! command -v "$GODOT_BIN" >/dev/null 2>&1 && [[ ! -x "$GODOT_BIN" ]]; then
+  fail "godot_binary_available ($GODOT_BIN)"
+  finish
+fi
+
+TLS_LOG="$LOG_DIR/tls.log"
+if "$GODOT_BIN" --headless --path "$ROOT" \
+  -s res://scripts/net/generate_test_tls.gd -- --out-dir="$TMP_DIR" \
+  >"$TLS_LOG" 2>&1 \
+  && [[ -s "$TMP_DIR/test-cert.pem" && -s "$TMP_DIR/test-key.pem" ]]; then
+  pass "local_tls_test_certificate"
+else
+  fail "local_tls_test_certificate"
+  tail -n 30 "$TLS_LOG" 2>/dev/null || true
+  finish
+fi
+
+SERVER_LOG="$LOG_DIR/server.log"
+: >"$SERVER_LOG"
+"$GODOT_BIN" --headless --path "$ROOT" -- \
+  --server \
+  --bind=127.0.0.1 \
+  --port=0 \
+  --tls-cert="$TMP_DIR/test-cert.pem" \
+  --tls-key="$TMP_DIR/test-key.pem" \
+  --handshake-timeout=1.0 \
+  >"$SERVER_LOG" 2>&1 &
+SERVER_PID=$!
+
+READY_DEADLINE=$((SECONDS + 60))
+READY_LINE=""
+while (( SECONDS < READY_DEADLINE )); do
+  READY_LINE="$(grep -m1 '^SERVER READY ' "$SERVER_LOG" || true)"
+  [[ -n "$READY_LINE" ]] && break
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+
+if [[ -z "$READY_LINE" ]]; then
+  fail "server_starts"
+  tail -n 80 "$SERVER_LOG" 2>/dev/null || true
+  finish
+fi
+
+PORT="$(sed -n 's/.*"port":\([0-9][0-9]*\).*/\1/p' <<<"$READY_LINE")"
+if [[ -z "$PORT" ]]; then
+  fail "server_reports_port"
+  finish
+fi
+URL="wss://127.0.0.1:$PORT"
+pass "server_starts"
+
+[[ "$READY_LINE" == *'"players":0'* ]] \
+  && pass "server_starts_with_zero_players" \
+  || fail "server_starts_with_zero_players"
+[[ "$READY_LINE" == *'"tls":true'* ]] \
+  && pass "server_uses_local_tls_certificate" \
+  || fail "server_uses_local_tls_certificate"
+if [[ "$READY_LINE" == *'"simulation":60'* \
+  && "$READY_LINE" == *'"input":30'* \
+  && "$READY_LINE" == *'"snapshot":20'* ]]; then
+  pass "rate_targets_60_30_20"
+else
+  fail "rate_targets_60_30_20"
+fi
+
+run_probe() {
+  local name="$1"
+  shift
+  local log="$LOG_DIR/client-$name.log"
+  if timeout 40 "$GODOT_BIN" --headless --path "$ROOT" \
+    res://tests/net/wss_client_probe.tscn -- \
+    --url="$URL" --tls-unsafe "$@" >"$log" 2>&1 \
+    && grep -q 'CLIENT PROBE: PASS' "$log"; then
+    pass "$name"
+    return 0
+  fi
+  fail "$name"
+  tail -n 40 "$log" 2>/dev/null || true
+  return 1
+}
+
+run_probe "incompatible_protocol" --probe=incompatible --protocol=999 || true
+run_probe "wss_handshake_join" --probe=join || true
+run_probe "handshake_timeout" --probe=timeout || true
+run_probe "message_size_limit" --probe=oversize || true
+run_probe "input_rate_limit" --probe=input-rate || true
+
+HOLD_LOGS=()
+HOLD_PIDS=()
+for index in 1 2 3 4; do
+  hold_log="$LOG_DIR/hold-$index.log"
+  timeout 40 "$GODOT_BIN" --headless --path "$ROOT" \
+    res://tests/net/wss_client_probe.tscn -- \
+    --url="$URL" --tls-unsafe --probe=hold --hold-seconds=5 \
+    >"$hold_log" 2>&1 &
+  HOLD_LOGS+=("$hold_log")
+  HOLD_PIDS+=("$!")
+done
+
+HOLD_DEADLINE=$((SECONDS + 30))
+HOLD_JOINED=0
+while (( SECONDS < HOLD_DEADLINE )); do
+  HOLD_JOINED=0
+  for hold_log in "${HOLD_LOGS[@]}"; do
+    grep -q '^CLIENT JOINED ' "$hold_log" 2>/dev/null && HOLD_JOINED=$((HOLD_JOINED + 1))
+  done
+  (( HOLD_JOINED == 4 )) && break
+  sleep 0.1
+done
+
+if (( HOLD_JOINED == 4 )); then
+  pass "four_active_characters"
+else
+  fail "four_active_characters (joined $HOLD_JOINED of 4)"
+fi
+
+run_probe "server_full_fifth_connection" --probe=full || true
+
+HOLD_OK=1
+for index in "${!HOLD_PIDS[@]}"; do
+  hold_log="${HOLD_LOGS[$index]}"
+  if wait "${HOLD_PIDS[$index]}" && grep -q 'CLIENT PROBE: PASS' "$hold_log"; then
+    :
+  else
+    HOLD_OK=0
+    fail "hold_client_$((index + 1))"
+    tail -n 30 "$hold_log" 2>/dev/null || true
+  fi
+done
+if (( HOLD_OK == 1 )); then
+  pass "sustained_30hz_input"
+fi
+
+LEAVE_DEADLINE=$((SECONDS + 10))
+while (( SECONDS < LEAVE_DEADLINE )); do
+  JOINS="$(grep -c '^SERVER JOIN ' "$SERVER_LOG" || true)"
+  LEAVES="$(grep -c '^SERVER LEAVE ' "$SERVER_LOG" || true)"
+  (( JOINS == LEAVES )) && break
+  sleep 0.1
+done
+
+if kill -0 "$SERVER_PID" 2>/dev/null; then
+  pass "server_alive_after_disconnects"
+else
+  fail "server_alive_after_disconnects"
+fi
+
+run_probe "rejoin_after_all_disconnect" --probe=reconnect || true
+
+CLIENT_APP_LOG="$LOG_DIR/client-mode.log"
+"$GODOT_BIN" --headless --path "$ROOT" -- \
+  --client --connect="$URL" --tls-unsafe \
+  >"$CLIENT_APP_LOG" 2>&1 &
+CLIENT_APP_PID=$!
+CLIENT_APP_DEADLINE=$((SECONDS + 20))
+while (( SECONDS < CLIENT_APP_DEADLINE )); do
+  grep -q '^CLIENT ONLINE' "$CLIENT_APP_LOG" 2>/dev/null && break
+  if ! kill -0 "$CLIENT_APP_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+if grep -q '^CLIENT ONLINE' "$CLIENT_APP_LOG"; then
+  pass "client_mode_joins_over_wss"
+else
+  fail "client_mode_joins_over_wss"
+  tail -n 40 "$CLIENT_APP_LOG" 2>/dev/null || true
+fi
+kill "$CLIENT_APP_PID" 2>/dev/null || true
+wait "$CLIENT_APP_PID" 2>/dev/null || true
+
+if grep -qE 'SCRIPT ERROR:|^ERROR:' "$SERVER_LOG"; then
+  fail "server_log_clean"
+else
+  pass "server_log_clean"
+fi
+
+kill "$SERVER_PID" 2>/dev/null || true
+wait "$SERVER_PID" 2>/dev/null || true
+SERVER_PID=""
+
+finish

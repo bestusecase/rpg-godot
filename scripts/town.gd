@@ -22,6 +22,13 @@ const TOWER_POSITIONS := [
 ]
 
 const PLAYER_SPAWN := Vector3(44.0, 0.05, 14.0)
+## Four safe co-op entries around the single-player spawn point.
+const PLAYER_SPAWN_OFFSETS := [
+	Vector3.ZERO,
+	Vector3(2.0, 0.0, 0.0),
+	Vector3(0.0, 0.0, 2.0),
+	Vector3(2.0, 0.0, 2.0),
+]
 const PLAZA_GRUNT_SPAWNS := [
 	Vector3(3.0, 0.05, -2.0),
 	Vector3(13.0, 0.05, -2.0),
@@ -367,6 +374,11 @@ func _build_fields() -> void:
 		Blockout.visual_box(self, Vector3(0.12, 1.0, 0.12), Vector3(x, 0.5, -15.0), fence_mat)
 	Blockout.visual_box(self, Vector3(20.0, 0.1, 0.1), Vector3(40.0, 0.78, -15.0), fence_mat)
 	Blockout.visual_box(self, Vector3(20.0, 0.1, 0.1), Vector3(40.0, 0.42, -15.0), fence_mat)
+
+
+func get_player_spawn_position(slot_id: int) -> Vector3:
+	var index := posmod(slot_id, PLAYER_SPAWN_OFFSETS.size())
+	return PLAYER_SPAWN + PLAYER_SPAWN_OFFSETS[index]
 
 
 func _layout_spawns() -> void:

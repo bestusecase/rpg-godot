@@ -9,6 +9,7 @@ An open-world, classless action RPG built in Godot.
 - [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and arena architecture.
 - [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.
 - [Content manifest](docs/CONTENT_MANIFEST.md) — stable IDs, validation, compatibility, and the `.tres` content pack.
+- [Dedicated server and WSS](docs/NETWORKING.md) — server/client modes, handshake, channels, limits, and the process harness.
 - [Player launcher](docs/LAUNCHER.md) — Go navigation shell, local IPC handoff, threat model, and build commands.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
@@ -44,6 +45,25 @@ See [`docs/TOWN_LEVEL.md`](docs/TOWN_LEVEL.md) for the town layout and
 [`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md) for the full kit,
 enemy awareness rules, skill set, and arena design.
 
+## Online server and client
+
+The same project starts an authoritative headless server or an online client
+shell from user arguments. The dedicated-server export starts in server mode
+automatically:
+
+```sh
+# Source checkout, with a local test certificate.
+godot --headless --path . -- --server --port=9443 \
+  --tls-cert=/tmp/rpg-wss/test-cert.pem --tls-key=/tmp/rpg-wss/test-key.pem
+
+# Client shell.
+godot --headless --path . -- --client --connect=wss://127.0.0.1:9443 --tls-unsafe
+```
+
+See [`docs/NETWORKING.md`](docs/NETWORKING.md) for the handshake, channel
+semantics, limits, local certificate generation, and the real-process WSS
+harness. Gameplay replication and prediction are follow-up work.
+
 ## Tests
 
 ```sh
@@ -51,10 +71,13 @@ godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
 godot --headless --path . res://tests/content_registry_smoke.tscn
 godot --headless --path . res://tests/handoff_smoke.tscn
+godot --headless --path . res://tests/net_smoke.tscn
+GODOT_BIN=/path/to/godot ./scripts/net/wss_harness.sh
 ```
 
 The launcher shell has its own Go tests and headless self-test; see
-[`docs/LAUNCHER.md`](docs/LAUNCHER.md).
+[`docs/LAUNCHER.md`](docs/LAUNCHER.md). The WSS harness starts the real server
+and real client processes and prints named `PASS`/`FAIL` results.
 
 ## Builds
 

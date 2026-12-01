@@ -11,6 +11,13 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The state policy table is internal; the test project pins every row. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Launcher.Core.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
   <!-- Embed the build version as a plain constant so the headless report can
        print it without reading assembly metadata or any UI type. -->
   <Target Name="GenerateLauncherVersionSource" BeforeTargets="CoreCompile">

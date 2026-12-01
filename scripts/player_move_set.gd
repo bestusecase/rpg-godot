@@ -144,6 +144,86 @@ func apply_loadout(weapons: Array, equipped_index: int) -> void:
 	skill_set_changed.emit(get_skill_set())
 
 
+## Rebinds the equipped weapon resources on a live body without cancelling the
+## current state or resetting cooldowns. Each skill keeps the same progress
+## fraction, so changing a skill's cooldown from 3 s to 6 s turns 1.5 s
+## remaining into 3 s remaining instead of restarting or expiring it.
+func rebind_weapons(
+	new_weapons: Array,
+	equipped_index: int,
+	old_dodge_charge_time: float,
+	old_dodge_cooldown_time: float
+) -> void:
+	var previous: Dictionary = {}
+	for weapon_index in range(_weapons.size()):
+		if weapon_index >= weapon_cooldowns.size():
+			continue
+		var previous_weapon: WeaponDef = _weapons[weapon_index]
+		if previous_weapon == null or previous_weapon.skills == null:
+			continue
+		var previous_timers: Array = weapon_cooldowns[weapon_index]
+		var previous_skills: Array = previous_weapon.skills.skills
+		for slot in range(mini(previous_timers.size(), previous_skills.size())):
+			var previous_skill: SkillDef = previous_skills[slot]
+			if previous_skill == null or previous_skill.cooldown <= 0.0:
+				continue
+			previous[String(previous_skill.id)] = clampf(
+				float(previous_timers[slot]) / previous_skill.cooldown, 0.0, 1.0
+			)
+
+	var charge_ratio := 0.0
+	if old_dodge_charge_time > 0.0:
+		charge_ratio = clampf(dodge_recharge_timer / old_dodge_charge_time, 0.0, 1.0)
+	var gate_ratio := 0.0
+	if old_dodge_cooldown_time > 0.0:
+		gate_ratio = clampf(dodge_cooldown / old_dodge_cooldown_time, 0.0, 1.0)
+
+	_weapons = new_weapons
+	active_index = clampi(equipped_index, 0, maxi(_weapons.size() - 1, 0))
+	active_weapon = _weapons[active_index] if not _weapons.is_empty() else null
+	skill_set_overrides.clear()
+	standalone_skill_set = null
+
+	weapon_cooldowns.clear()
+	for weapon in _weapons:
+		var count: int = (
+			weapon.skills.skills.size()
+			if weapon != null and weapon.skills != null else 0
+		)
+		var cooldowns: Array = []
+		cooldowns.resize(count)
+		cooldowns.fill(0.0)
+		weapon_cooldowns.append(cooldowns)
+	skill_cooldowns = weapon_cooldowns[active_index] if not weapon_cooldowns.is_empty() else []
+
+	for weapon_index in range(_weapons.size()):
+		var weapon: WeaponDef = _weapons[weapon_index]
+		if weapon == null or weapon.skills == null:
+			continue
+		var timers: Array = weapon_cooldowns[weapon_index]
+		var skills: Array = weapon.skills.skills
+		for slot in range(mini(timers.size(), skills.size())):
+			var skill: SkillDef = skills[slot]
+			if skill == null or skill.cooldown <= 0.0:
+				continue
+			var skill_id := String(skill.id)
+			if previous.has(skill_id):
+				timers[slot] = float(previous[skill_id]) * skill.cooldown
+
+	dodge_charges = clampi(dodge_charges, 0, body.dodge_max_charges)
+	dodge_recharge_timer = clampf(
+		charge_ratio * body.dodge_charge_time, 0.0, body.dodge_charge_time
+	)
+	dodge_cooldown = clampf(
+		gate_ratio * body.dodge_cooldown_time, 0.0, body.dodge_cooldown_time
+	)
+
+	weapon_changed.emit(active_weapon)
+	skill_set_changed.emit(get_skill_set())
+	emit_skill_state()
+	emit_dodge_state()
+
+
 func _init_skill_cooldowns() -> void:
 	var set := get_skill_set()
 	var count := set.skills.size() if set != null else 0

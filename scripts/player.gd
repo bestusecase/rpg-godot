@@ -154,6 +154,10 @@ var display_name := ""
 ## Stable slot id assigned by the simulation; -1 for a standalone body.
 var player_slot := -1
 
+## Stable runtime binding key owned by RuntimeContentApplier. It is a content
+## identity (`player_slot:0`), never a node path or engine instance ID.
+var content_binding_key := ""
+
 ## Stable ID of the validated PlayerTunables resource applied at spawn.
 var tunables_id: StringName = &""
 
@@ -306,6 +310,45 @@ func apply_weapons(new_weapons: Array[WeaponDef], equipped_index := 0) -> void:
 	active_weapon_index = _moveset.get_active_weapon_index()
 	_feedback.set_weapon(_moveset.get_active_weapon())
 	_feedback.update_weapon_visuals()
+
+
+## Rebinds a live body to the same stable IDs in a newer validated registry.
+## Health ratio, skill-cooldown progress, dodge recharge/gate progress, and the
+## current state machine are preserved. The applier only calls this at a tick
+## boundary after confirming the body has no in-flight attack, cast, or carry.
+func rebind_content(registry: ContentRegistry) -> bool:
+	if registry == null or not is_node_ready() or _moveset == null:
+		return false
+	var tunables: PlayerTunables = registry.get_player_tunables(String(tunables_id))
+	if tunables == null:
+		return false
+	var ids: Array = []
+	for id in get_weapon_ids():
+		ids.append(id)
+	var resolved := registry.resolve_weapon_loadout(ids, String(get_active_weapon_id()))
+	if not resolved.is_valid():
+		return false
+
+	var health_ratio := health / max_health if max_health > 0.0 else 1.0
+	var old_charge_time := dodge_charge_time
+	var old_dodge_cooldown_time := dodge_cooldown_time
+	apply_tunables(tunables)
+	health = clampf(health_ratio * max_health, 0.0, max_health)
+
+	weapons = resolved.weapons.duplicate()
+	active_weapon_index = resolved.active_index
+	_sync_weapon_ids()
+	_moveset.rebind_weapons(
+		weapons, active_weapon_index, old_charge_time, old_dodge_cooldown_time
+	)
+	if _feedback != null:
+		_feedback.set_weapon(_moveset.get_active_weapon())
+		_feedback.update_weapon_visuals()
+	health_changed.emit(health, max_health)
+	skill_set_changed.emit(skill_set)
+	_moveset.emit_skill_state()
+	_moveset.emit_dodge_state()
+	return true
 
 
 func _ready() -> void:

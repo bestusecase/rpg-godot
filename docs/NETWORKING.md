@@ -233,6 +233,16 @@ town snapshot gains an optional per-slot `health` value and otherwise keeps its
 version-1 envelope. Offline harnesses and protocol-1 clients that do not send
 or read the optional fields behave exactly as before.
 
+Runtime content updates are additive within protocol 1. Applying a validated
+pack at a safe simulation tick adds no required handshake field, message type,
+or snapshot key. The server remains the authority for the active
+`content_version`; an update rebinds server actors by stable content ID, and a
+client that receives the same validated pack rebinds at its own safe boundary.
+A quarantined removal keeps the old resource only for bodies that already
+exist, and no removed ID is advertised as spawnable. A protocol-1 client that
+does not know about a runtime update keeps rendering the actor records and
+`content_id` values it already understands.
+
 ## Disconnect grace and ephemeral reconnect
 
 A dropped character leaves the world immediately. Before the body is removed,

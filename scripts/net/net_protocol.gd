@@ -508,6 +508,24 @@ static func actor_event(event: String, record: Dictionary) -> Dictionary:
 	}
 
 
+## Reliable authoritative combat event. `event` is `swing`, `damage`, or
+## `death`. These are additive within protocol 1: a client that does not know
+## the type ignores it, and every field is plain identity/damage data.
+const COMBAT_EVENTS := ["swing", "damage", "death"]
+
+
+static func combat_event(event: String, fields: Dictionary = {}) -> Dictionary:
+	var message := {
+		"t": "combat_event",
+		"ch": CHANNEL_RELIABLE,
+		"event": event,
+	}
+	for key in fields:
+		if not message.has(key):
+			message[key] = fields[key]
+	return message
+
+
 static func lifecycle(
 	event: String,
 	connection_id: int,

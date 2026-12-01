@@ -55,6 +55,14 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
   storm a stable `actor_id` and replicates them in world state, reliable actor
   events, and snapshots. The simulation itself never depends on network IDs;
   see [`NETWORKING.md`](NETWORKING.md).
+- Enemy targeting only considers player bodies whose `targetable` flag is set
+  and that are alive and in the tree. Acquisition is deterministic by stable
+  player slot. The first player who damages an enemy claims it; a brief
+  line-of-sight interruption is held, and only after more than three seconds
+  without sight does the enemy retarget another visible player or return to its
+  post. Detaching a player sets the flag false before the body leaves, so a
+  disconnected body is never a live target.
+
 
 ## Headless zero-player workflow
 

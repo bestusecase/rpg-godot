@@ -147,7 +147,7 @@ func _physics_process(delta: float) -> void:
 		if collider == null or not collider.has_method("apply_hit"):
 			continue
 		var push := travel * knockback_speed
-		collider.apply_hit(damage, stun_time, push, hit_kind)
+		collider.apply_hit(damage, stun_time, push, hit_kind, valid_attacker)
 		_notify_hit()
 		if not pierce:
 			global_position = entry.get("position", to)

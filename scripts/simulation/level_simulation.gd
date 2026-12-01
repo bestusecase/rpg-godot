@@ -226,6 +226,7 @@ func despawn_player_slot(slot_id: int) -> void:
 	if not player_slots.has(slot_id):
 		return
 	var body: PlayerCharacter = player_slots[slot_id]
+	body.targetable = false
 	player_slots.erase(slot_id)
 	players.erase(body)
 	_remove_actor(body)

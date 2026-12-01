@@ -99,6 +99,11 @@ var server_id := ""
 ## lives for the server lifetime; actor IDs are never reused.
 var actors := ActorRegistry.new()
 
+## Authoritative swing/hit/death identity and duplicate suppression. The body
+## still decides what a swing hits; this object only labels and de-duplicates
+## the resulting reliable events.
+var combat := CombatAuthority.new()
+
 var _tcp: TCPServer
 var _tls_options: TLSOptions
 var _tls_certificate: X509Certificate
@@ -129,7 +134,15 @@ var _metrics := {
 	"character_saves": 0,
 	"character_switches": 0,
 	"character_entries": 0,
+	"combat_swings": 0,
+	"combat_damage": 0,
+	"combat_deaths": 0,
+	"combat_duplicates": 0,
 }
+
+## Last swing ID assigned to each authoritative player body, keyed by instance
+## id. Damage reported by an enemy uses it to join the hit to its swing.
+var _swing_ids: Dictionary = {}
 
 
 func _ready() -> void:
@@ -480,6 +493,8 @@ func _spawn_character_body(
 	connection.input_state = PlayerInputState.new()
 	body.input_state = connection.input_state
 	body.display_name = connection.name
+	body.targetable = true
+	_connect_player_combat_signals(body)
 
 	if not character.is_empty():
 		connection.character = character.duplicate(true)
@@ -878,6 +893,10 @@ func _register_actor(kind: String, node: Node, player_slot := -1) -> void:
 	if node == null or not is_instance_valid(node) or actors.has_node(node):
 		return
 	actors.register(kind, node, player_slot)
+	if kind == NetProtocol.ACTOR_KIND_ENEMY and node is EnemyCharacter:
+		var enemy := node as EnemyCharacter
+		if not enemy.damaged.is_connected(_on_enemy_damaged):
+			enemy.damaged.connect(_on_enemy_damaged.bind(enemy))
 
 
 func _is_simulation_actor(node: Node) -> bool:
@@ -894,6 +913,8 @@ func _connect_simulation_signals() -> void:
 		simulation.player_died.connect(_on_simulation_player_died)
 	if not simulation.enemy_died.is_connected(_on_simulation_enemy_died):
 		simulation.enemy_died.connect(_on_simulation_enemy_died)
+	if not simulation.enemy_spawned.is_connected(_on_simulation_enemy_spawned):
+		simulation.enemy_spawned.connect(_on_simulation_enemy_spawned)
 
 
 func _disconnect_simulation_signals() -> void:
@@ -903,6 +924,136 @@ func _disconnect_simulation_signals() -> void:
 		simulation.player_died.disconnect(_on_simulation_player_died)
 	if simulation.enemy_died.is_connected(_on_simulation_enemy_died):
 		simulation.enemy_died.disconnect(_on_simulation_enemy_died)
+	if simulation.enemy_spawned.is_connected(_on_simulation_enemy_spawned):
+		simulation.enemy_spawned.disconnect(_on_simulation_enemy_spawned)
+
+
+## Registers a newly spawned enemy immediately so its damage signal is already
+## attached before the next registry sync can miss a same-frame hit.
+func _on_simulation_enemy_spawned(enemy: EnemyCharacter) -> void:
+	_register_actor(NetProtocol.ACTOR_KIND_ENEMY, enemy)
+
+
+## The authoritative body emits a swing when its state machine starts one and
+## the enemy emits damage when a hit actually applies. Both become reliable
+## combat events for every client, including the attacker's own confirmation.
+func _connect_player_combat_signals(body: PlayerCharacter) -> void:
+	if body == null:
+		return
+	if not body.attack_started.is_connected(_on_player_attack_started):
+		body.attack_started.connect(_on_player_attack_started.bind(body))
+	if not body.skill_started.is_connected(_on_player_skill_started):
+		body.skill_started.connect(_on_player_skill_started.bind(body))
+
+
+func _on_player_attack_started(
+	attack_index: int, kind: String, body: PlayerCharacter
+) -> void:
+	_broadcast_swing(body, kind, attack_index)
+
+
+func _on_player_skill_started(
+	skill_id: String, _behavior: int, body: PlayerCharacter
+) -> void:
+	_broadcast_swing(body, "skill", -1, skill_id)
+
+
+func _broadcast_swing(
+	body: PlayerCharacter, attack: String, attack_index: int, skill_id := ""
+) -> void:
+	var binding := actors.get_by_node(body)
+	if binding == null:
+		binding = actors.register(
+			NetProtocol.ACTOR_KIND_PLAYER, body, body.player_slot
+		)
+	if binding == null:
+		return
+	if not binding.announced:
+		binding.announced = true
+		_broadcast_actor_event("spawn", actors.record(binding))
+	var fields := combat.begin_swing(
+		binding.actor_id,
+		attack,
+		String(body.get_active_weapon_id()),
+		simulation.simulation_ticks
+	)
+	fields["attack_index"] = int(attack_index)
+	if not skill_id.is_empty():
+		fields["skill_id"] = skill_id
+	_swing_ids[body.get_instance_id()] = int(fields["swing_id"])
+	_broadcast_combat("swing", fields)
+
+
+## One applied hit. The body has already resolved HitZone, line of sight, the
+## weakness multiplier, knockback, and death; this only labels the result and
+## guarantees one damage event per swing/target pair.
+func _on_enemy_damaged(
+	amount: float, attacker: Node, kind: String, enemy: EnemyCharacter
+) -> void:
+	var target_binding := actors.get_by_node(enemy)
+	if target_binding == null:
+		_register_actor(NetProtocol.ACTOR_KIND_ENEMY, enemy)
+		target_binding = actors.get_by_node(enemy)
+	if target_binding == null:
+		return
+	if not target_binding.announced:
+		target_binding.announced = true
+		_broadcast_actor_event("spawn", actors.record(target_binding))
+
+	var attacker_actor := -1
+	var swing_id := 0
+	if attacker != null and is_instance_valid(attacker):
+		var attacker_binding := actors.get_by_node(attacker)
+		if attacker_binding != null:
+			attacker_actor = attacker_binding.actor_id
+			swing_id = int(_swing_ids.get(attacker.get_instance_id(), 0))
+		elif attacker is PlayerCharacter:
+			var player := attacker as PlayerCharacter
+			attacker_binding = actors.register(
+				NetProtocol.ACTOR_KIND_PLAYER, player, player.player_slot
+			)
+			if attacker_binding != null:
+				attacker_actor = attacker_binding.actor_id
+				swing_id = int(_swing_ids.get(attacker.get_instance_id(), 0))
+
+	var fields := combat.record_damage(
+		swing_id,
+		attacker_actor,
+		target_binding.actor_id,
+		amount,
+		enemy.health,
+		enemy.max_health,
+		simulation.simulation_ticks
+	)
+	if fields.is_empty():
+		_metrics["combat_duplicates"] = int(_metrics["combat_duplicates"]) + 1
+		return
+	fields["kind"] = kind
+	fields["killed"] = enemy.health <= 0.0
+	_broadcast_combat("damage", fields)
+	_metrics["combat_damage"] = int(_metrics["combat_damage"]) + 1
+	if not bool(fields["killed"]):
+		return
+
+	var death := combat.record_death(
+		int(fields["hit_id"]), attacker_actor, target_binding.actor_id, simulation.simulation_ticks
+	)
+	if death.is_empty():
+		_metrics["combat_duplicates"] = int(_metrics["combat_duplicates"]) + 1
+		return
+	death["kind"] = kind
+	_broadcast_combat("death", death)
+	_metrics["combat_deaths"] = int(_metrics["combat_deaths"]) + 1
+
+
+func _broadcast_combat(event: String, fields: Dictionary) -> void:
+	if event == "swing":
+		_metrics["combat_swings"] = int(_metrics["combat_swings"]) + 1
+	var message := NetProtocol.combat_event(event, fields)
+	for session_id in _sessions:
+		var connection: Connection = _sessions[session_id]
+		if connection.ready_for_state:
+			_send(connection, message)
 
 
 func _on_simulation_player_died(player: PlayerCharacter) -> void:
@@ -924,6 +1075,17 @@ func _connection_for_slot(slot: int) -> Connection:
 
 func _on_simulation_enemy_died(enemy: EnemyCharacter) -> void:
 	_announce_actor_death(NetProtocol.ACTOR_KIND_ENEMY, enemy)
+	# Environmental or otherwise unattributed deaths still need exactly one
+	# combat death event; a melee kill has already recorded it.
+	var binding := actors.get_by_node(enemy)
+	if binding == null or combat.is_dead(binding.actor_id):
+		return
+	var death := combat.record_death(0, -1, binding.actor_id, simulation.simulation_ticks)
+	if death.is_empty():
+		return
+	death["kind"] = "unknown"
+	_broadcast_combat("death", death)
+	_metrics["combat_deaths"] = int(_metrics["combat_deaths"]) + 1
 
 
 ## Emits the reliable death event at signal time, before any later despawn.
@@ -1070,6 +1232,9 @@ func _despawn_character_body(connection: Connection, announce: bool) -> void:
 	var binding := actors.get_binding(actor_id)
 	var despawn_record := actors.record(binding) if binding != null else {}
 	var body: PlayerCharacter = connection.body
+	if body != null and is_instance_valid(body):
+		body.targetable = false
+		_swing_ids.erase(body.get_instance_id())
 	if simulation != null and slot >= 0:
 		simulation.despawn_player_slot(slot)
 	if body != null and is_instance_valid(body) and body.get_parent() == simulation:
@@ -1173,6 +1338,7 @@ func describe() -> Dictionary:
 		"character_store": character_store.describe() if character_store != null else {},
 		"simulation_ticks": simulation.simulation_ticks if simulation != null else 0,
 		"metrics": _metrics.duplicate(),
+		"combat": combat.describe(),
 	}
 
 

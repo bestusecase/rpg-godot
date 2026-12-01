@@ -1,0 +1,5 @@
+# Local operator state and build output.
+/data/
+/dist/
+/ops
+/ops.exe

@@ -1,6 +1,6 @@
 {
   "content_schema_version": 1,
-  "content_version": "1.0.0",
+  "content_version": "1.1.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
@@ -117,6 +117,24 @@
       "id": "weakening_overhead",
       "type": "skill",
       "path": "res://resources/skills/weakening_overhead.tres",
+      "references": []
+    },
+    {
+      "id": "brute",
+      "type": "enemy_tunables",
+      "path": "res://resources/tunables/brute.tres",
+      "references": []
+    },
+    {
+      "id": "grunt",
+      "type": "enemy_tunables",
+      "path": "res://resources/tunables/grunt.tres",
+      "references": []
+    },
+    {
+      "id": "player_default",
+      "type": "player_tunables",
+      "path": "res://resources/tunables/player_default.tres",
       "references": []
     }
   ]

@@ -1,0 +1,28 @@
+[gd_resource type="Resource" script_class="EnemyTunables" format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy_tunables.gd" id="1_enemy"]
+
+[resource]
+script = ExtResource("1_enemy")
+id = &"brute"
+max_health = 320.0
+move_speed = 2.4
+damage = 40.0
+attack_range = 2.4
+windup_time = 0.9
+active_time = 0.2
+recovery_time = 1.0
+attack_interval = 1.6
+gravity = 22.0
+aggro_radius = 10.0
+give_up_time = 3.0
+leash_radius = 15.0
+vertical_hit_band = 1.2
+return_tolerance = 0.6
+is_brute = true
+light_stun_immune = true
+body_height = 2.6
+body_radius = 0.6
+body_color = Color(0.38, 0.12, 0.11, 1)
+weapon_length = 1.2
+carried_release_stun = 0.8

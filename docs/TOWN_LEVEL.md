@@ -45,7 +45,8 @@ of the water.
 | **Total** | **10** | **3** | 13 leashed posts |
 
 Grunts and brutes keep the arena's stats, attack timings, stun rules, and
-carry rules. Each enemy is leashed to the position where it spawned.
+carry rules, resolved from the validated `grunt` and `brute` content IDs. Each
+enemy is leashed to the position where it spawned.
 
 ## Architecture
 

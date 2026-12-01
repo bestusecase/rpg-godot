@@ -9,7 +9,13 @@ extends RefCounted
 ## are validated by ContentRegistry after the manifest has passed this stage.
 
 const SCHEMA_VERSION := 1
-const SUPPORTED_TYPES: Array[String] = ["weapon", "skill", "weapon_skill_set"]
+const SUPPORTED_TYPES: Array[String] = [
+	"weapon",
+	"skill",
+	"weapon_skill_set",
+	"player_tunables",
+	"enemy_tunables",
+]
 const MAX_ID_LENGTH := 64
 
 var schema_version := 0
@@ -257,10 +263,13 @@ func _validate_references(errors: Array[String]) -> void:
 		var id: String = entry["id"]
 		var type: String = entry["type"]
 		var references: Array[String] = entry["references"]
-		if type == "skill" and not references.is_empty():
+		if (
+			(type == "skill" or type == "player_tunables" or type == "enemy_tunables")
+			and not references.is_empty()
+		):
 			errors.append(
-				"skill '%s': skill entries must not declare references (got %s)"
-				% [id, ", ".join(PackedStringArray(references))]
+				"%s '%s': %s entries must not declare references (got %s)"
+				% [type, id, type, ", ".join(PackedStringArray(references))]
 			)
 			continue
 

@@ -15,6 +15,8 @@ const TEMP_MANIFEST_DIR := "user://content_registry_smoke"
 const TEMP_RESOURCE_DIR := "res://tests/.content_registry_tmp"
 const TEMP_INVALID_SKILL_PATH := "res://tests/.content_registry_tmp/invalid_values_skill.tres"
 const TEMP_INVALID_SET_PATH := "res://tests/.content_registry_tmp/invalid_slot_count.tres"
+const TEMP_INVALID_PLAYER_PATH := "res://tests/.content_registry_tmp/invalid_player_tunables.tres"
+const TEMP_INVALID_ENEMY_PATH := "res://tests/.content_registry_tmp/invalid_enemy_tunables.tres"
 
 var failures: Array[String] = []
 var _temp_files: Array[String] = []
@@ -72,6 +74,7 @@ func _run() -> void:
 	_test_discovered_resources(registry)
 	_test_weapons(registry)
 	_test_skills(registry)
+	_test_tunables(registry)
 	_test_server_client_agreement(registry)
 	_test_protocol_compatibility()
 	_test_invalid_manifests()
@@ -79,7 +82,7 @@ func _run() -> void:
 
 func _test_stable_ids(registry) -> void:
 	var all_ids: Array = registry.get_ids()
-	_check(all_ids.size() == 14, "registry contains all 14 manifest entries")
+	_check(all_ids.size() == 17, "registry contains all 17 manifest entries")
 	var seen: Dictionary = {}
 	for id in all_ids:
 		var stable_id := String(id)
@@ -104,8 +107,12 @@ func _test_discovered_resources(registry) -> void:
 	var weapon_ids: Array[String] = registry.get_ids("weapon")
 	var set_ids: Array[String] = registry.get_ids("weapon_skill_set")
 	var skill_ids: Array[String] = registry.get_ids("skill")
+	var player_ids: Array[String] = registry.get_ids("player_tunables")
+	var enemy_ids: Array[String] = registry.get_ids("enemy_tunables")
 	var disk_weapons := _scan_resource_ids("res://resources/weapons", "WeaponDef")
 	var disk_skills := _scan_resource_ids("res://resources/skills", "SkillDef")
+	var disk_players := _scan_resource_ids("res://resources/tunables", "PlayerTunables")
+	var disk_enemies := _scan_resource_ids("res://resources/tunables", "EnemyTunables")
 
 	_check(weapon_ids.size() == 2, "all 2 weapons have stable IDs (got %d)" % weapon_ids.size())
 	_check(set_ids.size() == 2, "all 2 weapon skill sets have stable IDs (got %d)" % set_ids.size())
@@ -114,12 +121,28 @@ func _test_discovered_resources(registry) -> void:
 		"all 10 checked-in SkillDefs have stable IDs (got %d)" % skill_ids.size()
 	)
 	_check(
+		player_ids.size() == 1,
+		"the 1 checked-in PlayerTunables resource has a stable ID (got %d)" % player_ids.size()
+	)
+	_check(
+		enemy_ids.size() == 2,
+		"both checked-in EnemyTunables resources have stable IDs (got %d)" % enemy_ids.size()
+	)
+	_check(
 		_same_ids(disk_weapons, weapon_ids),
 		"manifest registers every checked-in WeaponDef (%d)" % disk_weapons.size()
 	)
 	_check(
 		_same_ids(disk_skills, skill_ids),
 		"manifest registers every checked-in SkillDef (%d)" % disk_skills.size()
+	)
+	_check(
+		_same_ids(disk_players, player_ids),
+		"manifest registers every checked-in PlayerTunables (%d)" % disk_players.size()
+	)
+	_check(
+		_same_ids(disk_enemies, enemy_ids),
+		"manifest registers every checked-in EnemyTunables (%d)" % disk_enemies.size()
 	)
 
 
@@ -220,6 +243,55 @@ func _test_skills(registry) -> void:
 		_check(skill.projectile_count >= 0, "skill '%s' projectile count is non-negative" % id)
 
 
+func _test_tunables(registry) -> void:
+	var player: PlayerTunables = registry.get_player_tunables("player_default")
+	_check(player != null, "player tunables resolve by stable ID")
+	if player != null:
+		var player_entry: Dictionary = registry.get_entry("player_default")
+		var player_by_path: PlayerTunables = load(player_entry.get("path", ""))
+		_check(
+			player_by_path != null
+				and player_by_path.resource_path == player.resource_path
+				and String(player_by_path.id) == "player_default",
+			"player tunables load the same resource by path and ID"
+		)
+		_check(player.max_health == 100.0, "player tunables preserve max health")
+		_check(player.walk_speed == 5.5, "player tunables preserve walk speed")
+		_check(player.sprint_speed == 8.0, "player tunables preserve sprint speed")
+		_check(player.jump_height == 1.6, "player tunables preserve jump height")
+		_check(player.dodge_max_charges == 2, "player tunables preserve dodge charges")
+		_check(player.vertical_hit_band == 1.2, "player tunables preserve the vertical hit band")
+
+	for enemy_id in ["grunt", "brute"]:
+		var enemy: EnemyTunables = registry.get_enemy_tunables(enemy_id)
+		_check(enemy != null, "enemy tunables '%s' resolve by stable ID" % enemy_id)
+		if enemy == null:
+			continue
+		var enemy_entry: Dictionary = registry.get_entry(enemy_id)
+		var enemy_by_path: EnemyTunables = load(enemy_entry.get("path", ""))
+		_check(
+			enemy_by_path != null
+				and enemy_by_path.resource_path == enemy.resource_path
+				and String(enemy_by_path.id) == enemy_id,
+			"enemy tunables '%s' load the same resource by path and ID" % enemy_id
+		)
+
+	var grunt: EnemyTunables = registry.get_enemy_tunables("grunt")
+	_check(grunt != null and grunt.max_health == 80.0, "grunt tunables preserve max health")
+	_check(grunt != null and grunt.damage == 16.0, "grunt tunables preserve damage")
+	_check(grunt != null and not grunt.is_brute, "grunt tunables preserve the archetype flag")
+
+	var brute: EnemyTunables = registry.get_enemy_tunables("brute")
+	_check(brute != null and brute.max_health == 320.0, "brute tunables preserve max health")
+	_check(brute != null and brute.damage == 40.0, "brute tunables preserve damage")
+	_check(brute != null and brute.is_brute, "brute tunables preserve the archetype flag")
+	_check(
+		brute != null and brute.light_stun_immune,
+		"brute tunables preserve light-stun immunity"
+	)
+	_check(brute != null and brute.body_height == 2.6, "brute tunables preserve body height")
+
+
 func _test_server_client_agreement(server_registry) -> void:
 	# CACHE_MODE_IGNORE forces a second, independent read from disk. This keeps
 	# the comparison meaningful instead of comparing the same cached instances.
@@ -266,6 +338,32 @@ func _test_server_client_agreement(server_registry) -> void:
 				or server_resource.attack_mode != client_resource.attack_mode
 			):
 				same_data = false
+		elif server_resource is PlayerTunables and client_resource is PlayerTunables:
+			var server_player := server_resource as PlayerTunables
+			var client_player := client_resource as PlayerTunables
+			if (
+				server_player.max_health != client_player.max_health
+				or server_player.walk_speed != client_player.walk_speed
+				or server_player.sprint_speed != client_player.sprint_speed
+				or server_player.jump_height != client_player.jump_height
+				or server_player.dodge_max_charges != client_player.dodge_max_charges
+				or server_player.vertical_hit_band != client_player.vertical_hit_band
+			):
+				same_data = false
+		elif server_resource is EnemyTunables and client_resource is EnemyTunables:
+			var server_enemy := server_resource as EnemyTunables
+			var client_enemy := client_resource as EnemyTunables
+			if (
+				server_enemy.max_health != client_enemy.max_health
+				or server_enemy.move_speed != client_enemy.move_speed
+				or server_enemy.damage != client_enemy.damage
+				or server_enemy.attack_range != client_enemy.attack_range
+				or server_enemy.windup_time != client_enemy.windup_time
+				or server_enemy.aggro_radius != client_enemy.aggro_radius
+				or server_enemy.leash_radius != client_enemy.leash_radius
+				or server_enemy.body_height != client_enemy.body_height
+			):
+				same_data = false
 	_check(same_ids, "server and client resolve every stable ID to the same path and ID")
 	_check(same_data, "server and client resolve every stable ID to the same gameplay data")
 
@@ -301,6 +399,14 @@ func _test_invalid_manifests() -> void:
 	data["resources"][bow_index]["references"][0] = "missing_skill"
 	path = _write_manifest("unresolved_reference", data)
 	_assert_rejected("manifest with an unresolved skill reference", path, ["unresolved reference"])
+
+	data = _base_manifest()
+	var player_index := _entry_index(data, "player_default")
+	data["resources"][player_index]["references"] = ["missing_tunable"]
+	path = _write_manifest("unresolved_tunables_reference", data)
+	_assert_rejected(
+		"tunables entry with a declared reference", path, ["must not declare references"]
+	)
 
 	data = _base_manifest()
 	data["content_schema_version"] = 999
@@ -357,6 +463,53 @@ func _test_invalid_manifests() -> void:
 	path = _write_manifest("bad_slot_count", data)
 	_assert_rejected(
 		"skill set with four slots", path, ["must contain exactly 5 skills"]
+	)
+
+	var invalid_player_path := _write_invalid_player_tunables_resource()
+	data = _base_manifest()
+	data["resources"].append(
+		{
+			"id": "invalid_player_tunables",
+			"type": "player_tunables",
+			"path": invalid_player_path,
+			"references": [],
+		}
+	)
+	path = _write_manifest("bad_player_tunables", data)
+	_assert_rejected(
+		"player tunables with invalid ranges",
+		path,
+		[
+			"max_health must be > 0",
+			"walk_speed must be > 0",
+			"dodge_duration must be > 0",
+			"dodge_max_charges must be >= 1",
+			"min_pitch_deg must be less than max_pitch_deg",
+		]
+	)
+
+	var invalid_enemy_path := _write_invalid_enemy_tunables_resource()
+	data = _base_manifest()
+	data["resources"].append(
+		{
+			"id": "invalid_enemy_tunables",
+			"type": "enemy_tunables",
+			"path": invalid_enemy_path,
+			"references": [],
+		}
+	)
+	path = _write_manifest("bad_enemy_tunables", data)
+	_assert_rejected(
+		"enemy tunables with invalid ranges",
+		path,
+		[
+			"max_health must be > 0",
+			"move_speed must be > 0",
+			"attack_range must be > 0",
+			"aggro_radius must be > 0",
+			"body_height must be > 0",
+			"body_color must be in [0, 1]",
+		]
 	)
 
 
@@ -425,6 +578,50 @@ func _write_invalid_skill_set_resource() -> String:
 	return TEMP_INVALID_SET_PATH
 
 
+func _write_invalid_player_tunables_resource() -> String:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEMP_RESOURCE_DIR))
+	var source: PlayerTunables = load("res://resources/tunables/player_default.tres")
+	if source == null:
+		_check(false, "could not load source PlayerTunables for range fixture")
+		return ""
+	var invalid: PlayerTunables = source.duplicate(true)
+	invalid.id = &"invalid_player_tunables"
+	invalid.max_health = 0.0
+	invalid.walk_speed = 0.0
+	invalid.dodge_duration = 0.0
+	invalid.dodge_max_charges = 0
+	invalid.min_pitch_deg = 90.0
+	invalid.max_pitch_deg = -90.0
+	var error := ResourceSaver.save(invalid, TEMP_INVALID_PLAYER_PATH)
+	if error != OK:
+		_check(false, "could not generate invalid player tunables: %s" % error_string(error))
+		return ""
+	_temp_files.append(TEMP_INVALID_PLAYER_PATH)
+	return TEMP_INVALID_PLAYER_PATH
+
+
+func _write_invalid_enemy_tunables_resource() -> String:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEMP_RESOURCE_DIR))
+	var source: EnemyTunables = load("res://resources/tunables/brute.tres")
+	if source == null:
+		_check(false, "could not load source EnemyTunables for range fixture")
+		return ""
+	var invalid: EnemyTunables = source.duplicate(true)
+	invalid.id = &"invalid_enemy_tunables"
+	invalid.max_health = 0.0
+	invalid.move_speed = 0.0
+	invalid.attack_range = 0.0
+	invalid.aggro_radius = -1.0
+	invalid.body_height = 0.0
+	invalid.body_color = Color(2.0, 0.0, 0.0, 1.0)
+	var error := ResourceSaver.save(invalid, TEMP_INVALID_ENEMY_PATH)
+	if error != OK:
+		_check(false, "could not generate invalid enemy tunables: %s" % error_string(error))
+		return ""
+	_temp_files.append(TEMP_INVALID_ENEMY_PATH)
+	return TEMP_INVALID_ENEMY_PATH
+
+
 func _base_manifest() -> Dictionary:
 	var text := FileAccess.get_file_as_string(MANIFEST_PATH)
 	var parsed: Variant = JSON.parse_string(text)
@@ -473,6 +670,10 @@ func _scan_resource_ids(dir_path: String, class_name_filter: String) -> Array[St
 			continue
 		if class_name_filter == "WeaponDef" and not resource is WeaponDef:
 			continue
+		if class_name_filter == "PlayerTunables" and not resource is PlayerTunables:
+			continue
+		if class_name_filter == "EnemyTunables" and not resource is EnemyTunables:
+			continue
 		var id := _resource_stable_id(resource)
 		if not id.is_empty():
 			ids.append(id)
@@ -487,6 +688,10 @@ func _resource_stable_id(resource: Resource) -> String:
 		return String((resource as SkillDef).id)
 	if resource is WeaponSkillSet:
 		return String((resource as WeaponSkillSet).id)
+	if resource is PlayerTunables:
+		return String((resource as PlayerTunables).id)
+	if resource is EnemyTunables:
+		return String((resource as EnemyTunables).id)
 	return ""
 
 

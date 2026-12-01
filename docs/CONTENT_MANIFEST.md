@@ -5,9 +5,10 @@ gameplay resource. The registry loads that manifest into an isolated, validated
 lookup table so a headless server, a connected client, or the deployment worker
 can use the same stable IDs to reach the same `.tres` data.
 
-The first version covers the existing weapons and skills. Geometry, scenes,
-navigation, and code remain deploy-only and are intentionally not described by
-the manifest.
+The pack covers the existing weapons and skills plus the player and enemy
+tunables that drive health, movement, combat stats, awareness, and archetype
+presentation. Geometry, scenes, navigation, and code remain deploy-only and are
+intentionally not described by the manifest.
 
 ## Files
 
@@ -18,6 +19,9 @@ the manifest.
 | `scripts/content/content_registry.gd` | Resource loader, range/reference validator, and stable-ID lookup. |
 | `scripts/content/content_pack_store.gd` | Isolated candidate staging, atomic activation, and rollback. |
 | `scripts/content/validate_content_cli.gd` | Headless pass/fail entry point for CI or a deploy worker. |
+| `scripts/player_tunables.gd` | Player health, movement, jump, camera, dodge, and combo fields. |
+| `scripts/enemy_tunables.gd` | Enemy stats, awareness timings, and archetype fields. |
+| `resources/tunables/` | Checked-in player and enemy tuning resources. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
 
@@ -32,7 +36,7 @@ whole packs without exposing the live registry to candidates.
 ```json
 {
   "content_schema_version": 1,
-  "content_version": "1.0.0",
+  "content_version": "1.1.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
@@ -91,16 +95,21 @@ whole packs without exposing the live registry to candidates.
 | Field | Rule |
 | --- | --- |
 | `id` | Stable ID. Unique across the whole manifest. |
-| `type` | Exactly `weapon`, `skill`, or `weapon_skill_set`. Unknown types are rejected. |
+| `type` | Exactly `weapon`, `skill`, `weapon_skill_set`, `player_tunables`, or `enemy_tunables`. Unknown types are rejected. |
 | `path` | Existing `res://` path to the `.tres` resource. |
-| `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills use an empty array. Every reference must resolve. |
+| `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills and tunables use an empty array. Every reference must resolve. |
 | `skill_set` | Required for `weapon`; stable ID of the `weapon_skill_set` the weapon actually assigns. |
 
-The checked-in manifest groups weapons, weapon skill sets, and skills, and sorts
-IDs inside each group. It uses `source_commit: "local"` because a committed file
-cannot name its own commit; the deploy worker replaces that field with the
-candidate commit before activation. Keep the order stable to make reviews and
-diffs predictable.
+The checked-in manifest groups weapons, weapon skill sets, skills, enemy
+tunables, and player tunables, and sorts IDs inside each group. It uses
+`source_commit: "local"` because a committed file cannot name its own commit;
+the deploy worker replaces that field with the candidate commit before
+activation. Keep the order stable to make reviews and diffs predictable.
+
+The simulation resolves the player body from the `player_default` stable ID and
+each enemy from the `grunt` or `brute` stable ID. Both the server and a client
+loading the same pack therefore apply the same values; no actor scene carries
+its own stat overrides.
 
 ## Stable ID rules
 
@@ -110,9 +119,15 @@ diffs predictable.
 - IDs must be non-empty and unique across every resource type, not just within
   a type.
 - The ID in the manifest must equal the resource's own `id` property. Weapons,
-  skills, and weapon skill sets all carry that property.
+  skills, weapon skill sets, player tunables, and enemy tunables all carry that
+  property.
 - Skill `arc_degrees` values must be within `(0, 360]`; dash and projectile
   radii and distances must be strictly positive.
+- Player tunables require positive health, movement, jump, camera, dodge, and
+  vertical-band values, unit-range `air_control`, at least one dodge charge,
+  and ordered pitch limits inside `-90..90`.
+- Enemy tunables require positive health, movement, attack, awareness, and body
+  values, non-negative damage/timings, and a unit-range body colour.
 - References always use IDs, never object paths, resource instance IDs, or
   display names.
 
@@ -133,6 +148,7 @@ The manifest reader rejects:
 - malformed, empty, or duplicate stable IDs;
 - duplicate resource paths;
 - malformed or duplicate reference lists;
+- references on a skill, player-tunables, or enemy-tunables entry;
 - references that do not resolve, or that point at the wrong type;
 - weapon entries without a resolvable `weapon_skill_set`.
 
@@ -151,6 +167,11 @@ After the manifest structure passes, the registry:
 9. Checks each skill set has exactly five non-null `SkillDef` slots and that
    each slot's ID, path, and data match the independently registered skill.
 10. Checks manifest references match the actual slot order in the resources.
+11. Checks player tunables for positive stats and movement values, unit-range
+    air control, a valid dodge charge count, and ordered pitch limits.
+12. Checks enemy tunables for positive stats, attack, awareness, and body
+    values, non-negative damage and timing fields, and a unit-range body
+    colour.
 
 Any failure leaves `Result.registry` null. The active registry is never
 mutated, so an invalid pack cannot change live content.
@@ -313,6 +334,7 @@ files are never committed.
 
 ## Current inventory
 
-The initial pack contains 2 weapons, 2 weapon skill sets, and 10 standalone
-`SkillDef` resources. The two other `.tres` files in `resources/skills/` are the
-weapon skill sets, not skills.
+The checked-in pack contains 2 weapons, 2 weapon skill sets, 10 standalone
+`SkillDef` resources, 1 `PlayerTunables` resource, and 2 `EnemyTunables`
+resources. The two other `.tres` files in `resources/skills/` are the weapon
+skill sets, not skills.

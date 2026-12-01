@@ -33,6 +33,59 @@ const CURRENT_PROTOCOL_VERSION := 1
 const CURRENT_CONTENT_SCHEMA_VERSION := ManifestReader.SCHEMA_VERSION
 const REQUIRED_SKILL_SLOTS := 5
 
+const PLAYER_POSITIVE_FIELDS: Array[String] = [
+	"max_health",
+	"walk_speed",
+	"sprint_speed",
+	"acceleration",
+	"gravity",
+	"mouse_sensitivity",
+	"turn_speed",
+	"jump_height",
+	"air_jump_height",
+	"camera_height",
+	"dodge_distance",
+	"dodge_duration",
+	"dodge_charge_time",
+	"vertical_hit_band",
+]
+const PLAYER_NON_NEGATIVE_FIELDS: Array[String] = [
+	"regen_delay",
+	"regen_per_second",
+	"air_drag",
+	"shoulder_offset",
+	"coyote_time",
+	"jump_buffer_time",
+	"dodge_iframes",
+	"dodge_cooldown_time",
+	"aim_assist_radius",
+	"combo_window",
+	"input_buffer_time",
+]
+
+const ENEMY_POSITIVE_FIELDS: Array[String] = [
+	"max_health",
+	"move_speed",
+	"attack_range",
+	"attack_interval",
+	"gravity",
+	"aggro_radius",
+	"give_up_time",
+	"leash_radius",
+	"vertical_hit_band",
+	"body_height",
+	"body_radius",
+]
+const ENEMY_NON_NEGATIVE_FIELDS: Array[String] = [
+	"damage",
+	"windup_time",
+	"active_time",
+	"recovery_time",
+	"return_tolerance",
+	"weapon_length",
+	"carried_release_stun",
+]
+
 const WEAPON_NON_NEGATIVE_FIELDS: Array[String] = [
 	"light1_damage",
 	"light2_damage",
@@ -267,6 +320,10 @@ func _validate_resources(errors: Array[String]) -> void:
 				_validate_skill(entry, errors)
 			"weapon_skill_set":
 				_validate_skill_set(entry, errors)
+			"player_tunables":
+				_validate_player_tunables(entry, errors)
+			"enemy_tunables":
+				_validate_enemy_tunables(entry, errors)
 
 
 func _validate_weapon(entry: Dictionary, errors: Array[String]) -> void:
@@ -401,6 +458,46 @@ func _validate_skill(entry: Dictionary, errors: Array[String]) -> void:
 		errors.append("%s: hit_kind must not be empty" % label)
 
 
+func _validate_player_tunables(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var tunables: PlayerTunables = get_player_tunables(id)
+	var label := "player_tunables '%s'" % id
+	if tunables == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	for field in PLAYER_POSITIVE_FIELDS:
+		_validate_positive(float(tunables.get(field)), field, label, errors)
+	for field in PLAYER_NON_NEGATIVE_FIELDS:
+		_validate_non_negative(float(tunables.get(field)), field, label, errors)
+
+	_validate_unit(tunables.air_control, "air_control", label, errors)
+	if tunables.dodge_max_charges < 1:
+		errors.append(
+			"%s: dodge_max_charges must be >= 1 (got %d)"
+			% [label, tunables.dodge_max_charges]
+		)
+	_validate_pitch(
+		tunables.min_pitch_deg, tunables.max_pitch_deg, label, errors
+	)
+
+
+func _validate_enemy_tunables(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var tunables: EnemyTunables = get_enemy_tunables(id)
+	var label := "enemy_tunables '%s'" % id
+	if tunables == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	for field in ENEMY_POSITIVE_FIELDS:
+		_validate_positive(float(tunables.get(field)), field, label, errors)
+	for field in ENEMY_NON_NEGATIVE_FIELDS:
+		_validate_non_negative(float(tunables.get(field)), field, label, errors)
+
+	_validate_color(tunables.body_color, "body_color", label, errors)
+
+
 func _skill_ids(
 	skill_set: WeaponSkillSet, label: String, errors: Array[String]
 ) -> Array[String]:
@@ -480,6 +577,40 @@ func _validate_arc(
 		errors.append("%s: %s must be in (0, 360] (got %s)" % [label, field, value])
 
 
+func _validate_unit(
+	value: float, field: String, label: String, errors: Array[String]
+) -> void:
+	if not is_finite(value):
+		errors.append("%s: %s must be finite" % [label, field])
+	elif value < 0.0 or value > 1.0:
+		errors.append("%s: %s must be in [0, 1] (got %s)" % [label, field, value])
+
+
+func _validate_pitch(
+	minimum: float, maximum: float, label: String, errors: Array[String]
+) -> void:
+	if not is_finite(minimum) or not is_finite(maximum):
+		errors.append("%s: camera pitch limits must be finite" % label)
+		return
+	if minimum < -90.0 or maximum > 90.0:
+		errors.append(
+			"%s: camera pitch limits must stay within -90..90 (got %s..%s)"
+			% [label, minimum, maximum]
+		)
+	if minimum >= maximum:
+		errors.append(
+			"%s: min_pitch_deg must be less than max_pitch_deg (got %s..%s)"
+			% [label, minimum, maximum]
+		)
+
+
+func _validate_color(
+	value: Color, field: String, label: String, errors: Array[String]
+) -> void:
+	for component in [value.r, value.g, value.b, value.a]:
+		_validate_unit(float(component), field, label, errors)
+
+
 func _resource_has_type(resource: Resource, type: String) -> bool:
 	match type:
 		"weapon":
@@ -488,6 +619,10 @@ func _resource_has_type(resource: Resource, type: String) -> bool:
 			return resource is SkillDef
 		"weapon_skill_set":
 			return resource is WeaponSkillSet
+		"player_tunables":
+			return resource is PlayerTunables
+		"enemy_tunables":
+			return resource is EnemyTunables
 	return false
 
 
@@ -499,6 +634,10 @@ func _expected_class(type: String) -> String:
 			return "SkillDef"
 		"weapon_skill_set":
 			return "WeaponSkillSet"
+		"player_tunables":
+			return "PlayerTunables"
+		"enemy_tunables":
+			return "EnemyTunables"
 	return type
 
 
@@ -509,6 +648,10 @@ func _resource_stable_id(resource: Resource) -> String:
 		return String((resource as SkillDef).id)
 	if resource is WeaponSkillSet:
 		return String((resource as WeaponSkillSet).id)
+	if resource is PlayerTunables:
+		return String((resource as PlayerTunables).id)
+	if resource is EnemyTunables:
+		return String((resource as EnemyTunables).id)
 	return ""
 
 
@@ -569,9 +712,17 @@ func get_weapon_skill_set(id: String) -> WeaponSkillSet:
 	return _resources_by_id.get(id) as WeaponSkillSet
 
 
+func get_player_tunables(id: String) -> PlayerTunables:
+	return _resources_by_id.get(id) as PlayerTunables
+
+
+func get_enemy_tunables(id: String) -> EnemyTunables:
+	return _resources_by_id.get(id) as EnemyTunables
+
+
 func describe() -> String:
 	return (
-		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills"
+		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills, %d player tunables, %d enemy tunables"
 		% [
 			content_version,
 			content_schema_version,
@@ -579,5 +730,7 @@ func describe() -> String:
 			get_ids("weapon").size(),
 			get_ids("weapon_skill_set").size(),
 			get_ids("skill").size(),
+			get_ids("player_tunables").size(),
+			get_ids("enemy_tunables").size(),
 		]
 	)

@@ -8,7 +8,6 @@ var radius := 5.0
 var duration := 5.0
 var tick_interval := 0.5
 var tick_damage := 7.0
-var height_band := 1.5
 var hit_kind := "storm"
 var attacker: Node
 ## Stable content ID of the skill that placed this storm.
@@ -20,17 +19,17 @@ var _ticks_done := 0
 var _tick_count := 0
 var _visual_timer := 0.0
 var _rng := RandomNumberGenerator.new()
-
-var _ring: MeshInstance3D
+var _skill: SkillDef
+var _hit_zone: HitZone
 
 
 func configure(skill: SkillDef) -> void:
+	_skill = skill
 	content_id = skill.id
 	radius = skill.storm_radius
 	duration = skill.storm_duration
 	tick_interval = skill.storm_tick_interval
 	tick_damage = skill.storm_tick_damage
-	height_band = skill.storm_height_band
 	hit_kind = skill.hit_kind
 
 
@@ -39,31 +38,20 @@ func _ready() -> void:
 	_rng.randomize()
 	_duration_left = duration
 	_tick_count = maxi(int(round(duration / maxf(tick_interval, 0.001))), 1)
-	_build_ring()
+	_hit_zone = HitZone.new()
+	_hit_zone.name = "HitZone"
+	add_child(_hit_zone)
+	_sync_hit_zone()
 	_spawn_falling_arrows()
 
 
-func _build_ring() -> void:
-	_ring = MeshInstance3D.new()
-	var torus := TorusMesh.new()
-	torus.inner_radius = maxf(radius - 0.12, 0.01)
-	torus.outer_radius = radius
-	torus.rings = 64
-	torus.ring_segments = 8
-	_ring.mesh = torus
-	var material := StandardMaterial3D.new()
-	material.albedo_color = Color(0.48, 0.82, 1.0, 0.45)
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_ring.material_override = material
-	_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_ring.position.y = 0.06
-	add_child(_ring)
+func _sync_hit_zone() -> void:
+	_hit_zone.show_storm(_skill)
 
 
 func _physics_process(delta: float) -> void:
 	_duration_left -= delta
+	_sync_hit_zone()
 
 	if _ticks_done < _tick_count:
 		_tick_timer -= delta
@@ -82,18 +70,13 @@ func _physics_process(delta: float) -> void:
 
 
 func _tick() -> void:
-	var hit_any := false
 	var targets: Array[Node] = get_tree().get_nodes_in_group("enemies")
 	targets.append_array(get_tree().get_nodes_in_group("training_dummies"))
-	for enemy in targets:
-		if not is_instance_valid(enemy) or not enemy.has_method("apply_hit"):
-			continue
-		if enemy.has_method("is_alive") and not enemy.is_alive():
-			continue
-		var offset: Vector3 = enemy.global_position - global_position
-		if Vector2(offset.x, offset.z).length() > radius:
-			continue
-		if absf(offset.y) > height_band:
+	var hits := _hit_zone.query_storm(_skill, targets)
+	var hit_any := false
+	for entry in hits:
+		var enemy = entry.get("collider")
+		if enemy == null or not enemy.has_method("apply_hit"):
 			continue
 		enemy.apply_hit(tick_damage, 0.0, Vector3.ZERO, hit_kind)
 		hit_any = true

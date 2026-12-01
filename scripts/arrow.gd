@@ -9,9 +9,6 @@ extends Node3D
 const SPEED := 45.0
 const LIFETIME := 3.0
 const SHAFT_LENGTH := 0.58
-const HIT_MARGIN := 0.05
-const WORLD_LAYER := 1
-const ENEMY_LAYER := 4
 
 var direction := Vector3.FORWARD
 var speed := SPEED
@@ -25,7 +22,7 @@ var attacker: Node
 var content_id: StringName = &""
 
 var _life := LIFETIME
-var _hit_ids := {}
+var _hit_zone: HitZone
 
 
 static func build_visual() -> Node3D:
@@ -71,6 +68,10 @@ static func build_visual() -> Node3D:
 func _ready() -> void:
 	add_to_group("arrows")
 	add_child(build_visual())
+	_hit_zone = HitZone.new()
+	_hit_zone.name = "HitZone"
+	_hit_zone.query_only = true
+	add_child(_hit_zone)
 	if direction.length_squared() > 0.0001:
 		_orient(direction)
 
@@ -90,46 +91,33 @@ func _physics_process(delta: float) -> void:
 		queue_free()
 		return
 
-	var step := direction * speed * delta
-	var target := global_position + step
-	var cursor := global_position
-	var space := get_world_3d().direct_space_state
+	var travel := direction.normalized()
+	var from := global_position
+	var to := from + travel * speed * delta
+	var report := _hit_zone.query_path(
+		from, to, get_tree().get_nodes_in_group("enemies"), attacker
+	)
 
-	# Walk the movement segment one hit at a time. A pierce arrow skips past
-	# each enemy it has already damaged and keeps checking the rest of the
-	# step, so a target behind the first cannot hide in the same frame.
-	for _i in range(12):
-		var query := PhysicsRayQueryParameters3D.create(cursor, target, WORLD_LAYER | ENEMY_LAYER)
-		query.collide_with_bodies = true
-		query.collide_with_areas = false
-		if attacker != null and is_instance_valid(attacker) and attacker.has_method("get_rid"):
-			query.exclude = [attacker.get_rid()]
-		var hit := space.intersect_ray(query)
-		if hit.is_empty():
-			global_position = target
+	# The path report is in travel order: a wall before a target ends the list,
+	# while a pierce arrow receives every target hit before the wall.
+	for entry in report:
+		if entry.get("is_world_stop", false):
+			global_position = entry.get("position", to)
+			queue_free()
 			return
 
-		var collider = hit.get("collider")
-		if collider != null and collider.has_method("apply_hit"):
-			var id: int = collider.get_instance_id()
-			var already_hit := _hit_ids.has(id)
-			if not already_hit:
-				_hit_ids[id] = true
-				var push := direction.normalized() * knockback_speed
-				collider.apply_hit(damage, stun_time, push, hit_kind)
-				_notify_hit()
-				if not pierce:
-					global_position = hit.position
-					queue_free()
-					return
-			cursor = hit.position + direction.normalized() * HIT_MARGIN
+		var collider = entry.get("collider")
+		if collider == null or not collider.has_method("apply_hit"):
 			continue
+		var push := travel * knockback_speed
+		collider.apply_hit(damage, stun_time, push, hit_kind)
+		_notify_hit()
+		if not pierce:
+			global_position = entry.get("position", to)
+			queue_free()
+			return
 
-		global_position = hit.position
-		queue_free()
-		return
-
-	global_position = target
+	global_position = to
 
 
 func _notify_hit() -> void:

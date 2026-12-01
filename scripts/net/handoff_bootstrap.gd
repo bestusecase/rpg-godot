@@ -12,6 +12,9 @@ const HANDOFF_ARG := "--handoff-file="
 const MODE_ARG := "--launcher-mode="
 
 var launcher_mode := ""
+## Short-lived auth-service token exposed to the game handshake after a
+## successful local HELLO. Empty for offline launches.
+var game_token := ""
 
 
 func _ready() -> void:
@@ -30,6 +33,7 @@ func _ready() -> void:
 		printerr("HANDOFF BOOTSTRAP: launcher handoff failed; refusing to start")
 		get_tree().quit(1)
 		return
+	game_token = client.game_token
 	get_tree().paused = false
 
 

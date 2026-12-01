@@ -171,6 +171,59 @@ func TestRunHandsOffWithoutExposingTheToken(t *testing.T) {
 	}
 }
 
+func TestRunDeliversTheGameTokenOnlyInTheDescriptor(t *testing.T) {
+	capturePath := filepath.Join(t.TempDir(), "helper-capture.json")
+	t.Setenv("GO_WANT_LAUNCHER_HELPER", "1")
+	t.Setenv("LAUNCHER_HELPER_CAPTURE", capturePath)
+
+	gameToken := "game-handoff-token-" + strings.Repeat("g", 24)
+	gameTokenExpiry := time.Now().Add(60 * time.Second).Truncate(time.Second)
+
+	var logs bytes.Buffer
+	err := Run(context.Background(), Config{
+		Executable: os.Args[0],
+		Mode:       "online",
+		ExtraArgs:  []string{"-test.run=TestLauncherHelperProcess"},
+		Stdout:     io.Discard,
+		Stderr:     io.Discard,
+		Log:        &logs,
+		Env:        environmentWithoutCredentialNames(),
+		Handoff: handoff.Options{
+			GameToken:          gameToken,
+			GameTokenExpiresAt: gameTokenExpiry,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v\nlogs:\n%s", err, logs.String())
+	}
+
+	raw, err := os.ReadFile(capturePath)
+	if err != nil {
+		t.Fatalf("read helper capture: %v", err)
+	}
+	var capture helperCapture
+	if err := json.Unmarshal(raw, &capture); err != nil {
+		t.Fatalf("decode helper capture: %v", err)
+	}
+	var descriptor handoff.Descriptor
+	if err := json.Unmarshal(capture.Descriptor, &descriptor); err != nil {
+		t.Fatalf("decode captured descriptor: %v", err)
+	}
+	if descriptor.GameToken != gameToken {
+		t.Fatalf("descriptor game token = %q, want the issued token", descriptor.GameToken)
+	}
+	if descriptor.GameTokenExpiresAt != gameTokenExpiry.Unix() {
+		t.Fatalf("descriptor game token expiry = %d, want %d", descriptor.GameTokenExpiresAt, gameTokenExpiry.Unix())
+	}
+
+	assertNoSecret(t, "child argv", capture.Args, gameToken)
+	assertNoSecret(t, "child environment", capture.Env, gameToken)
+	assertNoSecret(t, "launcher log", []string{logs.String()}, gameToken)
+	if strings.Contains(strings.ToLower(string(capture.Descriptor)), "password") {
+		t.Fatal("descriptor mentions a password")
+	}
+}
+
 func TestRunRejectsAnUnknownMode(t *testing.T) {
 	err := Run(context.Background(), Config{Executable: os.Args[0], Mode: "lan"})
 	if err == nil || !strings.Contains(err.Error(), "unknown mode") {

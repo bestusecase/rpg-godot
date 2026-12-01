@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/auth"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
 )
 
 // defaultAuthURL is the offline loopback service started by the launcher's
@@ -142,6 +144,146 @@ func resendCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	fmt.Fprintln(stdout, "Email: sent. If that address belongs to an unverified account, a verification message is on its way.")
 	return ExitOK
+}
+
+func loginCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("player-launcher login", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	authURL := flags.String("auth-url", defaultAuthURL, "auth/portal base URL")
+	emailAddress := flags.String("email", "", "account email address")
+	sessionFile := flags.String("session-file", "", "override the per-user session file")
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: player-launcher login --email <address> [--auth-url <url>] [--session-file <path>]")
+		fmt.Fprintln(stderr, "The password is read from standard input and is never placed in arguments, the session file, or logs.")
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if flags.NArg() != 0 || strings.TrimSpace(*emailAddress) == "" {
+		fmt.Fprintln(stderr, "player-launcher: login requires --email and accepts no positional arguments")
+		flags.Usage()
+		return ExitUsage
+	}
+
+	client, err := auth.New(*authURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+
+	plaintext, err := readPassword(stdin, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+
+	result, err := client.Login(ctx, auth.LoginRequest{
+		Email:    *emailAddress,
+		Password: plaintext,
+	})
+	if err != nil {
+		return reportLoginFailure(stderr, err)
+	}
+
+	path, err := resolveSessionPath(*sessionFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	if err := session.Save(path, session.Session{
+		Version:   session.Version,
+		AuthURL:   *authURL,
+		Token:     result.Token,
+		ExpiresAt: result.ExpiresAt.Unix(),
+		AccountID: result.AccountID,
+		Email:     result.Email,
+	}); err != nil {
+		// Release the freshly created server session rather than leaving the
+		// account online with no local token to log out with.
+		_ = client.Logout(ctx, result.Token)
+		fmt.Fprintf(stderr, "player-launcher: login succeeded but the session could not be saved: %v\n", err)
+		return ExitError
+	}
+
+	fmt.Fprintln(stdout, "Login successful.")
+	fmt.Fprintf(stdout, "Session expires at %s.\n", result.ExpiresAt.UTC().Format(time.RFC3339))
+	return ExitOK
+}
+
+func logoutCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("player-launcher logout", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	sessionFile := flags.String("session-file", "", "override the per-user session file")
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: player-launcher logout [--session-file <path>]")
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "player-launcher: logout accepts no positional arguments")
+		flags.Usage()
+		return ExitUsage
+	}
+
+	path, err := resolveSessionPath(*sessionFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	saved, err := session.Load(path)
+	if errors.Is(err, session.ErrNoSession) {
+		fmt.Fprintln(stdout, "No saved session. Already logged out.")
+		return ExitOK
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+
+	client, err := auth.New(saved.AuthURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: saved auth URL is invalid: %v\n", err)
+		return ExitError
+	}
+	if err := client.Logout(ctx, saved.Token); err != nil {
+		return reportAccountFailure(stderr, "Logout", err)
+	}
+	if err := session.Remove(path); err != nil {
+		fmt.Fprintf(stderr, "player-launcher: session was revoked but the local file could not be removed: %v\n", err)
+		return ExitError
+	}
+
+	fmt.Fprintln(stdout, "Logged out.")
+	return ExitOK
+}
+
+func reportLoginFailure(w io.Writer, err error) int {
+	var apiErr *auth.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.Status {
+		case "already_online":
+			fmt.Fprintln(w, "Login failed: this account is already online. Log out from the other launcher or wait for that session to expire.")
+			return ExitError
+		case "invalid_credentials":
+			fmt.Fprintln(w, "Login failed: email or password is incorrect.")
+			return ExitError
+		}
+	}
+	return reportAccountFailure(w, "Login", err)
+}
+
+func resolveSessionPath(override string) (string, error) {
+	if path := strings.TrimSpace(override); path != "" {
+		return path, nil
+	}
+	return session.DefaultPath()
 }
 
 func readPassword(stdin io.Reader, stderr io.Writer) (string, error) {

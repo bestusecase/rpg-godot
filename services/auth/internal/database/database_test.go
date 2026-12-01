@@ -88,6 +88,7 @@ func TestMigrateCreatesSchemaAndConnectionSettings(t *testing.T) {
 		"accounts",
 		"email_tokens",
 		"sessions",
+		"game_handoff_tokens",
 		"living_characters",
 		"dead_characters",
 		"world_state",
@@ -425,6 +426,56 @@ func TestExpiredSessionIsRevokedBeforeANewLogin(t *testing.T) {
 	}
 	if active != 1 {
 		t.Fatalf("active session count = %d, want 1", active)
+	}
+}
+
+func TestGameHandoffTokensAreHashedBoundAndExpiring(t *testing.T) {
+	db := newMigratedDB(t)
+	ctx := context.Background()
+
+	accountID := insertAccount(t, db, "handoff@example.com")
+	result, err := db.ExecContext(ctx,
+		`INSERT INTO sessions (account_id, token_hash, expires_at) VALUES (?, ?, ?)`,
+		accountID, strings.Repeat("a", 64), futureTimestamp(t),
+	)
+	if err != nil {
+		t.Fatalf("insert session: %v", err)
+	}
+	sessionID, _ := result.LastInsertId()
+
+	tokenHash := strings.Repeat("h", 64)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO game_handoff_tokens (account_id, session_id, token_hash, expires_at)
+		VALUES (?, ?, ?, ?)`,
+		accountID, sessionID, tokenHash, futureTimestamp(t),
+	); err != nil {
+		t.Fatalf("insert game token: %v", err)
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO game_handoff_tokens (account_id, session_id, token_hash, expires_at)
+		VALUES (?, ?, ?, ?)`,
+		accountID, sessionID, tokenHash, futureTimestamp(t),
+	); err == nil {
+		t.Fatal("duplicate game token hash was accepted")
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO game_handoff_tokens (account_id, session_id, token_hash, expires_at)
+		VALUES (?, ?, ?, ?)`,
+		accountID, 999999, strings.Repeat("i", 64), futureTimestamp(t),
+	); err == nil {
+		t.Fatal("game token with a missing session was accepted")
+	}
+
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO game_handoff_tokens (account_id, session_id, token_hash, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?)`,
+		accountID, sessionID, strings.Repeat("j", 64), past, past,
+	)
+	if err == nil {
+		t.Fatal("game token with no positive lifetime was accepted")
 	}
 }
 

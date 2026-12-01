@@ -1,10 +1,12 @@
-// Package account implements registration, email verification, resend, and
-// the verified-account session gate for the auth/portal service.
+// Package account implements registration, email verification, resend, login,
+// logout, session validation, and short-lived game handoff tokens for the
+// auth/portal service.
 //
 // The package owns account policy; HTTP handlers only parse transport input and
 // map errors. Every operation that can be abused is rate-limited through the
 // injected clock, and observable responses never disclose whether an email is
-// registered.
+// registered or whether a login failed because of the address, password, or
+// verification state.
 package account
 
 import (
@@ -34,6 +36,9 @@ const (
 	VerificationTokenTTL = 24 * time.Hour
 	// SessionTTL is the absolute lifetime of an authenticated session.
 	SessionTTL = 24 * time.Hour
+	// GameTokenTTL is the lifetime of a one-shot game handoff token. It is
+	// deliberately short: the launcher exchanges it immediately.
+	GameTokenTTL = 60 * time.Second
 
 	// timestampLayout matches SQLite's strftime('%Y-%m-%dT%H:%M:%fZ') output.
 	// Using one fixed-width layout keeps lexical and chronological order equal.
@@ -59,6 +64,12 @@ var (
 	ErrInvalidSession = errors.New("session is invalid or expired")
 	// ErrAccountNotFound is returned when a session is requested for no account.
 	ErrAccountNotFound = errors.New("account not found")
+	// ErrInvalidCredentials covers unknown emails, wrong passwords, and
+	// unverified accounts. Callers must not distinguish these cases.
+	ErrInvalidCredentials = errors.New("email or password is incorrect")
+	// ErrInvalidGameToken covers unknown, expired, consumed, and malformed
+	// game handoff tokens.
+	ErrInvalidGameToken = errors.New("game token is invalid or expired")
 )
 
 // Delivery reports whether the transactional email was handed to the provider.
@@ -85,6 +96,10 @@ type Limits struct {
 	ResendWindow   time.Duration
 	ResendPerIP    int
 	ResendPerEmail int
+
+	LoginWindow     time.Duration
+	LoginPerIP      int
+	LoginPerAccount int
 }
 
 // DefaultLimits returns the initial production policy. Windows and thresholds
@@ -100,7 +115,18 @@ func DefaultLimits() Limits {
 		ResendWindow:           15 * time.Minute,
 		ResendPerIP:            5,
 		ResendPerEmail:         3,
+		LoginWindow:            15 * time.Minute,
+		LoginPerIP:             20,
+		LoginPerAccount:        10,
 	}
+}
+
+// PasswordHasher hashes and verifies encoded account passwords. Production
+// uses *password.Hasher; tests may wrap it to observe work on the unknown-email
+// path.
+type PasswordHasher interface {
+	Hash(plaintext string) (string, error)
+	Verify(encoded, plaintext string) (bool, error)
 }
 
 // Options constructs a Service.
@@ -108,7 +134,7 @@ type Options struct {
 	DB       *database.DB
 	Mail     email.Provider
 	Clock    clock.Clock
-	Hasher   *password.Hasher
+	Hasher   PasswordHasher
 	Logger   *slog.Logger
 	JoinCode string
 	// RequireJoinCode makes registration demand JoinCode. Online mode always
@@ -122,7 +148,8 @@ type Service struct {
 	db              *database.DB
 	mail            email.Provider
 	clock           clock.Clock
-	hasher          *password.Hasher
+	hasher          PasswordHasher
+	dummyHash       string
 	logger          *slog.Logger
 	joinCode        string
 	requireJoinCode bool
@@ -133,6 +160,8 @@ type Service struct {
 	verifyAccount *ratelimit.Limiter
 	resendIP      *ratelimit.Limiter
 	resendEmail   *ratelimit.Limiter
+	loginIP       *ratelimit.Limiter
+	loginAccount  *ratelimit.Limiter
 }
 
 // RegisterRequest is one account registration attempt.
@@ -165,6 +194,33 @@ type Principal struct {
 	AccountID int64
 	Email     string
 	SessionID int64
+}
+
+// LoginRequest is one credential login attempt.
+type LoginRequest struct {
+	Email    string
+	Password string
+	ClientIP string
+}
+
+// LoginResult is a freshly created session. The raw token is returned exactly
+// once; only its hash is persisted.
+type LoginResult struct {
+	Token     string
+	ExpiresAt time.Time
+	Principal Principal
+}
+
+// SessionInfo is a validated session and its absolute expiry.
+type SessionInfo struct {
+	Principal
+	ExpiresAt time.Time
+}
+
+// GameToken is a short-lived, single-use handoff token issued to a launcher.
+type GameToken struct {
+	Token     string
+	ExpiresAt time.Time
 }
 
 // RateLimitError reports how long remains in the current fixed window.
@@ -200,6 +256,18 @@ func New(options Options) (*Service, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+
+	// Unknown-email logins verify against this throwaway hash so the expensive
+	// password work does not reveal whether an account exists. The plaintext is
+	// random and discarded immediately.
+	dummySecret, err := newToken()
+	if err != nil {
+		return nil, fmt.Errorf("prepare login verifier: %w", err)
+	}
+	dummyHash, err := hasher.Hash(dummySecret)
+	if err != nil {
+		return nil, fmt.Errorf("prepare login verifier: %w", err)
+	}
 	limits := options.Limits
 	if limits == (Limits{}) {
 		limits = DefaultLimits()
@@ -223,6 +291,7 @@ func New(options Options) (*Service, error) {
 		mail:            options.Mail,
 		clock:           options.Clock,
 		hasher:          hasher,
+		dummyHash:       dummyHash,
 		logger:          logger,
 		joinCode:        joinCode,
 		requireJoinCode: options.RequireJoinCode,
@@ -232,6 +301,8 @@ func New(options Options) (*Service, error) {
 		verifyAccount:   ratelimit.New(options.Clock, limits.VerificationPerAccount, limits.VerificationWindow),
 		resendIP:        ratelimit.New(options.Clock, limits.ResendPerIP, limits.ResendWindow),
 		resendEmail:     ratelimit.New(options.Clock, limits.ResendPerEmail, limits.ResendWindow),
+		loginIP:         ratelimit.New(options.Clock, limits.LoginPerIP, limits.LoginWindow),
+		loginAccount:    ratelimit.New(options.Clock, limits.LoginPerAccount, limits.LoginWindow),
 	}, nil
 }
 
@@ -246,13 +317,18 @@ func validateLimits(limits Limits) error {
 		{"verification per account", limits.VerificationPerAccount},
 		{"resend per IP", limits.ResendPerIP},
 		{"resend per email", limits.ResendPerEmail},
+		{"login per IP", limits.LoginPerIP},
+		{"login per account", limits.LoginPerAccount},
 	}
 	for _, item := range positive {
 		if item.value < 1 {
 			return fmt.Errorf("%s limit must be positive", item.name)
 		}
 	}
-	if limits.RegistrationWindow <= 0 || limits.VerificationWindow <= 0 || limits.ResendWindow <= 0 {
+	if limits.RegistrationWindow <= 0 ||
+		limits.VerificationWindow <= 0 ||
+		limits.ResendWindow <= 0 ||
+		limits.LoginWindow <= 0 {
 		return errors.New("rate-limit windows must be positive")
 	}
 	return nil
@@ -482,20 +558,144 @@ func (s *Service) Resend(ctx context.Context, request ResendRequest) (ResendResu
 	}, nil
 }
 
+// Login verifies credentials and creates the account's one active session.
+//
+// Unknown emails, wrong passwords, and unverified accounts all return
+// ErrInvalidCredentials. Unknown emails still verify against a throwaway hash so
+// the work factor does not disclose whether an account exists. A correct login
+// for an account that already has an unexpired session returns ErrSessionActive
+// without creating another session.
+func (s *Service) Login(ctx context.Context, request LoginRequest) (LoginResult, error) {
+	if ok, retryAfter := s.loginIP.Allow(ipKey(request.ClientIP)); !ok {
+		return LoginResult{}, &RateLimitError{RetryAfter: retryAfter}
+	}
+
+	address := NormalizeEmail(request.Email)
+	if ok, retryAfter := s.loginAccount.Allow("login:" + address); !ok {
+		return LoginResult{}, &RateLimitError{RetryAfter: retryAfter}
+	}
+
+	var (
+		principal  Principal
+		encoded    string
+		verifiedAt sql.NullString
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, email, password_hash, email_verified_at
+		FROM accounts
+		WHERE email = ?`,
+		address,
+	).Scan(&principal.AccountID, &principal.Email, &encoded, &verifiedAt)
+	unknown := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !unknown {
+		return LoginResult{}, fmt.Errorf("read login account: %w", err)
+	}
+	if unknown {
+		encoded = s.dummyHash
+	}
+
+	matches, err := s.hasher.Verify(encoded, request.Password)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("verify login password: %w", err)
+	}
+	if unknown || !matches || !verifiedAt.Valid {
+		return LoginResult{}, ErrInvalidCredentials
+	}
+
+	// Use the clock after password verification so a session that expires
+	// during the expensive hash is treated as expired, not active.
+	token, sessionID, expiresAt, err := s.issueSession(ctx, principal.AccountID, s.clock.Now())
+	if err != nil {
+		return LoginResult{}, err
+	}
+	principal.SessionID = sessionID
+	return LoginResult{
+		Token:     token,
+		ExpiresAt: expiresAt,
+		Principal: principal,
+	}, nil
+}
+
+// Logout revokes the presented session. Unknown, expired, and already-revoked
+// tokens are a successful no-op so the caller cannot learn whether a token was
+// valid.
+func (s *Service) Logout(ctx context.Context, token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil
+	}
+
+	nowText := timestamp(s.clock.Now())
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE sessions
+		SET revoked_at = ?
+		WHERE token_hash = ? AND revoked_at IS NULL`,
+		nowText, hashToken(token),
+	); err != nil {
+		return fmt.Errorf("revoke session: %w", err)
+	}
+	return nil
+}
+
+// ValidateSession resolves a session token to its verified principal and
+// absolute expiry. It rejects unknown, revoked, expired, and unverified
+// accounts.
+func (s *Service) ValidateSession(ctx context.Context, token string) (SessionInfo, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return SessionInfo{}, ErrInvalidSession
+	}
+
+	var (
+		info       SessionInfo
+		verifiedAt sql.NullString
+		expiresAt  string
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT s.id, s.account_id, a.email, a.email_verified_at, s.expires_at
+		FROM sessions AS s
+		JOIN accounts AS a ON a.id = s.account_id
+		WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?`,
+		hashToken(token), timestamp(s.clock.Now()),
+	).Scan(&info.SessionID, &info.AccountID, &info.Email, &verifiedAt, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SessionInfo{}, ErrInvalidSession
+	}
+	if err != nil {
+		return SessionInfo{}, fmt.Errorf("read session: %w", err)
+	}
+	if !verifiedAt.Valid {
+		return SessionInfo{}, ErrEmailUnverified
+	}
+
+	expiry, err := parseTimestamp(expiresAt)
+	if err != nil {
+		return SessionInfo{}, fmt.Errorf("parse session expiry: %w", err)
+	}
+	info.ExpiresAt = expiry
+	return info, nil
+}
+
+// Authenticate resolves a session token to a verified principal. It is the
+// reusable gate for character HTTP operations and the game handshake.
+func (s *Service) Authenticate(ctx context.Context, token string) (Principal, error) {
+	info, err := s.ValidateSession(ctx, token)
+	if err != nil {
+		return Principal{}, err
+	}
+	return info.Principal, nil
+}
+
 // IssueSession creates a session for a verified account. The character API in a
 // later ticket must call Authenticate before every character operation; this is
 // the issuance half of that gate.
 func (s *Service) IssueSession(ctx context.Context, accountID int64) (string, error) {
 	now := s.clock.Now()
-	nowText := timestamp(now)
 
-	var (
-		address    string
-		verifiedAt sql.NullString
-	)
+	var verifiedAt sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT email, email_verified_at FROM accounts WHERE id = ?`, accountID,
-	).Scan(&address, &verifiedAt)
+		`SELECT email_verified_at FROM accounts WHERE id = ?`, accountID,
+	).Scan(&verifiedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrAccountNotFound
 	}
@@ -506,70 +706,144 @@ func (s *Service) IssueSession(ctx context.Context, accountID int64) (string, er
 		return "", ErrEmailUnverified
 	}
 
-	var sessionID int64
-	err = s.db.QueryRowContext(ctx, `
+	token, _, _, err := s.issueSession(ctx, accountID, now)
+	return token, err
+}
+
+// IssueGameToken exchanges a valid session for a short-lived, single-use game
+// handoff token. Only the hash is stored. The token is intentionally not tied to
+// the session's continued validity when consumed, so an already-connected game
+// survives its account session expiring.
+func (s *Service) IssueGameToken(ctx context.Context, sessionToken string) (GameToken, error) {
+	info, err := s.ValidateSession(ctx, sessionToken)
+	if err != nil {
+		return GameToken{}, err
+	}
+
+	now := s.clock.Now()
+	rawToken, err := newToken()
+	if err != nil {
+		return GameToken{}, err
+	}
+	expiresAt := now.Add(GameTokenTTL)
+
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO game_handoff_tokens
+			(account_id, session_id, token_hash, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?)`,
+		info.AccountID, info.SessionID, hashToken(rawToken), timestamp(now), timestamp(expiresAt),
+	); err != nil {
+		return GameToken{}, fmt.Errorf("create game token: %w", err)
+	}
+
+	return GameToken{Token: rawToken, ExpiresAt: expiresAt.UTC()}, nil
+}
+
+// ConsumeGameToken atomically validates and consumes a game handoff token. A
+// second use, an expired token, or an unknown token returns ErrInvalidGameToken.
+// The account session is deliberately not re-checked: an active game keeps its
+// already-issued handoff after the 24-hour session expires.
+func (s *Service) ConsumeGameToken(ctx context.Context, token string) (Principal, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return Principal{}, ErrInvalidGameToken
+	}
+
+	nowText := timestamp(s.clock.Now())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Principal{}, fmt.Errorf("begin game token consumption: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE game_handoff_tokens
+		SET used_at = ?
+		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`,
+		nowText, hashToken(token), nowText,
+	)
+	if err != nil {
+		return Principal{}, fmt.Errorf("consume game token: %w", err)
+	}
+	consumed, err := result.RowsAffected()
+	if err != nil {
+		return Principal{}, fmt.Errorf("consume game token: %w", err)
+	}
+	if consumed != 1 {
+		return Principal{}, ErrInvalidGameToken
+	}
+
+	var principal Principal
+	err = tx.QueryRowContext(ctx, `
+		SELECT g.account_id, a.email, g.session_id
+		FROM game_handoff_tokens AS g
+		JOIN accounts AS a ON a.id = g.account_id
+		WHERE g.token_hash = ?`,
+		hashToken(token),
+	).Scan(&principal.AccountID, &principal.Email, &principal.SessionID)
+	if err != nil {
+		return Principal{}, fmt.Errorf("read consumed game token: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Principal{}, fmt.Errorf("commit game token consumption: %w", err)
+	}
+	return principal, nil
+}
+
+func (s *Service) issueSession(ctx context.Context, accountID int64, now time.Time) (string, int64, time.Time, error) {
+	nowText := timestamp(now)
+
+	var existingID int64
+	err := s.db.QueryRowContext(ctx, `
 		SELECT id FROM sessions
-		WHERE account_id = ? AND revoked_at IS NULL AND expires_at > ?`,
+		WHERE account_id = ? AND revoked_at IS NULL AND expires_at > ?
+		LIMIT 1`,
 		accountID, nowText,
-	).Scan(&sessionID)
+	).Scan(&existingID)
 	if err == nil {
-		return "", ErrSessionActive
+		return "", 0, time.Time{}, ErrSessionActive
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("read active session: %w", err)
+		return "", 0, time.Time{}, fmt.Errorf("read active session: %w", err)
+	}
+
+	// Retire an aged-out session explicitly using the injected clock. The
+	// schema trigger uses SQLite's wall clock as a backstop, but the service
+	// must not depend on those clocks agreeing.
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE sessions
+		SET revoked_at = ?
+		WHERE account_id = ? AND revoked_at IS NULL AND expires_at <= ?`,
+		nowText, accountID, nowText,
+	); err != nil {
+		return "", 0, time.Time{}, fmt.Errorf("revoke expired session: %w", err)
 	}
 
 	rawToken, err := newToken()
 	if err != nil {
-		return "", err
+		return "", 0, time.Time{}, err
 	}
-	expiresAt := timestamp(now.Add(SessionTTL))
+	expiresAt := now.Add(SessionTTL)
 
-	_, err = s.db.ExecContext(ctx, `
+	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO sessions (account_id, token_hash, created_at, expires_at)
 		VALUES (?, ?, ?, ?)`,
-		accountID, hashToken(rawToken), nowText, expiresAt,
+		accountID, hashToken(rawToken), nowText, timestamp(expiresAt),
 	)
 	if err != nil {
 		// The partial unique index is the final race guard for one session per
 		// account. Map the constraint to the same friendly error as the query.
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-			return "", ErrSessionActive
+			return "", 0, time.Time{}, ErrSessionActive
 		}
-		return "", fmt.Errorf("create session: %w", err)
+		return "", 0, time.Time{}, fmt.Errorf("create session: %w", err)
 	}
-	return rawToken, nil
-}
-
-// Authenticate resolves a session token to a verified principal. It is the
-// reusable gate for the future character HTTP operations and the game handshake.
-func (s *Service) Authenticate(ctx context.Context, token string) (Principal, error) {
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return Principal{}, ErrInvalidSession
-	}
-
-	var (
-		principal  Principal
-		verifiedAt sql.NullString
-	)
-	err := s.db.QueryRowContext(ctx, `
-		SELECT s.id, s.account_id, a.email, a.email_verified_at
-		FROM sessions AS s
-		JOIN accounts AS a ON a.id = s.account_id
-		WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?`,
-		hashToken(token), timestamp(s.clock.Now()),
-	).Scan(&principal.SessionID, &principal.AccountID, &principal.Email, &verifiedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Principal{}, ErrInvalidSession
-	}
+	sessionID, err := result.LastInsertId()
 	if err != nil {
-		return Principal{}, fmt.Errorf("read session: %w", err)
+		return "", 0, time.Time{}, fmt.Errorf("read session id: %w", err)
 	}
-	if !verifiedAt.Valid {
-		return Principal{}, ErrEmailUnverified
-	}
-	return principal, nil
+	return rawToken, sessionID, expiresAt.UTC(), nil
 }
 
 func (s *Service) checkJoinCode(provided string) error {
@@ -689,6 +963,17 @@ func hashToken(token string) string {
 
 func timestamp(t time.Time) string {
 	return t.UTC().Format(timestampLayout)
+}
+
+func parseTimestamp(value string) (time.Time, error) {
+	// Service-written rows use timestampLayout. Accept the standard layouts too
+	// so hand-maintained rows and older fixtures remain readable.
+	for _, layout := range []string{timestampLayout, time.RFC3339Nano, time.RFC3339} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unrecognized timestamp %q", value)
 }
 
 func ipKey(clientIP string) string {

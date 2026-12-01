@@ -1,9 +1,10 @@
 // Package auth is the player launcher's client for the auth/portal account API.
 //
 // The client sends passwords only in the request body over the configured
-// auth URL, never in a query string or URL. It does not follow redirects, which
-// prevents credentials from being replayed to a different host, and it returns
-// typed errors so the CLI can distinguish validation, join-code, rate-limit, and
+// auth URL, never in a query string or URL. Session and game tokens use the
+// Authorization header. It does not follow redirects, which prevents credentials
+// from being replayed to a different host, and it returns typed errors so the
+// CLI can distinguish validation, join-code, rate-limit, already-online, and
 // transport failures. Request and response bodies are never logged here.
 package auth
 
@@ -61,6 +62,35 @@ func (r Result) Delayed() bool {
 type VerifyResult struct {
 	Status  string
 	Message string
+}
+
+// LoginRequest is one login call. The password is carried only in the JSON
+// request body.
+type LoginRequest struct {
+	Email    string
+	Password string
+}
+
+// LoginResult is a freshly created session.
+type LoginResult struct {
+	Token     string
+	ExpiresAt time.Time
+	AccountID int64
+	Email     string
+}
+
+// SessionInfo is a validated session and its absolute expiry.
+type SessionInfo struct {
+	AccountID int64
+	Email     string
+	SessionID int64
+	ExpiresAt time.Time
+}
+
+// GameToken is a short-lived, single-use game handoff token.
+type GameToken struct {
+	Token     string
+	ExpiresAt time.Time
 }
 
 // APIError is a non-2xx response. Status is the service's stable status string
@@ -186,7 +216,103 @@ func (c *Client) Resend(ctx context.Context, emailAddress string) (Result, error
 	return result, nil
 }
 
+// Login verifies credentials and stores the resulting session in the launcher.
+func (c *Client) Login(ctx context.Context, request LoginRequest) (LoginResult, error) {
+	var wire struct {
+		Status    string `json:"status"`
+		Token     string `json:"token"`
+		ExpiresAt string `json:"expires_at"`
+		AccountID int64  `json:"account_id"`
+		Email     string `json:"email"`
+	}
+	if err := c.post(ctx, "/api/v1/login", struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}{Email: request.Email, Password: request.Password}, &wire); err != nil {
+		return LoginResult{}, err
+	}
+	if strings.TrimSpace(wire.Token) == "" {
+		return LoginResult{}, errors.New("login response is missing the session token")
+	}
+	expiresAt, err := parseTimestamp(wire.ExpiresAt)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("decode login expiry: %w", err)
+	}
+	return LoginResult{
+		Token:     wire.Token,
+		ExpiresAt: expiresAt,
+		AccountID: wire.AccountID,
+		Email:     wire.Email,
+	}, nil
+}
+
+// Logout revokes the session token. The service treats unknown tokens as a
+// successful no-op.
+func (c *Client) Logout(ctx context.Context, token string) error {
+	return c.postAuthed(ctx, "/api/v1/logout", token, struct{}{}, &struct{}{})
+}
+
+// Session validates the saved session and returns its principal and expiry.
+func (c *Client) Session(ctx context.Context, token string) (SessionInfo, error) {
+	var wire struct {
+		Status    string `json:"status"`
+		AccountID int64  `json:"account_id"`
+		Email     string `json:"email"`
+		SessionID int64  `json:"session_id"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := c.postAuthed(ctx, "/api/v1/session", token, struct{}{}, &wire); err != nil {
+		return SessionInfo{}, err
+	}
+	expiresAt, err := parseTimestamp(wire.ExpiresAt)
+	if err != nil {
+		return SessionInfo{}, fmt.Errorf("decode session expiry: %w", err)
+	}
+	return SessionInfo{
+		AccountID: wire.AccountID,
+		Email:     wire.Email,
+		SessionID: wire.SessionID,
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+// GameToken exchanges a valid session for a short-lived, single-use handoff
+// token. The caller writes it only to the private handoff descriptor.
+func (c *Client) GameToken(ctx context.Context, token string) (GameToken, error) {
+	var wire struct {
+		Status    string `json:"status"`
+		Token     string `json:"token"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := c.postAuthed(ctx, "/api/v1/game-token", token, struct{}{}, &wire); err != nil {
+		return GameToken{}, err
+	}
+	if strings.TrimSpace(wire.Token) == "" {
+		return GameToken{}, errors.New("game token response is missing the token")
+	}
+	expiresAt, err := parseTimestamp(wire.ExpiresAt)
+	if err != nil {
+		return GameToken{}, fmt.Errorf("decode game token expiry: %w", err)
+	}
+	return GameToken{Token: wire.Token, ExpiresAt: expiresAt}, nil
+}
+
+func parseTimestamp(value string) (time.Time, error) {
+	if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+		return parsed, nil
+	}
+	return time.Parse(time.RFC3339Nano, value)
+}
+
 func (c *Client) post(ctx context.Context, path string, payload, destination any) error {
+	return c.doPost(ctx, "", path, payload, destination)
+}
+
+func (c *Client) postAuthed(ctx context.Context, path, token string, payload, destination any) error {
+	return c.doPost(ctx, token, path, payload, destination)
+}
+
+func (c *Client) doPost(ctx context.Context, token, path string, payload, destination any) error {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode auth request: %w", err)
@@ -198,6 +324,9 @@ func (c *Client) post(ctx context.Context, path string, payload, destination any
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
+	if token = strings.TrimSpace(token); token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	response, err := c.http.Do(request)
 	if err != nil {

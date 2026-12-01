@@ -41,6 +41,8 @@ func _run() -> void:
 	await _test_expired_descriptor()
 	await _test_wrong_token()
 	await _test_valid_token()
+	await _test_game_token_descriptor()
+	await _test_invalid_game_token_descriptor()
 
 
 func _test_missing_descriptor() -> void:
@@ -120,6 +122,52 @@ func _test_valid_token() -> void:
 	_check(failure_signals == 0, "valid handshake emits no failure")
 	_check(hello.begins_with("HELLO " + PROTOCOL + " "), "fake server received a HELLO")
 	_check(not last_failure.contains(token), "success path did not record a token failure")
+	_check(client.game_token.is_empty(), "offline descriptor exposes no game token")
+	_check(client.game_token_expires_at == 0, "offline descriptor exposes no game token expiry")
+	await _free_client(client)
+
+
+func _test_game_token_descriptor() -> void:
+	var directory := _make_temp_dir()
+	var token := "valid-%d" % Time.get_ticks_usec()
+	var game_token := "game-token-%d" % Time.get_ticks_usec()
+	var game_expiry := int(Time.get_unix_time_from_system()) + 60
+	var port := _start_fake_server(token)
+	var path := _write_descriptor(
+		directory,
+		port,
+		token,
+		int(Time.get_unix_time_from_system()) + 60,
+		game_token,
+		game_expiry
+	)
+	_reset_signals()
+	var client := _new_client()
+	var ok: bool = await client.handshake(path)
+	var hello := _finish_fake_server()
+
+	_check(ok, "descriptor with a game token still completes the handshake")
+	_check(success_signals == 1, "game token descriptor emits one success")
+	_check(client.game_token == game_token, "handoff client exposes the game token")
+	_check(client.game_token_expires_at == game_expiry, "handoff client exposes the game token expiry")
+	_check(hello.begins_with("HELLO " + PROTOCOL + " "), "game token is not added to HELLO")
+	_check(hello.split(" ", false).size() == 3, "HELLO still has exactly three fields")
+	_check(not hello.contains(game_token), "HELLO does not contain the game token")
+	await _free_client(client)
+
+
+func _test_invalid_game_token_descriptor() -> void:
+	var directory := _make_temp_dir()
+	var path := _write_malformed_game_token_descriptor(directory)
+	_reset_signals()
+	var client := _new_client()
+	var ok: bool = await client.handshake(path)
+
+	_check(not ok, "malformed game token field is rejected")
+	_check(success_signals == 0, "malformed game token emits no success")
+	_check(failure_signals == 1, "malformed game token emits one failure")
+	_check(last_failure.contains("game token"), "malformed game token gives a game-token error")
+	_check(client.game_token.is_empty(), "failed handshake exposes no game token")
 	await _free_client(client)
 
 
@@ -250,20 +298,42 @@ func _write_descriptor(
 	directory: String,
 	port: int,
 	token: String,
-	expires_at: int
+	expires_at: int,
+	game_token := "",
+	game_token_expires_at := 0
 ) -> String:
-	var path := directory.path_join("handoff.json")
-	var file := FileAccess.open(path, FileAccess.WRITE)
-	if file == null:
-		_check(false, "test descriptor is written")
-		return ""
-	file.store_string(JSON.stringify({
+	var payload := {
 		"version": 1,
 		"port": port,
 		"token": token,
 		"protocol": PROTOCOL,
 		"expires_at": expires_at,
-	}) + "\n")
+	}
+	if not game_token.is_empty():
+		payload["game_token"] = game_token
+		payload["game_token_expires_at"] = game_token_expires_at
+	return _write_payload(directory, payload)
+
+
+func _write_malformed_game_token_descriptor(directory: String) -> String:
+	return _write_payload(directory, {
+		"version": 1,
+		"port": 1,
+		"token": "unused-token",
+		"protocol": PROTOCOL,
+		"expires_at": int(Time.get_unix_time_from_system()) + 60,
+		"game_token": 42,
+		"game_token_expires_at": int(Time.get_unix_time_from_system()) + 60,
+	})
+
+
+func _write_payload(directory: String, payload: Dictionary) -> String:
+	var path := directory.path_join("handoff.json")
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		_check(false, "test descriptor is written")
+		return ""
+	file.store_string(JSON.stringify(payload) + "\n")
 	file.close()
 	return path
 

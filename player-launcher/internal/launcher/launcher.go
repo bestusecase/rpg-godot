@@ -1,6 +1,7 @@
 // Package launcher starts the Godot client with a one-shot local handoff.
-// It deliberately knows nothing about credentials: authentication will be
-// layered on in a later issue and must never reach the child process.
+// It never receives the account password. When the caller supplies a
+// short-lived game token, launcher places it only in the private handoff
+// descriptor for the child to read.
 package launcher
 
 import (

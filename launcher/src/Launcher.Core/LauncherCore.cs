@@ -354,6 +354,7 @@ namespace Launcher.Core
                 saved = null;
             }
 
+            RepositoryPath savedPath;
             if (RepositoryPath.TryCreate(saved, out savedPath))
             {
                 _facts.RepositoryPath = savedPath.Value;

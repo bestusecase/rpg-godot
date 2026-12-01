@@ -42,7 +42,7 @@ namespace Launcher.Core.Tests
         public GitDiscoveryResult Discovery { get; set; } = GitDiscoveryResult.NotFound(false);
         public int DiscoverCalls { get; private set; }
         public RepositoryInspection Inspection { get; set; } = RepositoryInspection.NotRepository();
-        public CloneOutcome NextCloneOutcome { get; set; } = CloneOutcome.Success("done");
+        public OperationOutcome NextCloneOutcome { get; set; } = OperationOutcome.Success("done");
         public Action DuringClone { get; set; }
         public bool EmitProgress { get; set; } = true;
         public int CloneCalls { get; private set; }
@@ -65,7 +65,7 @@ namespace Launcher.Core.Tests
             return Inspection;
         }
 
-        public CloneOutcome Clone(
+        public OperationOutcome Clone(
             GitCloneRequest request,
             IProgress<string> progress,
             CancellationToken cancellationToken)
@@ -126,7 +126,7 @@ namespace Launcher.Core.Tests
         public List<string> Operations { get; set; } = new List<string>();
         public int DescribeCalls { get; private set; }
         public string Description { get; set; } = "DIAG-HTTP: fake http probe";
-        public DownloadOutcome NextDownloadOutcome { get; set; } = DownloadOutcome.Success("downloaded");
+        public OperationOutcome NextDownloadOutcome { get; set; } = OperationOutcome.Success("downloaded");
         public string LastUrl { get; private set; }
         public string LastDestination { get; private set; }
         public CancellationToken LastToken { get; private set; }
@@ -134,7 +134,7 @@ namespace Launcher.Core.Tests
         public bool EmitProgress { get; set; } = true;
         public int DownloadCalls { get; private set; }
 
-        public DownloadOutcome Download(
+        public OperationOutcome Download(
             string url,
             string temporaryPath,
             IProgress<string> progress,

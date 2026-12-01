@@ -493,7 +493,7 @@ namespace Launcher.Core
                 GitCloneRequest request = new GitCloneRequest(
                     LauncherProject.CanonicalOriginUrl, folder);
                 mayHavePartialClone = true;
-                CloneOutcome outcome = _ports.Git.Clone(
+                OperationOutcome outcome = _ports.Git.Clone(
                     request, new ProgressForwarder(this, progress), cancellationToken);
 
                 if (outcome == null)
@@ -800,7 +800,7 @@ namespace Launcher.Core
                 tempPath = _ports.FileSystem.CreateTemporaryFile("godot-" + version + "-");
                 _progressMessage = "Downloading Godot " + version + "...";
                 AppendLog("engine-install: downloading " + _manifest.Url + " -> " + tempPath);
-                DownloadOutcome download = _ports.Http.Download(
+                OperationOutcome download = _ports.Http.Download(
                     _manifest.Url,
                     tempPath,
                     new ProgressForwarder(this, progress, "engine-download"),

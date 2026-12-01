@@ -28,6 +28,10 @@ signal combat_event_received(message: Dictionary)
 signal combat_swing_received(event: Dictionary)
 signal combat_damage_received(event: Dictionary)
 signal combat_death_received(event: Dictionary)
+## Reliable server-owned projectile launch, including the stable actor id.
+signal projectile_event_received(event: Dictionary)
+## The local predicted hit feedback moved between predicted/confirmed/corrected.
+signal projectile_feedback_changed(feedback: Dictionary)
 ## Reliable temporary-death menu, sent only to the dying player.
 signal player_death_received(event: Dictionary)
 signal player_respawned(event: Dictionary)
@@ -53,6 +57,8 @@ var presence := ClientPresence.new()
 var prediction := MovementPrediction.new()
 ## Local swing presentation and the mirror of authoritative combat events.
 var combat := ClientCombat.new()
+## Authoritative arrow tracers and predicted-hit reconciliation.
+var projectiles := ClientProjectiles.new()
 ## Configurable interpolation delay used to smooth previous/current positions.
 var interpolation_delay_ms := NetProtocol.INTERPOLATION_DELAY_MS
 var snapshots_applied := 0
@@ -169,6 +175,8 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	presence.clear_local()
 	prediction.reset(Vector3.ZERO)
 	combat.reset()
+	projectiles.reset()
+	projectiles.set_registry(actor_registry)
 	_last_buttons = 0
 	_tracker = NetProtocol.SnapshotTracker.new()
 	latest_world_state = {}
@@ -246,6 +254,8 @@ func send_raw_text(text: String) -> Error:
 func _physics_process(delta: float) -> void:
 	if _peer == null:
 		return
+	if state == State.JOINED:
+		projectiles.prune(Time.get_ticks_msec())
 	_peer.poll()
 	var ws_state := _peer.get_ready_state()
 
@@ -359,6 +369,7 @@ func _handle_welcome(message: Dictionary) -> void:
 		client_name
 	)
 	combat.set_local_actor(int(message.get("actor_id", -1)))
+	projectiles.set_local_actor(int(message.get("actor_id", -1)))
 	joined.emit(message)
 
 
@@ -410,6 +421,7 @@ func _handle_actor_event(message: Dictionary) -> void:
 	if state != State.JOINED:
 		return
 	actor_registry.apply_event(message)
+	projectiles.apply_actor_event(message, Time.get_ticks_msec())
 	actor_event_received.emit(message)
 	match String(message.get("event", "")):
 		"spawn":
@@ -426,11 +438,30 @@ func _handle_actor_event(message: Dictionary) -> void:
 func _handle_combat_event(message: Dictionary) -> void:
 	if state != State.JOINED:
 		return
+	var event := String(message.get("event", ""))
+	# Projectile launches are tracked by the tracer model, not the melee combat
+	# mirror. They are still reliable combat events within protocol 1.
+	if event == "projectile":
+		var previous_feedback := projectiles.last_hit_feedback.duplicate(true)
+		var applied := projectiles.apply_projectile_event(
+			message, Time.get_ticks_msec()
+		)
+		if not applied:
+			return
+		combat_event_received.emit(message)
+		projectile_event_received.emit(message)
+		if projectiles.last_hit_feedback != previous_feedback:
+			projectile_feedback_changed.emit(projectiles.last_hit_feedback.duplicate(true))
+		return
+	var previous_feedback := projectiles.last_hit_feedback.duplicate(true)
+	projectiles.observe_combat_event(message, Time.get_ticks_msec())
+	if projectiles.last_hit_feedback != previous_feedback:
+		projectile_feedback_changed.emit(projectiles.last_hit_feedback.duplicate(true))
 	var applied := combat.apply_event(message, Time.get_ticks_msec())
 	if not applied:
 		return
 	combat_event_received.emit(message)
-	match String(message.get("event", "")):
+	match event:
 		"swing":
 			combat_swing_received.emit(message)
 		"damage":
@@ -476,6 +507,8 @@ func _handle_player_respawned(message: Dictionary) -> void:
 		presence.bind_local(actor_id, slot, name)
 		prediction.reset(_vector_from_array(message.get("position", [])))
 		combat.reset(actor_id)
+		projectiles.reset(actor_id)
+		projectiles.set_registry(actor_registry)
 	player_respawned.emit(message)
 
 
@@ -536,6 +569,8 @@ func _handle_character_switch_result(message: Dictionary) -> void:
 		)
 		prediction.reset(Vector3.ZERO)
 		combat.reset(int(message.get("actor_id", -1)))
+		projectiles.reset(int(message.get("actor_id", -1)))
+		projectiles.set_registry(actor_registry)
 		awaiting_respawn = false
 		death_event = {}
 	character_switched.emit(message)
@@ -555,6 +590,17 @@ func get_actor(actor_id: int) -> ClientActorRegistry.Actor:
 
 func get_interpolation(actor_id: int, now_ms: int = -1) -> Dictionary:
 	return actor_registry.get_interpolation(actor_id, now_ms)
+
+
+## Smooth tracer state for one authoritative arrow actor.
+func get_projectile_tracer(actor_id: int, now_ms: int = -1) -> Dictionary:
+	return projectiles.get_tracer_state(actor_id, now_ms)
+
+
+## Unresolved local launches, rendered as short-lived presentation tracers until
+## the reliable server launch confirms or replaces them.
+func get_predicted_tracers(now_ms: int = -1) -> Array[Dictionary]:
+	return projectiles.predicted_tracer_states(now_ms)
 
 
 func _tick_input(delta: float) -> void:
@@ -592,6 +638,7 @@ func _send_input() -> Error:
 	# the local animation from waiting for a round trip.
 	if pressed & NetProtocol.INPUT_BUTTON_ATTACK:
 		combat.begin_local_swing("light")
+		_predict_local_projectile(sampled.get("look", Vector2.ZERO))
 	elif pressed & (
 		NetProtocol.INPUT_BUTTON_SKILL_1 | NetProtocol.INPUT_BUTTON_SKILL_2
 		| NetProtocol.INPUT_BUTTON_SKILL_3 | NetProtocol.INPUT_BUTTON_SKILL_4
@@ -611,6 +658,37 @@ func _send_input() -> Error:
 
 	_queue_or_send(NetProtocol.input_message(_recent_commands))
 	return OK
+
+
+## Presentation-only local arrow prediction. It starts a tracer and a best-effort
+## reticle hit the same frame the attack edge is sampled; the reliable server
+## launch and damage/despawn events confirm or correct both. No hit or damage is
+## ever sent: the command stream remains pure intent.
+func _predict_local_projectile(look: Vector2) -> void:
+	if presence.local_actor_id <= 0:
+		return
+	var actor := actor_registry.get_actor(presence.local_actor_id)
+	if actor == null or actor.weapon_id != "bow":
+		return
+	var yaw := float(look.x)
+	var pitch := float(look.y)
+	var direction := Vector3(
+		-sin(yaw) * cos(pitch),
+		sin(pitch),
+		-cos(yaw) * cos(pitch)
+	).normalized()
+	var origin := actor.position + Vector3.UP * 1.1
+	var target := projectiles.predict_local_target(
+		origin, direction, presence.local_actor_id
+	)
+	projectiles.begin_local_shot(
+		origin,
+		direction,
+		"bow",
+		ClientProjectiles.DEFAULT_ARROW_SPEED,
+		Time.get_ticks_msec(),
+		target
+	)
 
 
 func _sample_command() -> Dictionary:
@@ -765,6 +843,7 @@ func describe() -> Dictionary:
 		"teammates": presence.teammates(actor_registry).size(),
 		"prediction": prediction.get_state(Time.get_ticks_msec()),
 		"combat": combat.describe(),
+		"projectiles": projectiles.describe(),
 		"death_events_applied": death_events_applied,
 		"respawn_events_applied": respawn_events_applied,
 		"awaiting_respawn": awaiting_respawn,

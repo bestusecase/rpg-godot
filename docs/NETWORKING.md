@@ -7,6 +7,10 @@ registry, reliable lifecycle events, full world state on join, and
 interpolated snapshots. Issue #82 adds sequenced movement/look/button
 commands, server movement authority, client prediction with smooth
 reconciliation, and HUD presence for the local character and teammates.
+Issue #83 makes melee swings, damage, and death server-authoritative. Issue #84
+extends the same authority to basic bow arrows: the server owns the projectile
+actor, travel, cover, first hit, damage, and per-weapon cooldowns, while clients
+render smooth tracers and reconcile presentation-only hit feedback.
 Authenticated character entry and durable state persistence land in issue #95;
 reconnect grace remains follow-up work.
 
@@ -234,6 +238,13 @@ after despawn, world reset, disconnect, or a later rejoin. The only identity on
 the wire is `actor_id`; node paths, node names, and instance IDs stay
 server-local. `slot` and `connection` remain routing/UI metadata for players.
 
+An arrow is registered the moment the authoritative body launches it, not on
+the next registry poll. Its reliable spawn event and `projectile` launch event
+therefore carry the same stable `actor_id` to every client, including its
+shooter. On hit, expiry, or disconnect the server unregisters the arrow and
+sends one reliable `despawn`; a disconnect also retires every still-flying
+arrow owned by that connection, so no ghost actor can outlive its session.
+
 An actor record carries:
 
 ```json
@@ -404,6 +415,63 @@ These message types, the `respawn` request, and the actor-despawn behaviour are
 additive within protocol 1. A client that does not know them ignores the new
 types and keeps its existing actor-event handling.
 
+## Authoritative bow projectiles
+
+Issue #84 makes basic bow arrows server-owned with the same stable-identity,
+reliable-event, and duplicate-suppression pattern as #83 melee. The client still
+sends only input intent: the attack or skill button bit. It never sends a
+projectile position, a final hit, a target, or a damage value. `NetProtocol`
+rejects an intent command carrying any of those outcome fields with
+`untrusted_outcome`, alongside the existing `untrusted_position`.
+
+The authoritative body owns the whole shot: it starts the attack state machine,
+applies the weapon or skill cooldown, computes the chest-origin direction,
+spawns the arrow, and drives the fixed-step swept-path `HitZone` query. That
+query resolves world cover, the first enemy hit (or pierce), the weakness
+multiplier, knockback, health, and death. Damage and death reuse the #83
+reliable events; the client cannot substitute its own result.
+
+Each launch adds one reliable, additive `combat_event`:
+
+```json
+{"t":"combat_event","ch":"reliable","event":"projectile",
+ "actor_id":44,"attacker":14,"content_id":"bow",
+ "pos":[44.0,1.15,13.0],"vel":[0.0,0.02,-44.99],"tick":4622}
+```
+
+- `actor_id` is the same stable arrow identity used by its spawn/despawn
+  events and snapshots. `attacker` is the shooter's stable actor id.
+- `content_id` is the validated weapon or skill id (`bow`, `evasive_shot`, and
+  so on); client presentation may select an arrow or orb visual from it.
+- `pos` and `vel` are the authoritative spawn state. The event carries no
+  damage or hit decision.
+- A duplicate launch for a known `actor_id` is counted and ignored.
+
+The client tracer model (`ClientProjectiles`) starts a presentation-only local
+launch on the attack edge and predicts a best-effort reticle hit against the
+replicated enemy records. The reliable `projectile` event confirms the stable
+arrow actor and records its positional correction. A matching projectile
+`damage` event confirms the predicted hit; a reliable `despawn` without damage
+(for example, an arrow stopped by cover) corrects it. Client rendering samples
+the same previous/current/target interpolation as every replicated actor, with
+a spawn + velocity fallback before the first snapshot. `ClientProjectilePresentation`
+draws one tracer per arrow actor; prediction never applies damage.
+
+Lifecycle is explicit: an arrow unregisters and emits one reliable `despawn` on
+its first hit, on its three-second expiry, or when the owning connection
+disconnects. A temporary player death (#88) does not cut the shot short: the
+arrow is world-owned and finishes its flight, but a disconnect or character
+switch retires it. Late joiners receive live arrows in the normal `world_state`
+actor set.
+
+The focused two-client scenario covers shared first-hit damage and death, cover
+blocking with predicted-feedback correction, authoritative skill cooldowns,
+smooth tracer sampling, and hit/expiry/disconnect cleanup:
+
+```sh
+godot --headless --path . res://tests/projectile_smoke.tscn
+```
+
 ## Co-op enemy targeting
 
 `EnemyCharacter` selects targets from the live player group only:
@@ -479,7 +547,9 @@ The legacy single-command form (`seq`/`move`/`look`/`buttons` at the top level)
 is still accepted, so the change is additive within protocol 1. There is no
 position field. Any command carrying `pos`, `position`, `client_pos`, or
 `server_pos` is rejected with `untrusted_position`, because the server never
-trusts a client's final position.
+trusts a client's final position. Commands carrying a pre-resolved `hit_id`,
+`damage`, `target`, or other outcome field are rejected with
+`untrusted_outcome`; a projectile hit and its damage are server-owned.
 
 The server validates each new sequence:
 
@@ -495,8 +565,8 @@ ignored instead of disconnecting a lossy client. They do not consume the rate
 budget because they advance no state. A message that carries a new sequence and
 exceeds the sustained rate is rejected with `input_rate`; malformed or
 impossible commands are rejected with `bad_input`, `impossible_movement`,
-`untrusted_position`, `input_sequence_gap`, `input_tick_ahead`, `invalid_look`,
-or `bad_buttons`. Rejections close the connection, so a client cannot keep
+`untrusted_position`, `untrusted_outcome`, `input_sequence_gap`,
+`input_tick_ahead`, `invalid_look`, or `bad_buttons`. Rejections close the connection, so a client cannot keep
 probing after a hard validation failure.
 
 ## Client prediction and reconciliation

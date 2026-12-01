@@ -36,6 +36,14 @@ The **Undertow** is the name taken by the groups resisting that order. It is not
 an army. It is ferrymen, dockhands, scribes, hedge mages, deserters, and Wilds
 tribes who share safehouses, forged permits, and a stubborn refusal to sink.
 
+The Undertow's hardest enemy is not the Concord. It is the instinct that makes
+the Concord's order bearable: the wish for a warm room, a full table, and one
+fewer thing to worry about. Comfort teaches people to look away from suffering
+that is not at their door, and rebels are not immune. The movement's deepest
+fear is that if it wins, even with the best of intentions, it will want to keep
+what it has won — and the coast will simply trade one set of masters for
+another.
+
 ### World technology: aethercraft
 
 - **Aether** is the current beneath the world. It behaves like magic and is
@@ -98,11 +106,51 @@ tribes who share safehouses, forged permits, and a stubborn refusal to sink.
   them on their masters. Others want to stop the extraction altogether, even if
   it means giving up the light. Both know the choice will define what comes
   after.
+- **The first comfort:** Liberation brings a warm room and a full table. Sharing
+  them with the next district feels like volunteering to go cold again. Every
+  cell faces the moment when solidarity stops being an idea and becomes a bill.
 - **The cost of solidarity:** Every safehouse exposed, every Warden reprisal, and
   every amnesty offered by the Concord tests whether the cells can stay one
   movement.
 - **Becoming the thing you fight:** The loud current needs weapons, discipline,
   and someone willing to give orders. The quiet current fears what that becomes.
+
+### The problem of winning
+
+The Undertow can imagine the Concord's fall more easily than it can imagine what
+comes after. Victory would hand the movement the engines, the ley springs,
+and the ledgers — and someone has to decide who gets the current, who gets the
+warm rooms, and who is asked to wait.
+
+This is the story's human core: comfort is easier than solidarity, and looking
+away is easier than caring about people who are not in the room.
+
+- **Apathy is the quiet engine.** The Concord does not need every citizen to be
+  cruel. It needs them comfortable, busy, and incurious about the districts they
+  never visit.
+- **The rebels are people too.** Every fighter has a family, a street, and a
+  reason to want their own people safe first. That loyalty is the movement's
+  strength and its likeliest corruption.
+- **The new haves and have-nots.** A victorious Undertow could become a new
+  class of charter-holders, engine-wardens, and gatekeepers — with better
+  slogans and the same locked doors.
+- **Good intentions are not a safeguard.** The most dangerous leader is the one
+  who is certain their cause justifies the list of who must wait.
+
+The question is not whether the Undertow can win, but whether it can win without
+becoming the thing it fought — and what it costs to keep trying. The story
+should treat that as a real possibility, not a twist.
+
+Possible shapes for the ending:
+
+- **The new compact:** the Undertow wins, signs a charter, and becomes the new
+  power. The lights come on in the districts that fought; the ones that did not
+  are still waiting.
+- **The unfinished revolution:** the movement refuses to centralize and
+  fragments. The Concord returns through the gaps, or a new one does.
+- **The held line:** the Undertow takes power and builds checks into it —
+  shared engine control, recallable councils, a charter that can be amended. It
+  is never finished, and that is the point.
 
 ### Character seeds
 
@@ -127,6 +175,9 @@ Working roles, not final names or casting:
   of what comes after the order breaks.
 - **Solidarity has a cost**, and it is never paid evenly. Who is asked to risk
   the most, and who gets to decide?
+- **Comfort breeds apathy.** The Concord rules as much through full markets and
+  tired people as through Wardens. Looking away is easier when the table is set
+  and the door is locked.
 - **Care is resistance.** Feeding a hungry district, sheltering a fugitive, and
   remembering an erased name are as much a part of the fight as sabotage.
 - **The line between liberation and revenge** — and how a movement keeps its
@@ -134,6 +185,10 @@ Working roles, not final names or casting:
 - **Who owns the means of magic?** Aether made the cities rich and the Wilds
   dependent. The fight is not only over who rules, but over who gets to use the
   current and what is sacrificed to tap it.
+- **The new haves and have-nots.** Winning can change the people at the top
+  without changing the shape of the table. A movement that does not plan for
+  power will reproduce the order it overthrew, with its own faces on the
+  charters.
 - **Who writes the peace?** Winning is not the same as being heard.
 - **Rebellion is a relationship, not a single moment.** It is maintained in
   small choices, not just won in a final battle.
@@ -162,6 +217,15 @@ These are written to plug into the open-world event chain in
 - A bootleg aether core fails in a crowded market. The Concord uses the blast to
   demand emergency powers, and the Undertow must decide whether to disown the
   smugglers or defend them.
+- The liberated district: an Undertow cell takes a town and begins issuing its
+  own permits and ration cards. The player can back the new council, expose its
+  favoritism, or push for shared control of the engine.
+- The peace seat: the Concord offers the Undertow's most popular leader a
+  charter and a council seat. The war could end tomorrow, and the people who
+  bled for it may get nothing.
+- The cold neighbor: a liberated district with a working ley spring is asked to
+  share current with a poorer neighbor. The player can broker the deal, let the
+  district keep its comfort, or force the transfer.
 - The coastal town: if the story is promoted, the occupying force in the
   playable slice can be recontextualized as a Concord "pacification" garrison
   without changing the level's encounter design. This is an option, not a retcon.
@@ -175,6 +239,8 @@ These are written to plug into the open-world event chain in
 - Can the player side with the Concord, and what would that story be?
 - Should the arc end in revolution, reform, or a costly stalemate?
 - Can the damage to the Wilds' ley springs be undone, and who pays for it?
+- Does the story show a victorious Undertow reproducing the old order, or keep
+  that possibility as a warning the player can still avoid?
 - How much is authored, and how much emerges from dynamic events and their
   chain of consequences?
 
@@ -186,4 +252,6 @@ medieval life lit by impossible machinery: aether lamps over thatch, rune-carved
 waterwheels beside market stalls, brass-and-oak engines tended like shrines. The
 Undertow should feel like a community worth saving, not just a faction to join.
 The Concord should feel like a system people believe in, not just a villain to
-defeat.
+defeat. The story should not conclude that rebellion is pointless. It should
+insist that winning is not the same as being free, and that the people most
+likely to forget that are the ones holding the keys.

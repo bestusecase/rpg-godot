@@ -38,7 +38,20 @@ func newFixture(t *testing.T, mutate ...func(*account.Options)) *fixture {
 	return newFixtureWithReporter(t, nil, mutate...)
 }
 
+// newTLSFixture runs the same handler stack behind a real TLS listener. The
+// HTTP client returned by httptest trusts the generated certificate, so tests
+// exercise the public HTTPS API without weakening verification.
+func newTLSFixture(t *testing.T, mutate ...func(*account.Options)) *fixture {
+	t.Helper()
+	return newFixtureMode(t, nil, true, mutate...)
+}
+
 func newFixtureWithReporter(t *testing.T, reporter api.ErrorReporter, mutate ...func(*account.Options)) *fixture {
+	t.Helper()
+	return newFixtureMode(t, reporter, false, mutate...)
+}
+
+func newFixtureMode(t *testing.T, reporter api.ErrorReporter, useTLS bool, mutate ...func(*account.Options)) *fixture {
 	t.Helper()
 
 	db, err := database.Open(context.Background(), filepath.Join(t.TempDir(), "auth.db"))
@@ -86,7 +99,13 @@ func newFixtureWithReporter(t *testing.T, reporter api.ErrorReporter, mutate ...
 		t.Fatalf("townstate.New() error = %v", err)
 	}
 
-	server := httptest.NewServer(api.New(service, characters, games, towns, nil, reporter))
+	handler := api.New(service, characters, games, towns, nil, reporter)
+	var server *httptest.Server
+	if useTLS {
+		server = httptest.NewTLSServer(handler)
+	} else {
+		server = httptest.NewServer(handler)
+	}
 	t.Cleanup(server.Close)
 	return &fixture{server: server, db: db, mail: mail, clock: fakeClock, service: service}
 }

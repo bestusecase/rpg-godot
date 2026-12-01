@@ -15,6 +15,7 @@ An open-world, classless action RPG built in Godot.
 - [Dedicated server and WSS](docs/NETWORKING.md) — server/client modes, handshake, channels, limits, and the process harness.
 - [Player launcher](docs/LAUNCHER.md) — Go navigation shell, registration/verification commands, local IPC handoff, signed release verification, threat model, and build commands.
 - [Signed releases](docs/RELEASES.md) — version-tag build, manifest schema, ed25519 signing, trust and rotation, portal serving, and download-and-verify checks.
+- [Full-stack integration suite](docs/INTEGRATION.md) — the one-command CI gate over real WSS, HTTPS, SQLite, content, launcher, and deployment paths.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
 ## Play the coastal town
@@ -83,6 +84,16 @@ GODOT_BIN=/path/to/godot ./scripts/net/wss_harness.sh
 The launcher shell has its own Go tests and headless self-test; see
 [`docs/LAUNCHER.md`](docs/LAUNCHER.md). The WSS harness starts the real server
 and real client processes and prints named `PASS`/`FAIL` results.
+
+The full-stack integration suite runs all of these paths together and is the
+CI gate:
+
+```sh
+GODOT_BIN="$HOME/.local/bin/godot" ./scripts/integration/run.sh
+```
+
+See [`docs/INTEGRATION.md`](docs/INTEGRATION.md) for the scenario matrix,
+runtime, and the real-versus-faked boundary.
 
 ## Builds
 

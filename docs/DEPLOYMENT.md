@@ -656,6 +656,15 @@ The ops module additionally covers the code-deploy state machine with a fake
 systemd supervisor, fake migration and health commands, and a temporary SQLite
 database. See [`services/ops/README.md`](../services/ops/README.md#tests).
 
+The cross-service gate runs these deployment scenarios next to the real auth,
+WSS, content, and launcher paths:
+
+```sh
+./scripts/integration/run.sh --category deployment
+```
+
+See [`INTEGRATION.md`](INTEGRATION.md) for the full matrix and CI wiring.
+
 ## Not exposed
 
 - No public deployment webhook or activation HTTP endpoint.

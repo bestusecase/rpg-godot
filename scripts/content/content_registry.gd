@@ -46,6 +46,8 @@ const PLAYER_POSITIVE_FIELDS: Array[String] = [
 	"wall_jump_height",
 	"wall_jump_push",
 	"camera_height",
+	"zoom_fov",
+	"zoom_speed",
 	"dodge_distance",
 	"dodge_duration",
 	"dodge_charge_time",
@@ -515,6 +517,10 @@ func _validate_player_tunables(entry: Dictionary, errors: Array[String]) -> void
 	_validate_pitch(
 		tunables.min_pitch_deg, tunables.max_pitch_deg, label, errors
 	)
+	if tunables.zoom_fov >= 180.0:
+		errors.append(
+			"%s: zoom_fov must be < 180 (got %s)" % [label, tunables.zoom_fov]
+		)
 
 
 func _validate_enemy_tunables(entry: Dictionary, errors: Array[String]) -> void:

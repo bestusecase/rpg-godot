@@ -29,6 +29,7 @@ scene:
 |---|---|
 | `WASD` | Move relative to the camera |
 | Mouse | Aim the camera and attacks |
+| `RMB` | Hold: zoom the camera (same for every weapon) |
 | `Space` | Jump; press again in midair for the single air jump, or while sliding down a wall for a chainable wall jump |
 | `LMB` | Equipped weapon's three-hit combo; greatsword air slash or airborne bow combo |
 | `Shift` | Press: ground or midair dodge with i-frames (2 charges, 4 s each). Hold: sprint after the dodge |
@@ -44,6 +45,7 @@ scene:
 | Health | 100 |
 | Out-of-combat regen | 10 HP/s after 10 s without dealing or taking damage |
 | Walk / sprint | 5.5 / 12.0 m/s |
+| Zoom | hold RMB, 75° → 50° FOV over ~0.2 s |
 | Ground jump | ~1.5 m apex |
 | Air jump | one per airtime, ~1.2 m additional apex |
 | Double jump | ~2.7 m total; resets only on landing |
@@ -69,6 +71,9 @@ scene:
 - The camera yaw pivot sits on the character and the shoulder offset is applied
   to the spring arm, so the character stays anchored to the lower-left of the
   reticle instead of drifting across the screen while turning.
+- Holding RMB narrows the camera to 50° FOV; releasing eases it back to the
+  scene's 75°. Zoom is presentation-only and identical for the greatsword and
+  bow, with no weapon-specific branching.
 - The player has **no post-hit invulnerability**; every connected enemy swing
   deals damage.
 - After **10 seconds** without dealing or taking damage, health regenerates at

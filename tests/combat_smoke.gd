@@ -34,6 +34,7 @@ func _run() -> void:
 	await _test_basic_attack_movement()
 	await _test_light_hit_zones()
 	await _test_camera_framing()
+	await _test_camera_zoom()
 	await _test_reticle_targeting()
 	await _test_brute_stun_rules()
 	await _test_dash_carry()
@@ -370,6 +371,39 @@ func _test_camera_framing() -> void:
 	player.global_position = Vector3(0.0, 0.05, 0.0)
 	player.velocity = Vector3.ZERO
 	await _wait(0.05)
+
+
+func _test_camera_zoom() -> void:
+	await _reset_all()
+	_check(InputMap.has_action("zoom"), "right-mouse zoom action is registered")
+	player.camera.fov = player._base_fov
+	Input.action_press("zoom")
+	await _wait(0.45)
+	_check(
+		absf(player.camera.fov - player.zoom_fov) < 1.0,
+		"holding right mouse zooms to the zoom FOV (%.1f)" % player.camera.fov
+	)
+	_check(
+		player.camera.fov < player._base_fov - 10.0,
+		"zoom visibly narrows the camera"
+	)
+
+	# The same zoom runs with the bow equipped: it never reads the weapon.
+	await _select_bow()
+	await _wait(0.1)
+	_check(
+		absf(player.camera.fov - player.zoom_fov) < 1.0,
+		"zoom is weapon-agnostic with the bow equipped (%.1f)" % player.camera.fov
+	)
+
+	Input.action_release("zoom")
+	await _wait(0.45)
+	_check(
+		absf(player.camera.fov - player._base_fov) < 1.0,
+		"releasing zoom restores the base FOV (%.1f)" % player.camera.fov
+	)
+	await _select_weapon(&"greatsword")
+	await _reset_all()
 
 
 func _test_reticle_targeting() -> void:

@@ -191,8 +191,8 @@ func _test_clear_starts_one_shared_countdown(
 	_check(countdown_deadline > 0, "the server owns a positive absolute respawn deadline")
 	var remaining := countdown_deadline - int(server_state.get("server_now_ms", 0))
 	_check(
-		remaining <= NetProtocol.TOWN_CLEAR_RESPAWN_MS \
-			and remaining > NetProtocol.TOWN_CLEAR_RESPAWN_MS - COUNTDOWN_TOLERANCE_MS,
+		remaining <= town.town_rules.clear_countdown_ms \
+			and remaining > town.town_rules.clear_countdown_ms - COUNTDOWN_TOLERANCE_MS,
 		"the shared countdown starts at sixty seconds (%d ms)" % remaining
 	)
 	_check(
@@ -208,7 +208,7 @@ func _test_clear_starts_one_shared_countdown(
 		"the countdown is visible through both clients"
 	)
 	_check(
-		first.get_town_countdown_ms() <= NetProtocol.TOWN_CLEAR_RESPAWN_MS,
+		first.get_town_countdown_ms() <= town.town_rules.clear_countdown_ms,
 		"the client-visible countdown is bounded by the shared deadline"
 	)
 	_check(
@@ -312,7 +312,7 @@ func _test_respawn_avoids_players_and_round_trips(
 	second_body.set_physics_process(false)
 	var actor_ids_before := _enemy_actor_ids(server)
 
-	clock.advance_ms(NetProtocol.TOWN_CLEAR_RESPAWN_MS + 1)
+	clock.advance_ms(town.town_rules.clear_countdown_ms + 1)
 	await _wait_until(
 		func() -> bool:
 			return String(server.get_town_state().get("phase", "")) == NetProtocol.TOWN_PHASE_ACTIVE \
@@ -355,7 +355,7 @@ func _test_respawn_avoids_players_and_round_trips(
 		for body in active_players:
 			var delta := body.global_position - enemy.global_position
 			_check(
-				Vector2(delta.x, delta.z).length() >= LevelSimulation.RESPAWN_MIN_PLAYER_DISTANCE - 0.05,
+				Vector2(delta.x, delta.z).length() >= town.town_rules.respawn_min_player_distance_m - 0.05,
 				"%s respawns away from active player %s (%.2f m)"
 				% [enemy.name, body.name, Vector2(delta.x, delta.z).length()]
 			)

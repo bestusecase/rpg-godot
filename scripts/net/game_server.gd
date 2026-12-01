@@ -127,7 +127,10 @@ class ReconnectReservation:
 ## Shared clear deadline. The town stays empty for this long after the last
 ## living enemy dies, then the authored roster respawns in place. The deadline
 ## is absolute server time, so a client reconnect never restarts it.
-@export var town_clear_respawn_ms := NetProtocol.TOWN_CLEAR_RESPAWN_MS
+## Milliseconds the town stays cleared before the roster respawns. The live
+## TownRules is the only default; start() fills this from content unless an
+## operator or test explicitly overrides it.
+var town_clear_respawn_ms := 0
 
 ## The server ticks the existing LevelSimulation. A town server supplies the
 ## concrete level; a bare GameServer without a simulation rejects character
@@ -286,7 +289,7 @@ func start(config: Dictionary = {}) -> Error:
 	)
 	# The live town rules own the default clear countdown. A test or operator
 	# config value still overrides it for scenario control.
-	var default_respawn_ms := town_clear_respawn_ms
+	var default_respawn_ms := 0
 	if simulation.town_rules != null:
 		default_respawn_ms = simulation.town_rules.clear_countdown_ms
 	town_clear_respawn_ms = maxi(

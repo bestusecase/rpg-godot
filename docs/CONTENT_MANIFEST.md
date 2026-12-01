@@ -45,7 +45,7 @@ whole packs without exposing the live registry to candidates.
 ```json
 {
   "content_schema_version": 1,
-  "content_version": "1.7.0",
+  "content_version": "1.8.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
@@ -119,7 +119,10 @@ activation. Keep the order stable to make reviews and diffs predictable.
 The simulation resolves the player body from the `player_default` stable ID and
 each enemy from its archetype stable ID (`grunt`, `brute`, `dagger`, `archer`,
 or `summoner`). Both the server and a client loading the same pack therefore
-apply the same values; no actor scene carries its own stat overrides.
+apply the same values; no content-spawned actor carries its own stat overrides
+in a scene or a code literal. The runtime fields on a content-spawned actor are
+populated only by `apply_tunables`, so a pack that omits a required ID cannot
+silently fall back to prototype values.
 
 ## Town spawn and rule content
 
@@ -182,15 +185,17 @@ and can be activated, but this `LevelSimulation` refuses to spawn actors from it
 
 The spawned body records the stable weapon IDs in `weapon_ids` and reads every
 weapon and skill value from those resources: the combo profile, air mode, five
-`SkillDef` slots, cooldowns, damage, shapes, and timings all come from the
-registry-owned `WeaponDef`, `WeaponSkillSet`, and `SkillDef` instances.
-`get_active_weapon_id()`, `get_weapon_ids()`, and
+`SkillDef` slots, cooldowns, damage, shapes, timings, and the projectile
+speed/lifetime all come from the registry-owned `WeaponDef`, `WeaponSkillSet`,
+and `SkillDef` instances. `get_active_weapon_id()`, `get_weapon_ids()`, and
 `get_active_skill_set_id()` expose the current selection as stable IDs.
 
-`PlayerCharacter` keeps a preload fallback for standalone editor or isolated
-test bodies that are not spawned through `LevelSimulation`. It is a
-compatibility shim only: the gameplay spawn path never uses it. Issue #104
-retires that fallback once every call site resolves through the registry.
+`PlayerCharacter` carries no preload fallback and no exported or literal
+tuning default. A body that is not armed through `apply_content_loadout` has no
+weapons, and a body that is not populated through `apply_tunables` has no
+stats; both are required content seams. Standalone editor or fixture bodies
+resolve their values through a validated `ContentRegistry` the same way the
+gameplay spawn path does.
 
 ## Saved equipment references
 
@@ -241,6 +246,9 @@ through two independently loaded registries.
   property.
 - Skill `arc_degrees` values must be within `(0, 360]`; dash and projectile
   radii and distances must be strictly positive.
+- Weapon melee ranges plus `projectile_speed` and `projectile_lifetime` must be
+  strictly positive; projectile timing is content, never a projectile-class
+  default.
 - Player tunables require positive health, movement, jump, camera, dodge, and
   vertical-band values, unit-range `air_control`, at least one dodge charge,
   and ordered pitch limits inside `-90..90`.
@@ -298,7 +306,8 @@ After the manifest structure passes, the registry:
    `SkillDef.behavior`.
 6. Checks non-negative cooldowns, damage values, timings, stun/knockback, and
    projectile counts.
-7. Checks positive ranges, radii, line sizes, speeds, arcs, and storm values.
+7. Checks positive ranges, radii, line sizes, speeds, projectile lifetimes,
+   arcs, and storm values.
 8. Checks every weapon has its declared `WeaponSkillSet`.
 9. Checks each skill set has exactly five non-null `SkillDef` slots and that
    each slot's ID, path, and data match the independently registered skill.

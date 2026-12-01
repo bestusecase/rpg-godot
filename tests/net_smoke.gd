@@ -847,7 +847,6 @@ func _test_reconnect_protocol() -> void:
 ## slots are additive within protocol 1 and ride both in full world state and
 ## frequent snapshots.
 func _test_town_protocol() -> void:
-	_check(NetProtocol.TOWN_CLEAR_RESPAWN_MS == 60_000, "the shared clear countdown is sixty seconds")
 	var slot := NetProtocol.town_enemy_slot(
 		3, "archer", Vector3(1.0, 2.0, 3.0), true, 42, Vector3(4.0, 5.0, 6.0)
 	)

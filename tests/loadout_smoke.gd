@@ -218,6 +218,7 @@ func _test_round_trip_and_restore(data: Dictionary, player: PlayerCharacter) -> 
 	# Restore before _ready, the same timing the simulation uses for new slots.
 	var fresh: PlayerCharacter = PlayerScene.instantiate()
 	fresh.local_control = false
+	fresh.apply_tunables(registry.get_player_tunables("player_default"))
 	var restored := fresh.restore_loadout(decoded, registry)
 	_check(restored, "a fresh player restores the saved loadout before _ready")
 	add_child(fresh)
@@ -434,6 +435,7 @@ func _test_independent_registry_agreement(saved: Dictionary) -> void:
 	var decoded: PlayerLoadout = PlayerLoadout.from_dictionary(saved)
 	var fresh: PlayerCharacter = PlayerScene.instantiate()
 	fresh.local_control = false
+	fresh.apply_tunables(independent_registry.get_player_tunables("player_default"))
 	_check(
 		fresh.restore_loadout(decoded, independent_registry),
 		"a saved loadout restores through the independent registry"

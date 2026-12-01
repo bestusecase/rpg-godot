@@ -18,12 +18,12 @@ signal tick_applied(zone: Node, tick_index: int, targets: Array)
 ## The zone reached the end of its authoritative lifetime.
 signal finished(zone: Node)
 
-const LIFETIME := 5.0
-
-var radius := 5.0
-var duration := LIFETIME
-var tick_interval := 0.5
-var tick_damage := 7.0
+## Geometry, cadence, and damage are copied from the validated SkillDef by
+## configure before the zone enters the tree.
+var radius: float
+var duration: float
+var tick_interval: float
+var tick_damage: float
 var hit_kind := "storm"
 var attacker: Node
 ## Stable content ID of the skill that placed this storm.
@@ -40,7 +40,7 @@ var ends_at_ms := 0
 var tick_count := 1
 var ticks_done := 0
 
-var _duration_left := duration
+var _duration_left: float
 var _tick_timer := 0.0
 var _visual_timer := 0.0
 var _rng := RandomNumberGenerator.new()

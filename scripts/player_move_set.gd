@@ -1066,6 +1066,7 @@ func _spawn_arrow(
 		"content_id": content_id,
 		"direction": _arrow_aim_direction(),
 		"speed": active_weapon.projectile_speed,
+		"lifetime": active_weapon.projectile_lifetime,
 		"damage": damage,
 		"stun_time": stun_time,
 		"knockback_speed": knockback_speed,

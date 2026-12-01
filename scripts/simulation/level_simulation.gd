@@ -54,7 +54,6 @@ const RECONNECT_GROUND_PROBE_DOWN := 6.0
 ## Timed town respawn. The authored post is preferred; when an active player or
 ## another freshly respawned enemy occupies it, deterministic navmesh rings are
 ## searched for a valid nearby point.
-const RESPAWN_MIN_PLAYER_DISTANCE := 6.0
 const RESPAWN_MIN_ENEMY_SEPARATION := 1.2
 const RESPAWN_SEARCH_RADII: Array[float] = [2.0, 3.5, 5.0, 7.0, 9.0, 12.0]
 const RESPAWN_SEARCH_STEPS := 16
@@ -173,10 +172,10 @@ func _requires_town_content() -> bool:
 
 
 ## Minimum horizontal distance a timed respawn keeps from a living player.
+## Levels without town content (the arena fixture) never run the town respawn,
+## so there is no code fallback: the live TownRules is the only source.
 func get_respawn_min_player_distance() -> float:
-	if town_rules != null:
-		return town_rules.respawn_min_player_distance_m
-	return RESPAWN_MIN_PLAYER_DISTANCE
+	return town_rules.respawn_min_player_distance_m if town_rules != null else 0.0
 
 
 func _physics_process(delta: float) -> void:

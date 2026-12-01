@@ -209,7 +209,7 @@ func _test_restart_during_countdown_keeps_remaining_time() -> void:
 	_check(String(state.get("phase", "")) == NetProtocol.TOWN_PHASE_COUNTDOWN, "a mid-countdown restart stays cleared")
 	_check(int(state.get("respawn_at_ms", 0)) == deadline, "a mid-countdown restart subtracts elapsed time, never resets it")
 	_check(
-		int(state.get("server_now_ms", 0)) > deadline - NetProtocol.TOWN_CLEAR_RESPAWN_MS + 19_000,
+		int(state.get("server_now_ms", 0)) > deadline - server.town_clear_respawn_ms + 19_000,
 		"the same absolute deadline now has less time remaining"
 	)
 
@@ -263,7 +263,7 @@ func _test_elapsed_deadline_respawns_at_safe_posts() -> void:
 		for enemy in town.enemies:
 			var delta := blocker.global_position - enemy.global_position
 			_check(
-				Vector2(delta.x, delta.z).length() >= LevelSimulation.RESPAWN_MIN_PLAYER_DISTANCE - 0.05,
+				Vector2(delta.x, delta.z).length() >= town.town_rules.respawn_min_player_distance_m - 0.05,
 				"%s respawns away from the active player (%.2f m)"
 				% [enemy.name, Vector2(delta.x, delta.z).length()]
 			)

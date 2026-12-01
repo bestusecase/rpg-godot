@@ -49,6 +49,8 @@ enum VisualStyle {
 
 @export_group("Projectile")
 @export var projectile_speed: float = 45.0
+## Seconds a fired projectile from this weapon stays alive.
+@export var projectile_lifetime: float = 3.0
 
 @export_group("Air Slash")
 ## Values used when air_mode is AIR_SLASH. The bow uses CONTINUE_COMBO

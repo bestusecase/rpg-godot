@@ -1,9 +1,9 @@
 // Command portal runs the auth/portal service.
 //
 // It owns the auth SQLite database, applies versioned migrations at startup,
-// and exposes an HTTPS health endpoint. Account, token, session, and character
-// HTTP operations land in later tickets (91-93); the schema and seams they need
-// are already in place here.
+// exposes an HTTPS health endpoint, and serves registration, verification, and
+// resend operations. Login, logout, reset, session validation, and character
+// operations land in later tickets (92-93).
 package main
 
 import (
@@ -17,9 +17,14 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/bestusecase/rpg-godot/services/auth/internal/account"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/api"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/clock"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/config"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/database"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/email"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/health"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/portal"
 )
 
@@ -46,6 +51,7 @@ func run(args []string, logger *slog.Logger) error {
 		dbPath      = flags.String("db", "", "SQLite path (env AUTH_DB_PATH)")
 		tlsCert     = flags.String("tls-cert", "", "TLS certificate file (env AUTH_TLS_CERT_FILE)")
 		tlsKey      = flags.String("tls-key", "", "TLS key file (env AUTH_TLS_KEY_FILE)")
+		joinCode    = flags.String("join-code", "", "private registration join code (env AUTH_JOIN_CODE; required online)")
 		showVersion = flags.Bool("version", false, "print version and exit")
 	)
 
@@ -63,6 +69,7 @@ func run(args []string, logger *slog.Logger) error {
 		DatabasePath: *dbPath,
 		TLSCertFile:  *tlsCert,
 		TLSKeyFile:   *tlsKey,
+		JoinCode:     *joinCode,
 	})
 	if err != nil {
 		return err
@@ -86,14 +93,32 @@ func run(args []string, logger *slog.Logger) error {
 		return fmt.Errorf("migrate database: %w", err)
 	}
 
-	handler := health.NewHandler(db, health.Service{
+	healthHandler := health.NewHandler(db, health.Service{
 		Name:    "auth-portal",
 		Version: version,
 	}, logger)
 
+	// The email transport is a deployment choice; until one is configured,
+	// registration still succeeds and reports delayed delivery so the launcher
+	// can offer resend instead of losing the account.
+	accounts, err := account.New(account.Options{
+		DB:              db,
+		Mail:            email.Unconfigured{},
+		Clock:           clock.Real{},
+		Hasher:          password.New(),
+		Logger:          logger,
+		JoinCode:        cfg.JoinCode,
+		RequireJoinCode: cfg.RequireJoinCode(),
+	})
+	if err != nil {
+		return fmt.Errorf("configure account service: %w", err)
+	}
+	accountAPI := api.New(accounts, logger)
+
 	mux := http.NewServeMux()
-	mux.Handle("/health", handler)
-	mux.Handle("/healthz", handler)
+	mux.Handle("/health", healthHandler)
+	mux.Handle("/healthz", healthHandler)
+	mux.Handle("/api/v1/", accountAPI)
 
 	server := portal.New(
 		cfg.Address,
@@ -110,6 +135,7 @@ func run(args []string, logger *slog.Logger) error {
 		"database", cfg.DatabasePath,
 		"schema_version", schemaVersion,
 		"tls", cfg.TLSEnabled(),
+		"join_code_required", cfg.RequireJoinCode(),
 	)
 
 	if err := server.Run(ctx); err != nil {

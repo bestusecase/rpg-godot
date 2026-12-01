@@ -33,8 +33,26 @@ func Main(args []string, stdout, stderr io.Writer) int {
 // MainContext runs the CLI with a caller-provided context. The context
 // cancels a running `run` command and terminates its child process.
 func MainContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "run" {
-		return runCommand(ctx, args[1:], stdout, stderr)
+	return MainWithIO(ctx, args, nil, stdout, stderr)
+}
+
+// MainWithIO runs the CLI with explicit standard input. Account commands read
+// the password from stdin so it never appears in process arguments.
+func MainWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "run":
+			return runCommand(ctx, args[1:], stdout, stderr)
+		case "register":
+			return registerCommand(ctx, args[1:], stdin, stdout, stderr)
+		case "verify":
+			return verifyCommand(ctx, args[1:], stdout, stderr)
+		case "resend":
+			return resendCommand(ctx, args[1:], stdout, stderr)
+		}
 	}
 
 	flags := flag.NewFlagSet("player-launcher", flag.ContinueOnError)
@@ -132,7 +150,8 @@ func renderScreen(w io.Writer, state *shell.State) {
 	fmt.Fprintf(w, "Screen: %s\n", state.Screen())
 	switch state.Screen() {
 	case shell.ScreenAccount:
-		fmt.Fprintln(w, "Account sign-in, registration, verification, and password reset arrive in a later issue.")
+		fmt.Fprintln(w, "Register, verify, or resend with: player-launcher register|verify|resend --help")
+		fmt.Fprintln(w, "Sign-in and password reset arrive in a later issue.")
 	case shell.ScreenCharacter:
 		fmt.Fprintln(w, "Character selection and creation arrive in a later issue.")
 	case shell.ScreenOnline:
@@ -142,7 +161,7 @@ func renderScreen(w io.Writer, state *shell.State) {
 	case shell.ScreenDiagnostics:
 		fmt.Fprintf(w, "Launcher: %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		fmt.Fprintln(w, "Handoff: loopback-only, single-use, 60-second token lifetime and handshake deadline")
-		fmt.Fprintln(w, "Credentials: not handled by this shell")
+		fmt.Fprintln(w, "Credentials: passwords are read from stdin and sent only in auth request bodies")
 	}
 	if state.Started() {
 		fmt.Fprintf(w, "Selected mode: %s\n", state.Mode())
@@ -157,9 +176,12 @@ func printUsage(w io.Writer) {
   player-launcher --self-test
   player-launcher --version
   player-launcher run --godot <path> --mode online|offline [--game <dir>] [-- <extra godot args>]
+  player-launcher register --email <address> [--join-code <code>] [--auth-url <url>]
+  player-launcher verify --token <verification-code> [--auth-url <url>]
+  player-launcher resend --email <address> [--auth-url <url>]
 
-The shell is a navigation scaffold. Authentication is implemented in a later
-issue; the run command already hands a short-lived token to Godot over local IPC.
+register reads the password from standard input. The default auth URL is the
+offline loopback service; online play expects the public HTTPS URL.
 `, strings.Join(screenNames(), "|"))
 }
 

@@ -5,22 +5,25 @@ content-version metadata, and the public dead archive for online and offline
 play. It uses a CGO-free SQLite driver (`modernc.org/sqlite`) so Linux and
 Windows CI need only the Go toolchain.
 
-This ticket (#77) delivers the service foundation: the HTTPS health endpoint,
-online/offline configuration, versioned migrations, and the full schema. The
-registration, verification, login, reset, logout, and session-validation HTTP
-operations land in later tickets (#91–#93). The `email` and `clock` seams are
-already in place for those handlers and their tests.
+This ticket (#91) adds registration, email verification, and resend. Login,
+logout, password reset, session validation, and character HTTP operations land
+in later tickets (#92–#93); the session gate they will use is already implemented
+here. The `email` and `clock` seams drive the handlers and their tests.
 
 ## Layout
 
 ```
 services/auth/
 ├── cmd/portal/                 # entry point, env/flags, graceful shutdown
+├── internal/account/           # registration, verification, resend, session gate
+├── internal/api/               # public account HTTP handlers
 ├── internal/config/            # online/offline config and validation
 ├── internal/database/          # SQLite open, WAL, migrations, schema checks
 │   └── migrations/*.sql        # embedded, versioned migration authority
 ├── internal/health/            # public JSON health handler
 ├── internal/portal/            # HTTPS server lifecycle
+├── internal/password/          # PBKDF2-HMAC-SHA256 encoded hashes
+├── internal/ratelimit/         # fixed-window limits behind the clock seam
 ├── internal/email/             # Provider interface + recording fake
 └── internal/clock/             # Clock interface + fake/real
 ```
@@ -37,9 +40,17 @@ Flags override environment variables, which override defaults.
 | Database path | `AUTH_DB_PATH` | `-db` | `<data dir>/<mode>/auth.db` |
 | TLS certificate | `AUTH_TLS_CERT_FILE` | `-tls-cert` | unset |
 | TLS key | `AUTH_TLS_KEY_FILE` | `-tls-key` | unset |
+| Private join code | `AUTH_JOIN_CODE` | `-join-code` | required online, optional offline |
 | Shutdown grace period | `AUTH_SHUTDOWN_TIMEOUT` | | `10s` |
 
 `-version` prints the build version and exits.
+
+The join code is a shared secret for online registration. It must be 8–256
+characters, is compared in constant time, and is never logged or included in an
+error. Online mode refuses to start without it. Offline mode may omit it; if an
+operator configures one, offline registration must present it too. The code is
+required only for registration, never for verification, login, or game
+connections.
 
 ### Online vs offline
 
@@ -64,12 +75,13 @@ Start the service from this directory:
 ```sh
 go run ./cmd/portal -mode offline -db /tmp/offline-auth.db
 
-# Online, with a local certificate pair:
+# Online, with a local certificate pair and the required join code:
 go run ./cmd/portal \
   -mode online \
   -addr 127.0.0.1:8081 \
   -tls-cert /etc/rpg-godot/auth.crt \
-  -tls-key /etc/rpg-godot/auth.key
+  -tls-key /etc/rpg-godot/auth.key \
+  -join-code "$AUTH_JOIN_CODE"
 ```
 
 ## Health
@@ -107,6 +119,124 @@ The handler pings SQLite and compares the applied version in
 
 The response deliberately contains no file paths or driver errors; diagnostics
 go to the structured server log.
+
+## Account API
+
+All account endpoints are `POST` with a JSON body, a 16 KiB request limit, and
+`Cache-Control: no-store`. They are served on the same loopback listener as
+health. Public traffic still terminates at Caddy.
+
+### Register
+
+`POST /api/v1/register`
+
+```json
+{
+  "email": "player@example.com",
+  "password": "eight-to-256-characters",
+  "join_code": "private-join-code"
+}
+```
+
+`join_code` is required when the service requires it (always online; offline
+only when configured). Success is HTTP 202:
+
+```json
+{
+  "status": "accepted",
+  "delivery": "sent",
+  "message": "Registration accepted. If the address can be registered, a verification email is on its way."
+}
+```
+
+A new address creates an unverified account and a verification token. An
+existing unverified address receives a fresh token (invalidating older unused
+ones). An existing verified address receives an "account already exists" notice.
+All three cases return the same status, headers, and body, so the response does
+not disclose whether an address is registered. The password hash is computed for
+every valid request, including duplicates, so the expensive work is comparable.
+
+`delivery` is `"sent"` or `"delayed"`. `"delayed"` means the account operation
+succeeded but the email provider failed; the account and token still exist and
+the player can retry with resend. Until a production email transport is wired,
+the portal uses `email.Unconfigured`, so all registrations report delayed email.
+
+### Verify
+
+`POST /api/v1/verify`
+
+```json
+{ "token": "verification-code-from-the-email" }
+```
+
+Success is HTTP 200 with `{"status":"verified"}`. The token is looked up by
+SHA-256 hash, checked for expiry, consumed conditionally, and the account's
+`email_verified_at` is set in the same transaction. A second use, expired token,
+or unknown token returns HTTP 400 with the same generic message.
+
+### Resend
+
+`POST /api/v1/resend`
+
+```json
+{ "email": "player@example.com" }
+```
+
+Success is HTTP 202 and is identical for a known unverified address, a known
+verified address, and an unknown address. A fresh token is issued only for an
+unverified account. **Resend policy:** issuing a new token marks every older
+unused verification token for that account as used, so only the newest email
+works. Verification tokens are 32 random bytes from `crypto/rand`, stored only
+as a SHA-256 hash, single-use, and expire 24 hours after issue.
+
+### Errors and rate limits
+
+Invalid join code returns 403. Invalid email or password length returns 400.
+Malformed JSON returns 400. Rate limiting returns 429 with `Retry-After`.
+Internal errors return 500 with a generic message; the cause goes to the
+structured log without request bodies or secrets.
+
+Fixed-window limits use the injected clock seam and are per process:
+
+| Operation | Per IP | Per email/account |
+| --- | --- | --- |
+| Registration | 10 / 15 min | 3 / 15 min |
+| Verification | 30 / 15 min | 5 / 15 min |
+| Resend | 5 / 15 min | 3 / 15 min |
+
+Behind Caddy the direct peer is loopback, so the service trusts
+`X-Forwarded-For` only from a loopback peer. Requests from any other address use
+`RemoteAddr`. A direct non-loopback client therefore cannot spoof its limit key.
+
+### Password storage
+
+Passwords are 8–256 characters. The service stores only an encoded
+PBKDF2-HMAC-SHA256 value:
+
+```text
+pbkdf2-sha256$600000$<base64 salt>$<base64 derived key>
+```
+
+Salts are 16 random bytes and keys are 32 bytes. Verification compares derived
+keys in constant time. Plaintext passwords, join codes, raw verification tokens,
+and session tokens are never logged or persisted.
+
+### Verified-session gate
+
+Email verification is required before character entry. The account service
+exposes two helpers that the future character API must use:
+
+- `IssueSession(accountID)` refuses an account whose `email_verified_at` is
+  null, refuses a second unexpired session, and stores only the SHA-256 hash of a
+  32-byte random token. Sessions have a 24-hour absolute lifetime.
+- `Authenticate(token)` joins the session to its account and rejects unknown,
+  revoked, expired, or **unverified** accounts.
+
+Character HTTP handlers in the later ticket must call `Authenticate` (directly
+or through a small middleware) before loading or mutating characters. The game
+handshake uses the same helper. This ticket tests both halves: an unverified
+account cannot receive a session, and a session row injected for an unverified
+account still cannot pass the gate.
 
 ## Migrations and cross-process rules
 
@@ -170,10 +300,18 @@ go vet ./...
 go test ./...
 ```
 
-The suite uses real temporary SQLite files and an `httptest` TLS server. It
-covers migration apply/reapply/checksum and concurrent-start behavior, table
-and WAL/foreign-key setup, case-insensitive email and character-name
-uniqueness, the three-character limit, one-active-session enforcement,
-transactional rollback, the dead-archive
-cap, content-version activation, world state, online/offline configuration
-isolation, TLS validation, the health contract, and the fake email/clock seams.
+The suite uses real temporary SQLite files, an `httptest` server, a fake clock,
+and `email.Fake`. It covers migration apply/reapply/checksum and concurrent-start
+behavior, table and WAL/foreign-key setup, case-insensitive email and
+character-name uniqueness, the three-character limit, one-active-session
+enforcement, transactional rollback, the dead-archive cap, content-version
+activation, world state, online/offline configuration isolation, TLS validation,
+and the health contract.
+
+Account coverage includes join-code policy (online required, offline optional),
+password length and encoded PBKDF2 storage, salted hashes, case-insensitive
+duplicate registration with identical observable responses, single-use 24-hour
+verification tokens, resend invalidating older tokens, delayed-email states,
+per-IP and per-account rate limits driven by the fake clock, non-disclosing
+resend responses, and the verified-session gate (including an unverified session
+row that `Authenticate` rejects).

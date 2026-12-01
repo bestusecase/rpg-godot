@@ -9,7 +9,7 @@ An open-world, classless action RPG built in Godot.
 - [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and arena architecture.
 - [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.
 - [Content manifest](docs/CONTENT_MANIFEST.md) — stable IDs, validation, compatibility, and the `.tres` content pack.
-- [Player launcher](docs/LAUNCHER.md) — Go navigation shell, local IPC handoff, threat model, and build commands.
+- [Player launcher](docs/LAUNCHER.md) — Go navigation shell, registration/verification commands, local IPC handoff, threat model, and build commands.
 - [Agent guide](AGENTS.md) — branch, worktree, and pull request workflow for parallel development.
 
 ## Play the coastal town

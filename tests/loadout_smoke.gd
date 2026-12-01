@@ -158,7 +158,7 @@ func _test_spawned_loadout(player: PlayerCharacter, active_registry: ContentRegi
 func _test_capture_and_serialize(
 	player: PlayerCharacter, active_registry: ContentRegistry
 ) -> Dictionary:
-	_check(player._try_swap_weapon(), "the player can swap weapons")
+	_check(player.swap_weapon(), "the player can swap weapons")
 	_check(player.get_active_weapon_id() == &"bow", "swapping records the bow stable ID")
 	_check(
 		player.get_active_skill_set_id() == &"bow_skills",

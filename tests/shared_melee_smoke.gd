@@ -293,7 +293,7 @@ func _test_friendly_fire(
 		damage_after == teammate_damage_before,
 		"no client applies damage for the missed swing"
 	)
-	var enemy_targets := body_a._enemy_targets()
+	var enemy_targets := body_a.get_enemy_targets()
 	var player_entries := 0
 	for entry in enemy_targets:
 		if entry is PlayerCharacter:

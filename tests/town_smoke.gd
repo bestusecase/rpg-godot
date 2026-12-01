@@ -182,7 +182,7 @@ func _test_archer_behavior() -> void:
 	player.global_position = Vector3(8.0, 0.05, 16.0)
 	player.velocity = Vector3.ZERO
 	player.health = 100.0
-	player._invuln_timer = 0.0
+	player.clear_invulnerability()
 	archer.attack_cd = 999.0
 	await _wait(0.3)
 	_check(archer.is_aggroed(), "archer aggros with line of sight")
@@ -246,7 +246,7 @@ func _test_dagger_pressure() -> void:
 	player.global_position = Vector3(8.0, 0.05, 17.0)
 	player.velocity = Vector3.ZERO
 	player.health = 100.0
-	player._invuln_timer = 0.0
+	player.clear_invulnerability()
 	dagger.attack_cd = 999.0
 	var start_gap: float = dagger.global_position.distance_to(player.global_position)
 	await _wait(0.5)

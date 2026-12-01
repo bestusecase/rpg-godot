@@ -8,6 +8,11 @@ extends Node
 @onready var town: LevelSimulation = $Town
 @onready var game_server: GameServer = $GameServer
 
+## Optional data-deploy pointer. When set, the server follows the worker's
+## active pack and negotiates each new version with connected clients.
+var content_watcher: ContentStateWatcher = null
+var _last_content_error := ""
+
 
 func _ready() -> void:
 	game_server.simulation = town
@@ -34,14 +39,44 @@ func _ready() -> void:
 		printerr("SERVER START FAIL: ", error_string(error))
 		get_tree().quit(2)
 		return
+	if not str(config.get("content_state", "")).is_empty():
+		content_watcher = ContentStateWatcher.new(
+			str(config["content_state"]),
+			int(config.get("content_poll_ms", 1000))
+		)
 	print(
 		"SERVER WORLD ",
 		JSON.stringify({
 			"players": town.players.size(),
 			"enemies": town.enemies_alive,
 			"spawn_local_player": town.spawn_local_player,
+			"content_state": str(config.get("content_state", "")),
 		})
 	)
+
+
+func _process(_delta: float) -> void:
+	if content_watcher == null:
+		return
+	var candidate := content_watcher.poll(Time.get_ticks_msec())
+	if candidate.is_empty():
+		return
+	if not bool(candidate.get("ok", false)):
+		var error := String(candidate.get("error", ""))
+		if error != _last_content_error:
+			_last_content_error = error
+			printerr("SERVER CONTENT STAGED ", JSON.stringify({
+				"outcome": "state_unreadable",
+				"error": error,
+			}))
+		return
+	_last_content_error = ""
+	print("SERVER CONTENT CANDIDATE ", JSON.stringify({
+		"version": candidate.get("version", ""),
+		"commit": candidate.get("commit", ""),
+		"path": candidate.get("path", ""),
+	}))
+	game_server.offer_content_update(String(candidate.get("manifest_path", "")))
 
 
 func _parse_args() -> Dictionary:
@@ -67,6 +102,12 @@ func _parse_args() -> Dictionary:
 			config["auth_url"] = argument.substr("--auth-url=".length())
 		elif argument.begins_with("--server-id="):
 			config["server_id"] = argument.substr("--server-id=".length())
+		elif argument.begins_with("--content-state="):
+			config["content_state"] = argument.substr("--content-state=".length())
+		elif argument.begins_with("--content-poll-ms="):
+			config["content_poll_ms"] = int(
+				argument.substr("--content-poll-ms=".length())
+			)
 		elif argument == "--require-auth":
 			config["require_auth"] = true
 	return config

@@ -66,6 +66,12 @@ class Connection:
 	var close_sent := false
 	var close_reason := ""
 	var name := ""
+	# Content version the client advertises in its hello. It is a negotiation
+	# hint, never an authority: the server always offers its own validated pack.
+	var content_version := ""
+	var content_fingerprint := ""
+	var content_sync_enabled := false
+	var content_activated_version := ""
 	# Authenticated character entry. A connection without a run token is an
 	# offline/dev session and is never persisted.
 	var account_id := -1
@@ -136,6 +142,11 @@ var town_clear_respawn_ms := 0
 ## concrete level; a bare GameServer without a simulation rejects character
 ## entry instead of inventing a second world.
 var simulation: LevelSimulation = null
+
+## Synchronized content reload (#107). The server stages a candidate, offers the
+## fingerprinted pack to every connected client, and publishes only after every
+## client acknowledged the same version. Null until start().
+var content_sync: ContentSyncServer = null
 
 ## Character entry and durable-state seam. When assigned, the hello must carry a
 ## valid single-use game token and the selected character is restored from the
@@ -332,6 +343,16 @@ func start(config: Dictionary = {}) -> Error:
 	# Register the enemies that already occupy the world before the first
 	# client can join, so its reliable world state is complete.
 	_sync_actors()
+	# The server owns the synchronized activation boundary. A candidate is not
+	# published by the simulation's local auto-apply path; it becomes live only
+	# after every connected client staged the same version.
+	simulation.auto_apply_content_updates = false
+	content_sync = ContentSyncServer.new()
+	content_sync.configure(simulation.content_applier, simulation.content_manifest_path)
+	if content_sync.active_version.is_empty():
+		printerr("SERVER CONTENT FAIL: no active content pack")
+	else:
+		print("SERVER CONTENT ACTIVE ", JSON.stringify(content_sync.advertisement()))
 	var ready_info := describe()
 	print("SERVER READY ", JSON.stringify(ready_info))
 	server_ready.emit(ready_info)
@@ -384,6 +405,10 @@ func _physics_process(delta: float) -> void:
 	# Respawn the cleared town in place before actor discovery, so the new
 	# roster spawns are announced in the same tick.
 	_tick_town_clear()
+	# Publish a negotiated content pack between simulation ticks, before this
+	# tick's actor discovery and snapshot. Every client already staged it, so
+	# the next snapshot is built entirely from the new pack.
+	_tick_content_sync()
 	# Pick up actors spawned by the simulation before building this tick's
 	# snapshot, and announce every reliable spawn/death/despawn first.
 	_sync_actors()
@@ -522,6 +547,11 @@ func _handle_hello(connection: Connection, message: Dictionary) -> void:
 		}
 		_reject(connection, hello_error, "this client is not compatible with the server", extra)
 		return
+	# Content advertisement is a negotiation hint. It never gates the handshake;
+	# a mismatched client is brought up to date before the next activation.
+	connection.content_sync_enabled = bool(message.get("content_sync", false))
+	connection.content_version = str(message.get("content_version", ""))
+	connection.content_fingerprint = str(message.get("content_fingerprint", ""))
 	# A reconnect token is validated before the capacity gate: its reservation is
 	# already counted against the four-character cap and owns the reserved slot.
 	var reconnect_token := str(message.get("reconnect_token", "")).strip_edges()
@@ -694,11 +724,13 @@ func _resume_character(
 			connection.actor_id,
 			identity,
 			new_token,
-			reconnect_grace_ms
+			reconnect_grace_ms,
+			_active_content_advertisement()
 		)
 	)
 	_send(connection, _build_world_state())
 	connection.ready_for_state = true
+	_content_after_join(connection)
 	_metrics["world_states_sent"] = int(_metrics["world_states_sent"]) + 1
 	_broadcast_actor_event("spawn", actors.record(binding), [connection.id], true)
 
@@ -865,11 +897,12 @@ func _accept_session(
 		connection,
 		NetProtocol.welcome(
 			slot, connection.id, connection.actor_id, character, reconnect_token,
-			reconnect_grace_ms
+			reconnect_grace_ms, _active_content_advertisement()
 		)
 	)
 	_send(connection, _build_world_state())
 	connection.ready_for_state = true
+	_content_after_join(connection)
 	_metrics["world_states_sent"] = int(_metrics["world_states_sent"]) + 1
 	_broadcast_actor_event("spawn", actors.record(binding), [connection.id])
 
@@ -978,6 +1011,230 @@ func _issue_reconnect_token(connection: Connection) -> String:
 	return token
 
 
+## Validates, distributes, and (after every client acknowledges) activates one
+## candidate pack. Public so the dedicated-server state watcher, tests, and an
+## operator tool share the exact production path.
+func offer_content_update(manifest_path: String) -> Dictionary:
+	if content_sync == null:
+		return {"outcome": "invalid", "errors": ["content sync is not configured"]}
+	var result := content_sync.offer(manifest_path)
+	if String(result.get("outcome", "")) == "staged":
+		print("SERVER CONTENT OFFER ", JSON.stringify({
+			"version": result.get("version", ""),
+			"fingerprint": result.get("fingerprint", ""),
+			"clients": _sessions.size(),
+			"chunks": result.get("chunks", 0),
+		}))
+		_broadcast_content_offer()
+	elif String(result.get("outcome", "")) == "up_to_date":
+		print("SERVER CONTENT UPTODATE ", JSON.stringify({
+			"version": result.get("version", ""),
+		}))
+	else:
+		print("SERVER CONTENT STAGED ", JSON.stringify({
+			"version": result.get("version", ""),
+			"outcome": result.get("outcome", ""),
+			"errors": result.get("errors", []),
+		}))
+		_broadcast_content_state(
+			String(result.get("version", "")),
+			String(result.get("fingerprint", "")),
+			"staged",
+			String(result.get("outcome", "")),
+			"; ".join(PackedStringArray(result.get("errors", [])))
+		)
+	return result
+
+
+func _active_content_advertisement() -> Dictionary:
+	return content_sync.advertisement() if content_sync != null else {}
+
+
+## A late join either receives the candidate the group is already negotiating
+## or the active pack when its advertised version differs.
+func _content_after_join(connection: Connection) -> void:
+	if content_sync == null:
+		return
+	if content_sync.has_pending():
+		_send_pending_content(connection)
+		return
+	if not connection.content_sync_enabled:
+		return
+	if connection.content_version == content_sync.active_version \
+			and connection.content_fingerprint == content_sync.active_fingerprint:
+		return
+	_send_current_content(connection)
+
+
+func _send_current_content(connection: Connection) -> void:
+	if content_sync == null:
+		return
+	if content_sync.has_pending():
+		_send_pending_content(connection)
+		return
+	var bundle := content_sync.active_bundle()
+	if not bool(bundle.get("ok", false)):
+		_send(connection, NetProtocol.content_state(
+			content_sync.active_version,
+			content_sync.active_fingerprint,
+			"rejected",
+			"content_unavailable",
+			String(bundle.get("error", "active content is unavailable"))
+		))
+		return
+	_send_content_bundle(connection, bundle, "active")
+
+
+func _send_pending_content(connection: Connection) -> void:
+	_send_content_bundle(connection, {
+		"version": content_sync.pending_version(),
+		"fingerprint": content_sync.pending_fingerprint(),
+		"chunks": content_sync.pending_chunks(),
+		"total_bytes": content_sync.pending_total_bytes(),
+		"reason": "update",
+	}, "update")
+
+
+func _send_content_bundle(connection: Connection, bundle: Dictionary, reason: String) -> void:
+	var version := String(bundle.get("version", ""))
+	if version.is_empty():
+		return
+	var chunks: Array = bundle.get("chunks", [])
+	var fingerprint := String(bundle.get("fingerprint", ""))
+	_send(connection, NetProtocol.content_offer(
+		version,
+		fingerprint,
+		chunks.size(),
+		int(bundle.get("total_bytes", 0)),
+		reason
+	))
+	for index in chunks.size():
+		_send(connection, NetProtocol.content_chunk(
+			version, index, String(chunks[index])
+		))
+
+
+func _broadcast_content_offer() -> void:
+	for session_id in _sessions.keys():
+		var connection: Connection = _sessions[session_id]
+		_send_pending_content(connection)
+
+
+func _broadcast_content_state(
+	version: String, fingerprint: String, state: String, code: String, message: String
+) -> void:
+	var notice := NetProtocol.content_state(version, fingerprint, state, code, message)
+	for session_id in _sessions.keys():
+		_send(_sessions[session_id], notice)
+
+
+func _handle_content_ready(connection: Connection, message: Dictionary) -> void:
+	var offered_fingerprint := content_sync.pending_fingerprint()
+	var result := content_sync.ready(
+		connection.id,
+		String(message.get("version", "")),
+		String(message.get("fingerprint", "")),
+		bool(message.get("ok", false)),
+		String(message.get("code", ""))
+	)
+	var outcome := String(result.get("outcome", ""))
+	if outcome == "ignored" and bool(message.get("ok", false)) \
+			and String(message.get("version", "")) == content_sync.active_version:
+		# A client caught up to the already-active pack (late join after a
+		# transfer). The server is already at this boundary, so acknowledge the
+		# activation directly instead of waiting for a new negotiation.
+		_send(connection, NetProtocol.content_activate(
+			content_sync.active_version,
+			content_sync.active_fingerprint,
+			simulation.simulation_ticks
+		))
+		return
+	match outcome:
+		"acked":
+			print("SERVER CONTENT READY ", JSON.stringify({
+				"connection": connection.id,
+				"version": result.get("version", ""),
+			}))
+		"denied":
+			print("SERVER CONTENT STAGED ", JSON.stringify({
+				"version": result.get("version", ""),
+				"connection": connection.id,
+				"outcome": "client_rejected",
+				"code": result.get("code", ""),
+			}))
+			_broadcast_content_state(
+				String(result.get("version", "")),
+				offered_fingerprint,
+				"staged",
+				String(result.get("code", "content_incompatible")),
+				"a connected client rejected the candidate"
+			)
+
+
+func _handle_content_ack(connection: Connection, message: Dictionary) -> void:
+	var version := String(message.get("version", ""))
+	if content_sync == null or version != content_sync.active_version:
+		return
+	connection.content_activated_version = version
+
+
+## Shared safe boundary. The server publishes only after every still-connected
+## client staged the same version. A client that never acknowledged keeps the
+## previous version until the offer expires; it is never disconnected.
+func _tick_content_sync() -> void:
+	if content_sync == null:
+		return
+	var expired := content_sync.expire(Time.get_ticks_msec())
+	if not expired.is_empty():
+		print("SERVER CONTENT STAGED ", JSON.stringify({
+			"version": expired.get("version", ""),
+			"outcome": expired.get("outcome", ""),
+			"code": expired.get("code", ""),
+		}))
+		_broadcast_content_state(
+			String(expired.get("version", "")),
+			String(expired.get("fingerprint", "")),
+			"staged",
+			String(expired.get("code", "content_ack_timeout")),
+			"not every client acknowledged before the offer timeout"
+		)
+		return
+	if not content_sync.has_pending():
+		return
+	var session_ids: Array = _sessions.keys()
+	if not content_sync.activation_ready(session_ids):
+		return
+	var version := content_sync.pending_version()
+	var fingerprint := content_sync.pending_fingerprint()
+	var result := simulation.apply_content_update()
+	if result == null:
+		return
+	if result.is_applied():
+		content_sync.note_activated(version, fingerprint)
+		for session_id in _sessions.keys():
+			_send(_sessions[session_id], NetProtocol.content_activate(
+				version, fingerprint, simulation.simulation_ticks
+			))
+		print("SERVER CONTENT ACTIVE ", JSON.stringify({
+			"version": version,
+			"fingerprint": fingerprint,
+			"source_commit": content_sync.active_source_commit,
+			"tick": simulation.simulation_ticks,
+		}))
+	elif result.outcome == "invalid" or result.outcome == "incompatible":
+		content_sync.abandon(result.outcome)
+		print("SERVER CONTENT STAGED ", JSON.stringify({
+			"version": version,
+			"outcome": result.outcome,
+			"errors": result.errors,
+		}))
+		_broadcast_content_state(
+			version, fingerprint, "staged", result.outcome, result.error_text()
+		)
+	# "deferred" means an actor is mid-action. The acked candidate stays staged
+	# and the server retries at the next tick boundary.
+
+
 func _handle_active_message(connection: Connection, message: Dictionary) -> void:
 	var message_type := String(message.get("t", ""))
 	match message_type:
@@ -989,6 +1246,15 @@ func _handle_active_message(connection: Connection, message: Dictionary) -> void
 			return
 		"respawn":
 			_respawn_character(connection)
+			return
+		"content_request":
+			_send_current_content(connection)
+			return
+		"content_ready":
+			_handle_content_ready(connection, message)
+			return
+		"content_ack":
+			_handle_content_ack(connection, message)
 			return
 		"input":
 			pass

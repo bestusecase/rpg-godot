@@ -416,7 +416,8 @@ static func welcome(
 	actor_id: int = -1,
 	character: Dictionary = {},
 	reconnect_token: String = "",
-	grace_ms: int = RECONNECT_GRACE_MS
+	grace_ms: int = RECONNECT_GRACE_MS,
+	content: Dictionary = {}
 ) -> Dictionary:
 	var message := {
 		"t": "welcome",
@@ -444,6 +445,10 @@ static func welcome(
 			"name": str(character.get("name", "")),
 			"body_color": str(character.get("body_color", "")),
 		}
+	if not content.is_empty():
+		# Authoritative active content advertisement (#107). Additive within
+		# protocol 1: a client that does not know content ignores this object.
+		message["content"] = content.duplicate(true)
 	return message
 
 
@@ -767,6 +772,135 @@ static func lifecycle(
 	if actor_id >= 0:
 		message["actor_id"] = actor_id
 	return message
+
+
+## Authoritative content advertisement (#107). The server sends this in
+## `welcome` and in `content_state` transitions. `version` is the opaque
+## manifest version and `fingerprint` is the SHA-256 of the exact manifest and
+## resource bytes a client needs for that version.
+static func content_advertisement(
+	version: String,
+	fingerprint: String,
+	source_commit: String = "",
+	schema_version: int = 0
+) -> Dictionary:
+	var advertisement := {
+		"version": version,
+		"fingerprint": fingerprint,
+		"protocol": PROTOCOL_VERSION,
+	}
+	if not source_commit.is_empty():
+		advertisement["source_commit"] = source_commit
+	if schema_version > 0:
+		advertisement["schema_version"] = schema_version
+	return advertisement
+
+
+## Reliable content lifecycle notice. `state` is "active", "negotiating",
+## "staged", or "rejected". A staged/rejected notice never changes the active
+## version in the receiver.
+static func content_state(
+	version: String,
+	fingerprint: String,
+	state: String,
+	code: String = "",
+	message: String = ""
+) -> Dictionary:
+	var notice := {
+		"t": "content_state",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+		"state": state,
+	}
+	if not code.is_empty():
+		notice["code"] = code
+	if not message.is_empty():
+		notice["message"] = message
+	return notice
+
+
+## Header for one chunked pack transfer. `chunks` is the number of following
+## `content_chunk` messages; `total_bytes` is the encoded payload size.
+static func content_offer(
+	version: String,
+	fingerprint: String,
+	chunks: int,
+	total_bytes: int,
+	reason: String = ""
+) -> Dictionary:
+	var offer := {
+		"t": "content_offer",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+		"chunks": maxi(0, chunks),
+		"total_bytes": maxi(0, total_bytes),
+	}
+	if not reason.is_empty():
+		offer["reason"] = reason
+	return offer
+
+
+static func content_chunk(version: String, index: int, data: String) -> Dictionary:
+	return {
+		"t": "content_chunk",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"index": maxi(0, index),
+		"data": data,
+	}
+
+
+## Client acknowledgement that it validated and staged a candidate pack. A
+## false `ok` keeps the server on the previous compatible version.
+static func content_ready(
+	version: String,
+	fingerprint: String,
+	ok: bool,
+	code: String = "",
+	message: String = ""
+) -> Dictionary:
+	var ready := {
+		"t": "content_ready",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+		"ok": ok,
+	}
+	if not code.is_empty():
+		ready["code"] = code
+	if not message.is_empty():
+		ready["message"] = message
+	return ready
+
+
+## Server instruction to publish the staged pack. The server has already
+## applied the same version at its own tick boundary, so every receiver moves
+## to the new pack before the next snapshot.
+static func content_activate(version: String, fingerprint: String, tick: int) -> Dictionary:
+	return {
+		"t": "content_activate",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+		"tick": int(tick),
+	}
+
+
+## Client confirmation that it activated the advertised version.
+static func content_ack(version: String, fingerprint: String) -> Dictionary:
+	return {
+		"t": "content_ack",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+	}
+
+
+## Late-join or recovery request for the active pack.
+static func content_request() -> Dictionary:
+	return {"t": "content_request", "ch": CHANNEL_RELIABLE}
 
 
 ## Returns "" for a well-formed actor record. The client registry uses this

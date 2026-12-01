@@ -286,6 +286,13 @@ whiffed cast still costs it.
 | `4` | Slam | `JUMP_SLAM` | 30 | 5.0 × 2.4 m line, 0.4 m ahead | 0.8 s stun, 7 m/s along line | 0.25 up / 0.25 down / 0.12 / 0.35 s |
 | `5` | Charge | `CHARGED_ARC` | 45 | 180° front arc, 4.0 m | 1.0 s stun, 10 m/s push | 0.75 charge / 0.12 / 0.45 s |
 
+In online co-op the dedicated server runs this whole kit. Clients send only the
+skill button edge, so damage, weakness, stun, knockback, cooldowns, and the dash
+carry are decided once on the authoritative body and replicated in the enemy
+actor's `status` plus the normal snapshots. `EnemyAction` owns stun and carry on
+the server. A player body can lift live enemies only; another player is rejected
+before any carry state changes, and a client cannot submit a carry target.
+
 ### Bow skills
 
 | Key | Skill | Behavior | Damage | Shape | Control | Cooldown | Timings |

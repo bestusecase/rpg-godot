@@ -13,7 +13,10 @@ actor, travel, cover, first hit, damage, and per-weapon cooldowns, while clients
 render smooth tracers and reconcile presentation-only hit feedback. Issue #86
 extends that contract to every bow skill and to Arrow Storm: shared cooldowns and
 charges, status effects, server-owned storm ticks/lifetime/cleanup, local aiming
-with server validation, and client-side cosmetic storm arrows.
+with server validation, and client-side cosmetic storm arrows. Issue #85 makes
+the full greatsword kit authoritative too: dash, radial, overhead weakness,
+jump slam, charged sweep, and the resulting knockback, stun, weakness, and enemy
+carry are server-decided and replicated to every client.
 Authenticated character entry and durable state persistence land in issue #95;
 issue #89 adds the disconnect grace window and single-use ephemeral reconnect;
 issue #96 replays offline progression from absolute server-time timestamps.
@@ -398,6 +401,8 @@ An actor record carries:
 | `health`, `max_health` | Present for players and enemies. |
 | `player_slot`, `weapon_id` | Optional player metadata; never used as identity. |
 | `player_name` | Optional player display name for the teammate HUD. It is the sanitized join name, never a node name. |
+| `status` | Optional enemy state: server-owned `weakness_ms`, `stun_ms`, `knockback`, `carried`, and `carrier`. |
+| `skills`, `dodge`, `cast` | Optional player cooldown/charge/phase mirror; see [Authoritative bow skills](#authoritative-bow-skills-and-arrow-storm). |
 
 ## World state and late join
 
@@ -698,6 +703,57 @@ correction, both clients rendering the same zone, and disconnect cleanup:
 godot --headless --path . res://tests/bow_skills_smoke.tscn
 ```
 
+## Authoritative greatsword kit, status, and carry
+
+Issue #85 extends the same input and damage contract to the full greatsword kit.
+The client sends only movement, look, and the skill button edge; it never sends
+a hit, a target, a damage value, a cooldown, a stun, a knockback, or a carry
+request. The authoritative body runs Dash, Repulse, Overhead, Jump Slam, and
+Charged Sweep through the same `HitZone`, line-of-sight, weakness multiplier,
+stun, knockback, death, and cooldown rules as local play. `NetProtocol` rejects
+any command carrying `carry`, `carried`, `carrier`, `stun`, `stun_time`,
+`knockback`, `weakness`, or `weakness_time` with `untrusted_outcome`.
+
+Enemy status is part of the normal actor record, so a late join and every live
+client see the same values without a second rules engine:
+
+```json
+{"actor_id":9,"kind":"enemy","content_id":"grunt",
+ "pos":[44.0,0.05,7.0],"vel":[0.0,0.0,0.0],"alive":true,"state":"stun",
+ "status":{"weakness_ms":4200,"stun_ms":600,
+           "knockback":[9.0,0.0,0.0],"carried":false,"carrier":-1}}
+```
+
+- `weakness_ms` is the remaining Overhead weakness. Every subsequent hit uses
+  the server's doubled damage before the client receives the `damage` event.
+- `stun_ms` and `knockback` are present while the enemy is in the shared stun;
+  the same vector drives the authoritative displacement and the replicated
+  position.
+- `carried` is true while a dash holds the enemy. `carrier` is the stable
+  player actor id, resolved by the server registry. A dropped enemy clears both
+  and enters the same `stun` state with the skill's release stun.
+- `EnemyAction` remains the single owner of windup/active/recovery, stun, and
+  carry. The record is a read-only view, not parallel status state.
+
+Player bodies are the only carry authority, and they lift only live enemies.
+Another player is rejected by the body guard before any state changes; the
+attack target list contains the `enemies` group only. A dash through a teammate
+therefore deals no friendly-fire damage and carries nobody.
+
+Skill cooldowns remain server-owned on the authoritative move set. The client
+mirror (`ClientSkills`) may animate a predicted spend on the input edge, but
+the next actor record rebases it and a second press inside the cooldown is
+counted as a rejected prediction while the server starts no cast.
+
+The focused two-client scenario covers all five greatsword skills, shared
+damage/timing, replicated weakness/stun/knockback/carry, carry displacement and
+drop consistency, server-owned cooldowns and prediction correction, and the
+player-carry rejection:
+
+```sh
+godot --headless --path . res://tests/greatsword_skills_smoke.tscn
+```
+
 ## Co-op enemy targeting
 
 `EnemyAwareness` (on the `EnemyCharacter` body) selects targets from the live
@@ -825,8 +881,9 @@ is still accepted, so the change is additive within protocol 1. There is no
 position field. Any command carrying `pos`, `position`, `client_pos`, or
 `server_pos` is rejected with `untrusted_position`, because the server never
 trusts a client's final position. Commands carrying a pre-resolved `hit_id`,
-`damage`, `target`, or other outcome field are rejected with
-`untrusted_outcome`; a projectile hit and its damage are server-owned.
+`damage`, `target`, `carry`, `stun`, `knockback`, `weakness`, or other outcome
+field are rejected with `untrusted_outcome`; a hit, status effect, carry, and
+its damage are server-owned.
 
 The server validates each new sequence:
 

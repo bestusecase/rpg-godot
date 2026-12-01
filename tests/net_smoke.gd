@@ -40,6 +40,7 @@ func _run() -> void:
 	_test_character_protocol()
 	_test_reconnect_protocol()
 	_test_town_protocol()
+	_test_content_protocol()
 
 
 func _test_rate_targets() -> void:
@@ -887,6 +888,40 @@ func _test_town_protocol() -> void:
 	_check(
 		not NetProtocol.snapshot(10, 481, [], 0, false).has("town"),
 		"a snapshot without town state keeps the old wire shape"
+	)
+
+
+func _test_content_protocol() -> void:
+	var advertisement := NetProtocol.content_advertisement("1.9.0", "abc123", "deadbeef", 1)
+	var welcome := NetProtocol.welcome(0, 3, 42, {}, "", NetProtocol.RECONNECT_GRACE_MS, advertisement)
+	_check(welcome["content"]["version"] == "1.9.0", "welcome carries the active content version")
+	_check(welcome["content"]["fingerprint"] == "abc123", "welcome carries the manifest fingerprint")
+	_check(
+		not NetProtocol.welcome(0, 3, 42).has("content"),
+		"a caller without content keeps the old welcome shape"
+	)
+
+	var offer := NetProtocol.content_offer("1.9.0", "abc123", 4, 24000, "update")
+	_check(offer["t"] == "content_offer", "content offers use their own message type")
+	_check(offer["ch"] == NetProtocol.CHANNEL_RELIABLE, "content offers use the reliable channel")
+	_check(offer["chunks"] == 4, "content offers report the chunk count")
+	var chunk := NetProtocol.content_chunk("1.9.0", 2, "AAAA")
+	_check(chunk["index"] == 2, "content chunks carry their index")
+	_check(chunk["version"] == "1.9.0", "content chunks name the version")
+	var ready := NetProtocol.content_ready("1.9.0", "abc123", false, "content_incompatible", "no")
+	_check(ready["ok"] == false, "content ready carries the staging verdict")
+	_check(ready["code"] == "content_incompatible", "content ready carries a stable failure code")
+	var activate := NetProtocol.content_activate("1.9.0", "abc123", 4620)
+	_check(activate["tick"] == 4620, "content activation carries the shared tick")
+	var ack := NetProtocol.content_ack("1.9.0", "abc123")
+	_check(ack["fingerprint"] == "abc123", "content ack echoes the fingerprint")
+	_check(NetProtocol.content_request()["t"] == "content_request", "late joins can request content")
+
+	var decoded := NetProtocol.decode(NetProtocol.encode(offer))
+	_check(decoded.get("ok", false), "content messages round-trip through JSON")
+	_check(
+		decoded["message"]["fingerprint"] == "abc123",
+		"the content fingerprint survives the wire"
 	)
 
 

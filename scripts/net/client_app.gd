@@ -59,6 +59,8 @@ func _ready() -> void:
 	client.prediction_updated.connect(_on_prediction_updated)
 	client.player_death_received.connect(_on_player_death)
 	client.player_respawned.connect(_on_player_respawned)
+	client.content_applied.connect(_on_content_applied)
+	client.content_status_received.connect(_on_content_status)
 
 	var game_token := ""
 	var character_id := 0
@@ -124,6 +126,27 @@ func _refresh_presence() -> void:
 
 func _on_presence_changed(_teammates: Array) -> void:
 	_refresh_presence()
+
+
+## The server published the same validated pack this client staged. The next
+## snapshots carry the rebounded actor records; presence and skills rebase from
+## them, so the HUD and prediction stay on the server's version.
+func _on_content_applied(version: String, fingerprint: String) -> void:
+	print("CLIENT CONTENT ACTIVE ", JSON.stringify({
+		"version": version,
+		"fingerprint": fingerprint,
+	}))
+	_refresh_presence()
+
+
+func _on_content_status(notice: Dictionary) -> void:
+	if String(notice.get("state", "")) == "active":
+		return
+	print("CLIENT CONTENT STAGED ", JSON.stringify({
+		"version": notice.get("version", ""),
+		"state": notice.get("state", ""),
+		"code": notice.get("code", ""),
+	}))
 
 
 func _on_prediction_updated(_state: Dictionary) -> void:

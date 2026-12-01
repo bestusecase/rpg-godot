@@ -21,6 +21,9 @@ by the manifest.
 | `scripts/content/content_registry.gd` | Resource loader, range/reference validator, stable-ID lookup, and saved-loadout resolver. |
 | `scripts/content/content_pack_store.gd` | Isolated candidate staging, atomic activation, and rollback. |
 | `scripts/content/runtime_content_applier.gd` | Stable-ID live bindings and the safe-tick-boundary update applier. |
+| `scripts/content/content_pack_bundle.gd` | Fingerprinted manifest/resource bundle that installs a received pack under the client's `user://` cache. |
+| `scripts/net/content_sync_server.gd` | Server negotiation: stage, offer, collect ready acks, expire, and publish at the shared boundary. |
+| `scripts/net/content_state_watcher.gd` | Follows the deploy worker's `state.json` active-pack pointer. |
 | `scripts/content/validate_content_cli.gd` | Headless pass/fail entry point for CI or a deploy worker. |
 | `scripts/player_loadout.gd` | Stable-ID-only save/load seam for equipped weapon references. |
 | `scripts/player_tunables.gd` | Player health, movement, jump, camera, dodge, and combo fields. |
@@ -34,6 +37,7 @@ by the manifest.
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
 | `tests/content_applier_smoke.gd` | Live update scenario: health ratio, cooldowns, HUD, new spawns, and quarantine. |
+| `tests/content_sync_smoke.gd` | Two-client negotiation, shared activation, prediction rebind, and incompatible staging. |
 | `tests/loadout_smoke.gd` | Runtime weapon loadout and saved-equipment reference suite. |
 
 `ContentRegistry.load_and_validate(path)` returns a `Result` with an `errors`
@@ -107,7 +111,7 @@ whole packs without exposing the live registry to candidates.
 | --- | --- |
 | `id` | Stable ID. Unique across the whole manifest. |
 | `type` | Exactly `weapon`, `skill`, `weapon_skill_set`, `player_tunables`, `enemy_tunables`, `town_spawn_layout`, or `town_rules`. Unknown types are rejected. |
-| `path` | Existing `res://` path to the `.tres` resource. |
+| `path` | Existing `res://` path to the `.tres` resource. A client-installed pack rewrites received files to its own `user://` cache, so an installed manifest uses `user://` for the same entries. |
 | `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills, tunables, town spawn layouts, and town rules use an empty array. Every reference must resolve. |
 | `skill_set` | Required for `weapon`; stable ID of the `weapon_skill_set` the weapon actually assigns. |
 
@@ -279,7 +283,7 @@ The manifest reader rejects:
 - an invalid `source_commit`;
 - a protocol or schema compatibility range whose minimum is not positive or
   exceeds its maximum;
-- missing, empty, wrongly typed, or non-`res://` resource paths;
+- missing, empty, wrongly typed, or non-`res://`/`user://` resource paths;
 - paths that do not exist;
 - missing required fields on a resource entry;
 - unknown resource types;
@@ -420,12 +424,13 @@ first activation. Each rollback records a fresh `rolled_back` result whose
 
 The deploy worker (`services/data-deploy`, issue #106) polls `main`, validates
 candidates through the same Godot CLI, activates newer packs under a file lock,
-and stages feature branches without activating them. Synchronized hot reload
-arrives in later issues (#107–#108). Connected clients receive the same
-`content_version` and manifest, validate them locally through the same entry
-point, and hot-reload at their own safe boundary. Incompatible packs are never
-activated; a deploy worker keeps the candidate commit staged until a compatible
-client release exists, while the previous compatible pack stays active.
+and stages feature branches without activating them. The dedicated server can
+follow the worker's `state.json` active pointer with
+`--content-state=<path>`; it validates that pointer's
+`<active.path>/content/manifest.json`, negotiates it with connected clients, and
+publishes it at a shared safe boundary. Incompatible packs are never activated;
+the worker/server keep the candidate staged while the previous compatible pack
+stays active. Offline polling (#108) uses the same server path.
 
 See [`services/data-deploy/README.md`](../services/data-deploy/README.md) for
 the worker CLI, status contract, data-directory layout, and rollback rules. The
@@ -481,21 +486,56 @@ projectile, and a staged `dagger` removal:
 godot --headless --path . res://tests/content_applier_smoke.tscn
 ```
 
+The two-client negotiation scenario starts the real server and two real
+clients, offers a compatible scalar pack, proves both publish it only after the
+server's activation (and that prediction rebases to the new tunables), then
+offers a protocol-2 pack and proves it stays staged:
+
+```sh
+godot --headless --path . res://tests/content_sync_smoke.tscn
+```
+
 ### How server and client agree on a version
 
 The server is the authority for the active pack. It advertises
-`content_version` plus the schema and protocol versions carried by the manifest.
-A client accepts the pack only if:
+`content_version` plus a SHA-256 `fingerprint` of the exact manifest and
+resource bytes, and the schema/protocol versions carried by the manifest. The
+advertisement rides in `welcome` and in reliable `content_state` notices, so it
+is additive within protocol 1.
 
-- its own protocol lies inside the manifest compatibility range;
-- the manifest validates;
-- the resulting `content_version` exactly matches the version the server
-  advertised.
+The negotiation is:
 
-Both sides then resolve IDs through their own validated registry. Stable IDs
-and resource paths must match; the test suite loads two independent registries
-and compares every ID's path and representative gameplay data. Clients never
-receive raw object paths as authoritative references.
+1. **Stage.** `GameServer.offer_content_update(path)` validates a candidate
+   through `RuntimeContentApplier`. The live pack and every actor keep running.
+   An invalid or incompatible candidate is recorded as staged and never
+   distributed.
+2. **Offer.** The server builds one `ContentPackBundle` containing the manifest
+   and every `.tres` it names, verifies the SHA-256 fingerprint covers the raw
+   bytes, and sends reliable `content_offer` + `content_chunk` messages. Chunks
+   stay inside the 16 KiB message cap.
+3. **Ready.** The client checks the fingerprint, installs the files in its own
+   `user://content_sync/client_<id>` cache (rewriting manifest and
+   `ext_resource` paths, never code or scene paths), validates through the same
+   `ContentPackStore.stage()` entry point, and replies `content_ready`. A
+   missing dependency, schema/protocol mismatch, bad fingerprint, or invalid
+   resource replies `ok:false` and keeps the previous pack.
+4. **Activate.** When every still-connected client acknowledged the same
+   version, the server applies it at its tick boundary with
+   `apply_content_update()` (deferring while an actor is mid-action) and sends
+   `content_activate`. Clients publish their staged registry on receipt, then
+   reply `content_ack`. The reliable activation precedes the next snapshot, so
+   a client never renders a snapshot from the new pack with old local rules.
+5. **Agreement.** Client prediction reuses the reloaded `player_default`
+   walk/sprint/acceleration tunables, and HUD health/cooldowns continue to
+   rebase from the same authoritative actor records. A client that never
+   acknowledged is not disconnected; the offer expires after five seconds and
+   the next offer must negotiate with it again.
+
+A late join advertises its local version/fingerprint in `hello`. When they
+differ from the server's active pack, the server sends the active bundle; the
+client stages it and receives `content_activate`. Stable IDs remain the only
+gameplay references; paths are transport details rewritten into each client's
+own cache.
 
 ## Source commit
 
@@ -529,6 +569,7 @@ Full acceptance suites:
 ```sh
 godot --headless --path . res://tests/content_registry_smoke.tscn
 godot --headless --path . res://tests/content_pack_store_smoke.tscn
+godot --headless --path . res://tests/content_sync_smoke.tscn
 godot --headless --path . res://tests/loadout_smoke.tscn
 ```
 

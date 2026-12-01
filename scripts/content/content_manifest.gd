@@ -196,8 +196,14 @@ func _read_entry(raw: Dictionary, label: String, errors: Array[String]) -> Dicti
 
 	var path := _required_string(raw, "path", label, errors)
 	if not path.is_empty():
-		if not path.begins_with("res://"):
-			errors.append("%s: resource path must start with res:// (got '%s')" % [label, path])
+		# Checked-in and deployed packs use res://. A connected client installs a
+		# received pack into its own user:// cache, so the same manifest shape
+		# validates from either root. No other scheme is authoritative.
+		if not path.begins_with("res://") and not path.begins_with("user://"):
+			errors.append(
+				"%s: resource path must start with res:// or user:// (got '%s')"
+				% [label, path]
+			)
 			path = ""
 		elif not ResourceLoader.exists(path):
 			errors.append("%s: resource path does not exist: %s" % [label, path])

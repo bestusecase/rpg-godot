@@ -42,6 +42,13 @@ signal player_respawned(event: Dictionary)
 ## Versioned shared town state from a transition message, world state, or
 ## snapshot: clear phase, absolute respawn deadline, and authored enemy slots.
 signal town_state_received(state: Dictionary)
+## Synchronized content reload (#107). `content_offer_received` fires for each
+## candidate header, `content_staged` records the local validation verdict, and
+## `content_applied` fires only when the server publishes the same version.
+signal content_offer_received(offer: Dictionary)
+signal content_staged(version: String, ok: bool, code: String)
+signal content_applied(version: String, fingerprint: String)
+signal content_status_received(notice: Dictionary)
 
 enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
@@ -124,6 +131,34 @@ var death_event: Dictionary = {}
 var death_events_applied := 0
 var respawn_events_applied := 0
 var awaiting_respawn := false
+
+## Synchronized content reload (#107). The client stages the server's
+## fingerprinted pack in an isolated ContentPackStore and publishes it only on
+## the server's `content_activate` message, before the next snapshot. It never
+## trusts a version string without validating the received manifest and files.
+var sync_content := true
+var content_manifest_path := "res://content/manifest.json"
+var content_store := ContentPackStore.new()
+var content: ContentRegistry = null
+## Each client process (and each scripted client in one process) installs its
+## downloaded pack under its own cache root, so concurrent clients never rewrite
+## files another client is validating.
+var content_cache_root := ""
+var content_version := ""
+var content_fingerprint := ""
+var content_offers_received := 0
+var content_ready_sent := 0
+var content_activations := 0
+var content_versions: Array[String] = []
+var content_manifest_bytes := 0
+var content_last_error := ""
+var _local_content_version := ""
+var _local_content_fingerprint := ""
+var _content_offer: Dictionary = {}
+var _content_chunks: Array = []
+var _content_chunks_received := 0
+var _pending_content: Dictionary = {}
+var _content_request_sent := false
 
 var _peer: WebSocketPeer
 var _handshake_timeout := DEFAULT_HANDSHAKE_TIMEOUT
@@ -229,6 +264,31 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	latest_town_state = {}
 	town_states_applied = 0
 	_town_state_received_ms = 0
+	sync_content = bool(options.get("sync_content", true))
+	content_manifest_path = str(
+		options.get("content_manifest_path", "res://content/manifest.json")
+	)
+	content_cache_root = str(options.get(
+		"content_cache_root",
+		"user://content_sync/client_%d_%d" % [OS.get_process_id(), get_instance_id()]
+	))
+	content_store = ContentPackStore.new()
+	content = null
+	content_version = ""
+	content_fingerprint = ""
+	content_offers_received = 0
+	content_ready_sent = 0
+	content_activations = 0
+	content_versions.clear()
+	content_manifest_bytes = 0
+	content_last_error = ""
+	_content_offer = {}
+	_content_chunks = []
+	_content_chunks_received = 0
+	_pending_content = {}
+	_content_request_sent = false
+	if sync_content:
+		_read_local_content_identity()
 
 	_peer = WebSocketPeer.new()
 	_peer.inbound_buffer_size = NetProtocol.MAX_MESSAGE_BYTES
@@ -362,6 +422,22 @@ func _physics_process(delta: float) -> void:
 			_fail_handshake("handshake_timeout", "server did not complete the handshake")
 
 
+## Reads the checked-in pack that ships with this client build. Its version and
+## fingerprint are a negotiation hint: when they match the server's welcome the
+## client is already in agreement and needs no transfer. A mismatch asks for
+## the server's active pack.
+func _read_local_content_identity() -> void:
+	_local_content_version = ""
+	_local_content_fingerprint = ""
+	var pack := ContentPackBundle.read_pack(content_manifest_path)
+	if not bool(pack.get("ok", false)):
+		return
+	_local_content_fingerprint = String(pack.get("fingerprint", ""))
+	var parsed: Variant = JSON.parse_string(String(pack.get("manifest_text", "")))
+	if typeof(parsed) == TYPE_DICTIONARY:
+		_local_content_version = String((parsed as Dictionary).get("content_version", ""))
+
+
 func _send_hello() -> void:
 	var hello := {
 		"t": "hello",
@@ -369,6 +445,10 @@ func _send_hello() -> void:
 		"build": build_override,
 		"name": client_name,
 	}
+	if sync_content:
+		hello["content_sync"] = true
+		hello["content_version"] = _local_content_version
+		hello["content_fingerprint"] = _local_content_fingerprint
 	# Authenticated entry is additive within protocol 1: servers that do not
 	# require a token ignore these fields, and offline clients omit them.
 	if not game_token.is_empty():
@@ -416,6 +496,14 @@ func _handle_packet(packet: PackedByteArray) -> void:
 			character_saved.emit(message)
 		"character_switch_result":
 			_handle_character_switch_result(message)
+		"content_state":
+			_handle_content_state(message)
+		"content_offer":
+			_handle_content_offer(message)
+		"content_chunk":
+			_handle_content_chunk(message)
+		"content_activate":
+			_handle_content_activate(message)
 		_:
 			pass
 
@@ -452,7 +540,24 @@ func _handle_welcome(message: Dictionary) -> void:
 	projectiles.set_local_actor(int(message.get("actor_id", -1)))
 	skills.set_local_actor(int(message.get("actor_id", -1)))
 	storm_aim.set_local_actor(int(message.get("actor_id", -1)))
+	var advertised: Variant = message.get("content", {})
+	if typeof(advertised) == TYPE_DICTIONARY and not (advertised as Dictionary).is_empty():
+		var advert: Dictionary = advertised
+		var server_version := String(advert.get("version", ""))
+		var server_fingerprint := String(advert.get("fingerprint", ""))
+		if sync_content and server_version == _local_content_version \
+				and server_fingerprint == _local_content_fingerprint:
+			content_version = server_version
+			content_fingerprint = server_fingerprint
+		elif sync_content:
+			content_version = ""
+			content_fingerprint = ""
+		else:
+			content_version = server_version
+			content_fingerprint = server_fingerprint
 	joined.emit(message)
+	if sync_content and content_version.is_empty():
+		_request_content()
 
 
 func _handle_rejection(message: Dictionary) -> void:
@@ -554,6 +659,190 @@ func get_town_countdown_ms() -> int:
 	)
 	var elapsed := maxi(0, Time.get_ticks_msec() - _town_state_received_ms)
 	return maxi(0, remaining_at_arrival - elapsed)
+
+
+func _handle_content_state(message: Dictionary) -> void:
+	var notice := message.duplicate(true)
+	notice.erase("t")
+	notice.erase("ch")
+	var state := String(notice.get("state", ""))
+	if state != "active":
+		content_last_error = String(notice.get("code", state))
+	content_status_received.emit(notice)
+
+
+func _handle_content_offer(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var version := String(message.get("version", ""))
+	if version.is_empty():
+		return
+	content_offers_received += 1
+	var chunk_count := maxi(0, int(message.get("chunks", 0)))
+	_content_offer = {
+		"version": version,
+		"fingerprint": String(message.get("fingerprint", "")),
+		"chunks": chunk_count,
+		"total_bytes": int(message.get("total_bytes", 0)),
+		"reason": String(message.get("reason", "")),
+	}
+	_content_chunks = []
+	_content_chunks.resize(chunk_count)
+	_content_chunks_received = 0
+	content_offer_received.emit(_content_offer.duplicate(true))
+	if chunk_count == 0:
+		_stage_offered_content()
+
+
+func _handle_content_chunk(message: Dictionary) -> void:
+	if state != State.JOINED or _content_offer.is_empty():
+		return
+	if String(message.get("version", "")) != String(_content_offer.get("version", "")):
+		return
+	var index := int(message.get("index", -1))
+	var chunk_count := int(_content_offer.get("chunks", 0))
+	if index < 0 or index >= chunk_count:
+		return
+	if _content_chunks[index] == null or String(_content_chunks[index]).is_empty():
+		_content_chunks_received += 1
+	_content_chunks[index] = String(message.get("data", ""))
+	if _content_chunks_received >= chunk_count:
+		_stage_offered_content()
+
+
+## Validates the received bytes, installs them in the client cache, and stages
+## the resulting pack. Nothing becomes live until `content_activate` arrives.
+func _stage_offered_content() -> void:
+	var offer := _content_offer.duplicate(true)
+	_content_offer = {}
+	var version := String(offer.get("version", ""))
+	var fingerprint := String(offer.get("fingerprint", ""))
+	var chunks := _content_chunks.duplicate()
+	_content_chunks = []
+	_content_chunks_received = 0
+
+	var decoded := ContentPackBundle.decode_chunks(chunks)
+	if not bool(decoded.get("ok", false)):
+		_content_failed(version, fingerprint, "content_invalid", String(decoded.get("error", "")))
+		return
+	var manifest_text := String(decoded.get("manifest_text", ""))
+	var files: Array = decoded.get("files", [])
+	var actual := ContentPackBundle.fingerprint(manifest_text, files)
+	if actual != fingerprint:
+		_content_failed(
+			version, fingerprint, "content_fingerprint_mismatch",
+			"received pack fingerprint does not match the server advertisement"
+		)
+		return
+	content_manifest_bytes = manifest_text.to_utf8_buffer().size()
+	var installed := ContentPackBundle.install(
+		version, fingerprint, manifest_text, files, content_cache_root
+	)
+	if not bool(installed.get("ok", false)):
+		_content_failed(version, fingerprint, "content_install_failed", String(installed.get("error", "")))
+		return
+	var staged := content_store.stage(
+		String(installed.get("manifest_path", "")),
+		NetProtocol.PROTOCOL_VERSION,
+		ContentRegistry.CURRENT_CONTENT_SCHEMA_VERSION,
+		ResourceLoader.CACHE_MODE_IGNORE
+	)
+	if staged == null:
+		_content_failed(version, fingerprint, "content_invalid", "staging returned no result")
+		return
+	if not staged.is_staged() or staged.registry == null:
+		var code := "content_incompatible" if staged.is_incompatible() else "content_invalid"
+		_content_failed(version, fingerprint, code, staged.error_text())
+		return
+	if String(staged.registry.content_version) != version:
+		_content_failed(
+			version, fingerprint, "content_version_mismatch",
+			"installed pack reports '%s'" % String(staged.registry.content_version)
+		)
+		return
+	_pending_content = {
+		"version": version,
+		"fingerprint": fingerprint,
+		"staged": staged,
+	}
+	content_last_error = ""
+	_send_content_ready(version, fingerprint, true)
+	content_staged.emit(version, true, "")
+
+
+func _content_failed(version: String, fingerprint: String, code: String, message: String) -> void:
+	_pending_content = {}
+	content_last_error = code
+	_send_content_ready(version, fingerprint, false, code, message)
+	content_staged.emit(version, false, code)
+
+
+func _send_content_ready(
+	version: String, fingerprint: String, ok: bool, code: String = "", message: String = ""
+) -> void:
+	content_ready_sent += 1
+	_send_content_message(NetProtocol.content_ready(version, fingerprint, ok, code, message))
+
+
+## Publishes the staged pack at the shared boundary. The server sends this
+## reliable instruction before its next snapshot, so the client's HUD mirror and
+## prediction use the same rules as the actor records that follow.
+func _handle_content_activate(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var version := String(message.get("version", ""))
+	var fingerprint := String(message.get("fingerprint", ""))
+	if version == content_version and fingerprint == content_fingerprint:
+		_send_content_message(NetProtocol.content_ack(version, fingerprint))
+		return
+	if _pending_content.is_empty() \
+			or String(_pending_content.get("version", "")) != version \
+			or String(_pending_content.get("fingerprint", "")) != fingerprint:
+		content_last_error = "content_activate_without_staged_pack"
+		_request_content()
+		return
+	var staged: Variant = _pending_content.get("staged")
+	_pending_content = {}
+	if staged == null or not content_store.activate(staged):
+		content_last_error = "content_activate_failed"
+		_request_content()
+		return
+	content = content_store.active
+	content_version = version
+	content_fingerprint = fingerprint
+	content_activations += 1
+	content_versions.append(version)
+	content_last_error = ""
+	_apply_client_content(content)
+	_send_content_message(NetProtocol.content_ack(version, fingerprint))
+	content_applied.emit(version, fingerprint)
+
+
+## Reuses the same live player tunables the server just rebound. Prediction
+## integrates with the new walk/sprint/acceleration values immediately; the next
+## authoritative snapshot corrects any in-flight command exactly as before.
+func _apply_client_content(registry: ContentRegistry) -> void:
+	if registry == null:
+		return
+	var tunables: PlayerTunables = registry.get_player_tunables("player_default")
+	if tunables == null:
+		return
+	prediction.walk_speed = tunables.walk_speed
+	prediction.sprint_speed = tunables.sprint_speed
+	prediction.acceleration = tunables.acceleration
+
+
+func _request_content() -> void:
+	if not sync_content or _peer == null or _closing:
+		return
+	_content_request_sent = true
+	_send_content_message(NetProtocol.content_request())
+
+
+func _send_content_message(message: Dictionary) -> void:
+	if _peer == null or _peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return
+	_peer.send_text(NetProtocol.encode(message))
 
 
 func _handle_actor_event(message: Dictionary) -> void:

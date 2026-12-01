@@ -5,10 +5,11 @@ content-version metadata, and the public dead archive for online and offline
 play. It uses a CGO-free SQLite driver (`modernc.org/sqlite`) so Linux and
 Windows CI need only the Go toolchain.
 
-This ticket (#92) adds login, logout, session validation, and short-lived game
-handoff tokens on top of the registration, verification, and resend flow from
-#91. Password reset and character HTTP operations land in later tickets (#93–#95).
-The `email` and `clock` seams drive the handlers and their tests.
+This ticket (#93) adds password reset and recovery on top of the registration,
+verification, resend, login, logout, session validation, and short-lived game
+handoff tokens from #91 and #92. Character HTTP operations land in later
+tickets (#94–#95). The `email` and `clock` seams drive the handlers and their
+tests.
 
 ## Layout
 
@@ -189,6 +190,48 @@ unused verification token for that account as used, so only the newest email
 works. Verification tokens are 32 random bytes from `crypto/rand`, stored only
 as a SHA-256 hash, single-use, and expire 24 hours after issue.
 
+### Password reset
+
+`POST /api/v1/reset-request`
+
+```json
+{ "email": "player@example.com" }
+```
+
+Success is HTTP 202 and is identical for a registered address, an unknown
+address, and a case variant of either:
+
+```json
+{
+  "status": "accepted",
+  "message": "If that address belongs to an account, a password-reset email is on its way."
+}
+```
+
+The response deliberately omits the delivery state, because reporting
+`delivery: "delayed"` only for known addresses would disclose registration.
+A fresh token is issued only for a registered account. **Reset policy:**
+issuing a new token marks every older unused reset token for that account as
+used, so only the newest email works. Reset tokens are 32 random bytes from
+`crypto/rand`, stored only as a SHA-256 hash, single-use, and expire one hour
+after issue.
+
+`POST /api/v1/reset-complete`
+
+```json
+{
+  "token": "reset-code-from-the-email",
+  "password": "new-eight-to-256-character-password"
+}
+```
+
+Success is HTTP 200 with `{"status":"password_reset"}`. The token is looked up
+by SHA-256 hash, checked for expiry, consumed conditionally, the password hash is
+replaced, and **every existing session for the account is revoked** in the same
+transaction. Unused game handoff tokens for the account are revoked too, so a
+stolen session cannot survive the change. A second use, expired token, unknown
+token, or reused token returns HTTP 400 with the same generic message.
+
 ### Login
 
 `POST /api/v1/login`
@@ -309,6 +352,8 @@ Fixed-window limits use the injected clock seam and are per process:
 | Registration | 10 / 15 min | 3 / 15 min |
 | Verification | 30 / 15 min | 5 / 15 min |
 | Resend | 5 / 15 min | 3 / 15 min |
+| Reset request | 5 / 15 min | 3 / 15 min |
+| Reset completion | 20 / 15 min | 10 / 15 min |
 | Login | 20 / 15 min | 10 / 15 min |
 
 Behind Caddy the direct peer is loopback, so the service trusts
@@ -434,7 +479,11 @@ duplicate registration with identical observable responses, single-use 24-hour
 verification tokens, resend invalidating older tokens, delayed-email states,
 per-IP and per-account rate limits driven by the fake clock, non-disclosing
 resend responses, and the verified-session gate (including an unverified session
-row that `Authenticate` rejects).
+row that `Authenticate` rejects). Password-reset coverage uses the same fake
+email provider and clock to prove generic request responses, hashed single-use
+one-hour tokens, older-token invalidation, expiry rejection, old-password
+rejection, session revocation, and per-IP/per-account limits for both request
+and completion.
 
 Login coverage includes generic 401 responses for unknown, wrong-password, and
 unverified accounts (with an observed password-verification call on the unknown

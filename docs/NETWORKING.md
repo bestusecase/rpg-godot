@@ -1072,7 +1072,15 @@ persistence, permadeath, reconnect, and the ten-second grace behave identically
 to online play. The auth/portal uses a separate offline SQLite file, and the
 launcher never reads or writes the online database. Only the transport is
 plaintext: loopback traffic is not exposed and no public VPS is contacted.
-See [`LAUNCHER.md`](LAUNCHER.md#offline-stack).
+
+The launcher also owns the same validated content worker the VPS runs, pointed
+at the isolated `<offline data dir>/content` deployment. The offline server
+follows `<offline data dir>/content/state.json` with `--content-state`, so
+validated `main` content hot-reloads through the same staging, offer, and
+safe-boundary activation path as online. Content polling is the only optional
+internet dependency; local play continues on the checked-in or last activated
+pack when the mirror is unreachable. See
+[`LAUNCHER.md`](LAUNCHER.md#offline-stack).
 
 ## Lifecycle
 

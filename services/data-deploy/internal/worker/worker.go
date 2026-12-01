@@ -102,6 +102,11 @@ func New(ctx context.Context, options Options) (*Worker, error) {
 	}, nil
 }
 
+// DataDir is the absolute data directory this worker owns.
+func (w *Worker) DataDir() string {
+	return w.store.Dir()
+}
+
 // Run polls immediately and then on every interval until ctx is cancelled.
 func (w *Worker) Run(ctx context.Context, interval time.Duration) error {
 	if interval <= 0 {

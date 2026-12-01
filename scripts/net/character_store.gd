@@ -62,6 +62,14 @@ func leave(_run_token: String, _state: Dictionary) -> Dictionary:
 	return _unimplemented()
 
 
+## Permanently removes the online character and writes exactly one public
+## dead-archive record. This is the only path that archives a death; leave and
+## manual roster deletion never do. A retry after a lost response is idempotent
+## through `character_id`.
+func death(_run_token: String, _character_id: int) -> Dictionary:
+	return _unimplemented()
+
+
 ## Stable diagnostics for tests and the ready line.
 func describe() -> Dictionary:
 	return {"kind": "unsupported", "requires_token": requires_token()}

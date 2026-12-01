@@ -7,9 +7,10 @@ Windows CI need only the Go toolchain.
 
 It covers password reset and recovery (#93) on top of registration,
 verification, resend, login, logout, session validation, and short-lived game
-handoff tokens (#91 and #92), the living-character roster (#94), and
-authenticated character entry with durable gameplay state (#95). The `email`,
-`clock`, and `game session` seams drive the handlers and their tests.
+handoff tokens (#91 and #92), the living-character roster (#94),
+authenticated character entry with durable gameplay state (#95), and permanent
+death with the public dead archive (#97). The `email`, `clock`, and
+`game session` seams drive the handlers and their tests.
 
 ## Layout
 
@@ -501,8 +502,8 @@ the same transaction. Response:
 }
 ```
 
-Deletion **never** writes a `dead_characters` archive record. Death is a
-separate game event; a deliberate deletion only frees the slot.
+Deletion **never** writes a `dead_characters` archive record. Permanent death
+(#97) is the only archive path; a deliberate deletion only frees the slot.
 
 ### Character errors
 
@@ -528,7 +529,7 @@ The dedicated Godot server is the gameplay authority, but this service is the
 only writer of the auth database. It reaches these endpoints over loopback with
 `--auth-url=`. The game server never opens SQLite.
 
-All four endpoints are `POST`, return `Cache-Control: no-store`, and use the same
+All five endpoints are `POST`, return `Cache-Control: no-store`, and use the same
 generic JSON envelope as the account API.
 
 ### Enter
@@ -617,6 +618,44 @@ HTTP 200 `{"status":"switched","character":{...}}`.
 final state and deletes the online lease in one transaction. Success is HTTP 200
 `{"status":"left","character":{...}}`.
 
+### Death
+
+`POST /api/v1/game/death` with a run token and
+`{"character_id": 7}`. One transaction deletes the living character, releases
+its online lease through the foreign-key cascade, and inserts exactly one
+`dead_characters` row containing only the display name and death time. Success
+is HTTP 200:
+
+```json
+{"status":"dead","name":"Ayla","died_at":"2026-03-01T10:00:00Z","archived":true}
+```
+
+Death is the only path that writes the archive. A retried request is idempotent:
+the internal row keeps the character id, so a lost response returns the existing
+record instead of inserting a duplicate. The run token is still required for
+the first call; a retry with an already-consumed token succeeds only when the
+supplied character id already has an archive row. An unknown token without a
+receipt returns HTTP 401 `{"status":"invalid_game_token"}`.
+
+### Public dead archive
+
+`POST /api/v1/archive/list` (also `/api/v1/archive`) requires no session. It
+returns only public archive material, newest death first:
+
+```json
+{
+  "status": "ok",
+  "limit": 50,
+  "characters": [
+    {"name": "Ayla", "died_at": "2026-03-01T10:00:00Z"}
+  ]
+}
+```
+
+Each entry has exactly two fields: `name` and `died_at`. There is no account,
+character id, cause, killer, or location. The schema trigger keeps at most fifty
+rows; inserting the fifty-first deletes the oldest in the same transaction.
+
 ## Migrations and cross-process rules
 
 **The auth service is the only migration authority.** The Godot dedicated
@@ -664,7 +703,7 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 | `character_selections` | One saved character per account, removed with the character |
 | `active_game_characters` | One online lease per account: hashed run token, server, protocol, expiry |
 | `character_audit_log` | Immutable deletion records; never written to the dead archive |
-| `dead_characters` | Public archive of name and death time, capped at 50 |
+| `dead_characters` | Public archive of name and death time, internal character id for idempotency, capped at 50 |
 | `world_state` | Transactional key/value state such as the town respawn deadline |
 | `content_versions` | Immutable content packs with at most one active version |
 | `schema_migrations` | Applied version, name, checksum, and timestamp |
@@ -709,8 +748,12 @@ Unicode), the three-character cap, body-colour validation, list order, saved
 selection, automatic selection of the first character, typed-name deletion
 (including case-insensitive matching and rejection), slot reuse after deletion,
 per-account deletion audit rows, the absence of a dead-archive row, ownership
-isolation between accounts, and the per-account mutation limit. HTTP coverage
-adds stable status strings and 401 responses for every roster endpoint.
+isolation between accounts, and the per-account mutation limit. Permanent-death
+coverage proves the living row and lease disappear, exactly one archive record
+with the name and death time is written, a retried death is idempotent, the
+public archive exposes only two fields, the 51st record evicts the oldest, and
+manual deletion still never archives. HTTP coverage adds stable status strings,
+the public archive response, and 401 responses for every roster endpoint.
 
 Login coverage includes generic 401 responses for unknown, wrong-password, and
 unverified accounts (with an observed password-verification call on the unknown
@@ -724,5 +767,8 @@ Game-session coverage proves protocol rejection before token consumption, one
 online character per account, lease expiry and replacement, durable save/reload
 across a second service instance (a restart), atomic switch that saves the
 outgoing row, untouched rows after rejected state, ownership isolation, and the
-absence of transient columns. HTTP coverage adds the enter/save/switch/leave
-statuses, unknown-key dropping, invalid-state rejection, and invalid run tokens.
+absence of transient columns. Permanent-death coverage adds the atomic roster
+removal, lease release, one-record archive write, retried-request idempotency,
+cap eviction, public show/list, and the deletion/archiving distinction. HTTP
+coverage adds the enter/save/switch/leave/death statuses, unknown-key dropping,
+invalid-state rejection, and invalid run tokens.

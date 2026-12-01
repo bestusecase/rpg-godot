@@ -76,6 +76,13 @@ func New(
 	mux.HandleFunc("/api/v1/game/save", h.saveGame)
 	mux.HandleFunc("/api/v1/game/switch", h.switchGame)
 	mux.HandleFunc("/api/v1/game/leave", h.leaveGame)
+	mux.HandleFunc("/api/v1/game/death", h.dieGame)
+	// The dead archive is public: it carries only a display name and death
+	// time, so any player (or prospective player) may read it without a
+	// session. Both paths share one handler for launcher and documentation
+	// convenience.
+	mux.HandleFunc("/api/v1/archive", h.listArchive)
+	mux.HandleFunc("/api/v1/archive/list", h.listArchive)
 	return mux
 }
 
@@ -253,6 +260,28 @@ func (state gameState) toDomain() gamesession.State {
 
 type gameSaveRequest struct {
 	State gameState `json:"state"`
+}
+
+type gameDeathRequest struct {
+	CharacterID int64 `json:"character_id"`
+}
+
+type gameDeathResponse struct {
+	Status   string `json:"status"`
+	Name     string `json:"name"`
+	DiedAt   string `json:"died_at"`
+	Archived bool   `json:"archived"`
+}
+
+type deadCharacterResponse struct {
+	Name   string `json:"name"`
+	DiedAt string `json:"died_at"`
+}
+
+type archiveListResponse struct {
+	Status     string                  `json:"status"`
+	Characters []deadCharacterResponse `json:"characters"`
+	Limit      int                     `json:"limit"`
 }
 
 type gameSwitchRequest struct {
@@ -783,6 +812,64 @@ func (h *handler) leaveGame(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, gameSaveResponse{
 		Status:    "left",
 		Character: gameCharacterDTO(character),
+	})
+}
+
+// dieGame permanently removes the online character and writes exactly one
+// public archive record in one transaction. The run token authenticates the
+// game server, exactly like save and leave. A retried call after a lost
+// response is idempotent through the attached character id.
+func (h *handler) dieGame(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	runToken := presentedToken(w, r)
+	var request gameDeathRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if h.game == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Status: "error",
+			Error:  "game sessions are not configured",
+		})
+		return
+	}
+	archived, err := h.game.Die(r.Context(), runToken, request.CharacterID)
+	if err != nil {
+		h.writeError(w, r, "game-death", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gameDeathResponse{
+		Status:   "dead",
+		Name:     archived.Name,
+		DiedAt:   formatTime(archived.DiedAt),
+		Archived: true,
+	})
+}
+
+// listArchive returns the public dead archive. No session is required because
+// the payload contains only display names and death times.
+func (h *handler) listArchive(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	archive, err := h.characters.Archive(r.Context())
+	if err != nil {
+		h.writeError(w, r, "archive-list", err)
+		return
+	}
+	characters := make([]deadCharacterResponse, 0, len(archive))
+	for _, value := range archive {
+		characters = append(characters, deadCharacterResponse{
+			Name:   value.Name,
+			DiedAt: formatTime(value.DiedAt),
+		})
+	}
+	writeJSON(w, http.StatusOK, archiveListResponse{
+		Status:     "ok",
+		Characters: characters,
+		Limit:      character.ArchiveLimit,
 	})
 }
 

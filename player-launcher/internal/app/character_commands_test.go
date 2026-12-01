@@ -172,6 +172,73 @@ func TestCharacterDeleteRequiresTheTypedName(t *testing.T) {
 	}
 }
 
+func TestCharacterArchiveListsPublicDeathsWithoutASession(t *testing.T) {
+	var (
+		authorized string
+		path       string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		authorized = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"status":"ok",
+			"characters":[
+				{"name":"Ayla","died_at":"2026-03-01T10:00:00Z"},
+				{"name":"Élodie","died_at":"2026-02-28T09:30:00Z"}
+			],
+			"limit":50
+		}`)
+	}))
+	t.Cleanup(server.Close)
+
+	code, stdout, stderr := runCLI(t, "",
+		"character", "archive", "--auth-url", server.URL)
+	if code != ExitOK {
+		t.Fatalf("exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if path != "/api/v1/archive/list" {
+		t.Fatalf("path = %q", path)
+	}
+	if authorized != "" {
+		t.Fatalf("public archive sent Authorization = %q", authorized)
+	}
+	for _, want := range []string{
+		"Dead archive (2)",
+		"Ayla",
+		"2026-03-01 10:00:00 UTC",
+		"Élodie",
+		"2026-02-28 09:30:00 UTC",
+		"newest fifty",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout is missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestCharacterArchiveUsesTheSavedAuthURL(t *testing.T) {
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"ok","characters":[],"limit":50}`)
+	}))
+	t.Cleanup(server.Close)
+
+	code, stdout, stderr := runCLI(t, "",
+		"character", "archive", "--session-file", writeTestSession(t, server.URL))
+	if code != ExitOK {
+		t.Fatalf("exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if path != "/api/v1/archive/list" {
+		t.Fatalf("path = %q", path)
+	}
+	if !strings.Contains(stdout, "The dead archive is empty.") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
 func TestCharacterErrorsAreClearInTheLauncher(t *testing.T) {
 	cases := []struct {
 		status  string

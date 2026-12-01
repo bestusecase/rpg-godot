@@ -35,6 +35,9 @@ signal projectile_feedback_changed(feedback: Dictionary)
 ## Reliable temporary-death menu, sent only to the dying player.
 signal player_death_received(event: Dictionary)
 signal player_respawned(event: Dictionary)
+## Versioned shared town state from a transition message, world state, or
+## snapshot: clear phase, absolute respawn deadline, and authored enemy slots.
+signal town_state_received(state: Dictionary)
 
 enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
@@ -47,6 +50,10 @@ var latest_snapshot: Dictionary = {}
 var latest_snapshot_seq := -1
 var latest_world_state: Dictionary = {}
 var latest_world_state_seq := -1
+## Latest versioned town snapshot. It retains the absolute server deadline so
+## a reconnect never restarts the countdown on the client.
+var latest_town_state: Dictionary = {}
+var town_states_applied := 0
 ## Registry of replicated actors keyed by stable actor ID.
 var actor_registry := ClientActorRegistry.new()
 ## Local HUD presence: the local actor plus teammate roster.
@@ -123,6 +130,7 @@ var _synthetic_look := Vector2.ZERO
 var _synthetic_buttons := 0
 var _last_buttons := 0
 var _client_tick := 0
+var _town_state_received_ms := 0
 var _last_url := ""
 var _last_options: Dictionary = {}
 
@@ -198,6 +206,9 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	snapshots_dropped = 0
 	latest_world_state = {}
 	latest_world_state_seq = -1
+	latest_town_state = {}
+	town_states_applied = 0
+	_town_state_received_ms = 0
 
 	_peer = WebSocketPeer.new()
 	_peer.inbound_buffer_size = NetProtocol.MAX_MESSAGE_BYTES
@@ -366,6 +377,8 @@ func _handle_packet(packet: PackedByteArray) -> void:
 			_handle_snapshot(message)
 		"world_state":
 			_handle_world_state(message)
+		"town_state":
+			_handle_town_state(message)
 		"actor_event":
 			_handle_actor_event(message)
 		"combat_event":
@@ -439,6 +452,7 @@ func _handle_snapshot(message: Dictionary) -> void:
 	latest_snapshot_seq = _tracker.latest_seq
 	latest_snapshot = message
 	actor_registry.apply_snapshot(message)
+	_apply_town_state(message.get("town", {}))
 	_apply_local_authority(message)
 	snapshot_applied.emit(message)
 	presence_changed.emit(presence.teammates(actor_registry))
@@ -454,11 +468,65 @@ func _handle_world_state(message: Dictionary) -> void:
 	latest_world_state_seq = int(message.get("seq", -1))
 	_client_tick = maxi(_client_tick, int(message.get("tick", _client_tick)))
 	actor_registry.apply_world_state(message)
+	_apply_town_state(message.get("town", {}))
 	_seed_local_authority()
 	# Every snapshot generated after this world state has a newer sequence.
 	_tracker.seed(latest_world_state_seq)
 	world_state_applied.emit(message)
 	presence_changed.emit(presence.teammates(actor_registry))
+
+
+## Reliable town timeline transition. The same versioned body also rides in
+## `world_state` and every snapshot, so a late join or reconnect never has to
+## wait for the next clear event.
+func _handle_town_state(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var payload := message.duplicate(true)
+	payload.erase("t")
+	payload.erase("ch")
+	_apply_town_state(payload)
+
+
+func _apply_town_state(value: Variant) -> void:
+	if typeof(value) != TYPE_DICTIONARY:
+		return
+	var state_body: Dictionary = value
+	if state_body.is_empty():
+		return
+	if int(state_body.get("version", -1)) != NetProtocol.TOWN_STATE_VERSION:
+		return
+	var phase := String(state_body.get("phase", ""))
+	if phase not in NetProtocol.TOWN_PHASES:
+		return
+	if typeof(state_body.get("enemies")) != TYPE_ARRAY:
+		return
+	latest_town_state = state_body.duplicate(true)
+	_town_state_received_ms = Time.get_ticks_msec()
+	town_states_applied += 1
+	town_state_received.emit(latest_town_state.duplicate(true))
+
+
+func get_town_state() -> Dictionary:
+	return latest_town_state.duplicate(true)
+
+
+func is_town_countdown() -> bool:
+	return String(latest_town_state.get("phase", "")) == NetProtocol.TOWN_PHASE_COUNTDOWN
+
+
+## Remaining countdown derived from the absolute deadline in the newest town
+## snapshot plus local time elapsed since it arrived. A reconnect reads the same
+## deadline, so this never restarts at sixty.
+func get_town_countdown_ms() -> int:
+	if not is_town_countdown():
+		return 0
+	var remaining_at_arrival := (
+		int(latest_town_state.get("respawn_at_ms", 0))
+		- int(latest_town_state.get("server_now_ms", 0))
+	)
+	var elapsed := maxi(0, Time.get_ticks_msec() - _town_state_received_ms)
+	return maxi(0, remaining_at_arrival - elapsed)
 
 
 func _handle_actor_event(message: Dictionary) -> void:
@@ -876,6 +944,10 @@ func describe() -> Dictionary:
 		"latest_snapshot_seq": latest_snapshot_seq,
 		"world_states_applied": actor_registry.world_states_applied,
 		"latest_world_state_seq": latest_world_state_seq,
+		"town_phase": str(latest_town_state.get("phase", "")),
+		"town_respawn_at_ms": int(latest_town_state.get("respawn_at_ms", 0)),
+		"town_countdown_ms": get_town_countdown_ms(),
+		"town_states_applied": town_states_applied,
 		"actor_id": int(welcome.get("actor_id", -1)),
 		"actors": actor_registry.count(),
 		"duplicate_records": actor_registry.duplicate_records,

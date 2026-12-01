@@ -72,6 +72,14 @@ func _ready() -> void:
 	print("CLIENT READY ", JSON.stringify({"url": connect_url}))
 
 
+func _process(_delta: float) -> void:
+	if client == null or hud == null:
+		return
+	hud.set_town_countdown(
+		client.get_town_countdown_ms(), client.is_town_countdown()
+	)
+
+
 func _on_joined(welcome: Dictionary) -> void:
 	print(
 		"CLIENT JOINED ",

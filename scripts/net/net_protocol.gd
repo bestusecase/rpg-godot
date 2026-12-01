@@ -139,6 +139,16 @@ const INPUT_BUTTON_ACTIONS := {
 
 const HEARTBEAT_SECONDS := 10.0
 
+## Shared town timeline. The server keeps the town cleared for sixty seconds
+## after the last living enemy dies, then respawns the authored roster. The
+## deadline is an absolute Unix-millisecond timestamp so it survives a client
+## reconnect; only the in-memory countdown is in scope for #90.
+const TOWN_STATE_VERSION := 1
+const TOWN_PHASE_ACTIVE := "active"
+const TOWN_PHASE_COUNTDOWN := "countdown"
+const TOWN_PHASES := [TOWN_PHASE_ACTIVE, TOWN_PHASE_COUNTDOWN]
+const TOWN_CLEAR_RESPAWN_MS := 60_000
+
 ## How long the server keeps a closed connection alive to flush its rejection.
 const CLOSE_FLUSH_MS := 150
 
@@ -574,7 +584,8 @@ static func snapshot(
 	enemies_alive: int,
 	ended: bool,
 	actors: Array = [],
-	input_acks: Dictionary = {}
+	input_acks: Dictionary = {},
+	town: Dictionary = {}
 ) -> Dictionary:
 	var message := {
 		"t": "snapshot",
@@ -588,6 +599,8 @@ static func snapshot(
 	}
 	if not input_acks.is_empty():
 		message["input_acks"] = input_acks
+	if not town.is_empty():
+		message["town"] = town
 	return message
 
 
@@ -600,9 +613,10 @@ static func world_state(
 	players: Array,
 	actors: Array,
 	enemies_alive: int,
-	ended: bool
+	ended: bool,
+	town: Dictionary = {}
 ) -> Dictionary:
-	return {
+	var message := {
 		"t": "world_state",
 		"ch": CHANNEL_RELIABLE,
 		"seq": sequence,
@@ -612,6 +626,61 @@ static func world_state(
 		"enemies_alive": enemies_alive,
 		"ended": ended,
 	}
+	if not town.is_empty():
+		message["town"] = town
+	return message
+
+
+## One enemy slot in the versioned town snapshot. `slot` is the authored roster
+## index, not a node identity. The authored `post` is always present so a late
+## join can rebuild the respawn plan; `pos` and `actor_id` are present while the
+## slot is occupied by a live replicated actor.
+static func town_enemy_slot(
+	slot_index: int,
+	content_id: String,
+	post: Vector3,
+	alive: bool,
+	actor_id: int = -1,
+	position: Vector3 = Vector3.INF
+) -> Dictionary:
+	var slot := {
+		"slot": int(slot_index),
+		"content_id": content_id,
+		"post": _vector3_array(post),
+		"alive": alive,
+	}
+	if actor_id > 0:
+		slot["actor_id"] = int(actor_id)
+	if position.is_finite():
+		slot["pos"] = _vector3_array(position)
+	return slot
+
+
+## Versioned shared town state. This is embedded in `world_state` and every
+## `snapshot`, and is also sent reliably as its own transition message when the
+## clear countdown starts or the roster respawns. All timestamps are absolute
+## Unix milliseconds from the server clock.
+static func town_snapshot(
+	phase: String,
+	respawn_at_ms: int,
+	server_now_ms: int,
+	enemies: Array
+) -> Dictionary:
+	return {
+		"version": TOWN_STATE_VERSION,
+		"phase": phase if phase in TOWN_PHASES else TOWN_PHASE_ACTIVE,
+		"respawn_at_ms": int(respawn_at_ms),
+		"server_now_ms": int(server_now_ms),
+		"enemies": enemies,
+	}
+
+
+## Reliable transition message carrying one versioned town snapshot.
+static func town_state(snapshot: Dictionary) -> Dictionary:
+	var message := snapshot.duplicate(true)
+	message["t"] = "town_state"
+	message["ch"] = CHANNEL_RELIABLE
+	return message
 
 
 ## Reliable actor lifecycle event. `event` is `spawn`, `death`, or `despawn`.

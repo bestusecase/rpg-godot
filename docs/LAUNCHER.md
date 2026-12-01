@@ -2,9 +2,9 @@
 
 The native player launcher is a standard-library Go shell that ships as a
 single executable for Windows and Linux. It owns the player-facing navigation
-scaffold, registration/verification/resend and login/logout against the auth
-API, the private local session file, and the token handoff that starts Godot.
-Password reset, remembered credentials, self-update, and signed release
+scaffold, registration/verification/resend, password reset, and login/logout
+against the auth API, the private local session file, and the token handoff that
+starts Godot. Remembered credentials, self-update, and signed release
 verification are deliberately later issues.
 
 The existing C# launcher under `launcher/` remains active and untouched. This
@@ -73,6 +73,13 @@ player-launcher verify --token "$CODE"
 # Ask for a fresh code; the previous unused code stops working.
 player-launcher resend --email player@example.com
 
+# Forgotten password: request a one-hour single-use reset code.
+player-launcher forgot-password --email player@example.com
+
+# Set a new password with the reset code from the email (stdin).
+printf '%s\n' "$NEW_PASSWORD" | player-launcher reset-password \
+  --token "$RESET_CODE"
+
 # Login reads the password from stdin and saves the opaque session.
 printf '%s\n' "$PASSWORD" | player-launcher login \
   --auth-url https://auth.example.com \
@@ -82,8 +89,8 @@ printf '%s\n' "$PASSWORD" | player-launcher login \
 player-launcher logout
 ```
 
-`register` and `login` read the password from standard input so it never
-appears in `argv`, shell history, or the launcher log. The join code is a flag
+`register`, `login`, and `reset-password` read the password from standard input
+so it never appears in `argv`, shell history, or the launcher log. The join code is a flag
 because it is a shared invitation secret, not the player's password; pass it
 through an environment variable in scripts so it stays out of shell history.
 The client never follows HTTP redirects, so credentials cannot be replayed to
@@ -105,6 +112,17 @@ session, then removes the file. A second login while the account is already
 online prints a clear already-online message and leaves any existing local
 session untouched. Logout is idempotent: with no saved file it reports
 `Already logged out.` without calling the service.
+
+A successful password reset revokes every session for the account on the
+server. The launcher also treats a saved session as invalid when its local
+expiry has passed, when the file is malformed, or when the service answers the
+game-token exchange with HTTP 401 or 403. In each case it deletes the local
+session file and prints a `login required` prompt instead of retrying a dead
+token or launching the game unauthenticated.
+
+`forgot-password` always prints the same accepted message whether or not the
+address is registered, because the server response is deliberately generic.
+`reset-password` keeps the new password out of arguments and logs.
 
 The CLI distinguishes the states the service reports:
 
@@ -285,10 +303,13 @@ expired, and timed-out handshakes. Online launch tests run against an
 `httptest` auth service, verify the saved session bearer call, and prove the
 fresh game token reaches the descriptor.
 
-Login/logout command tests use an `httptest` fake auth API. They assert the
-exact request body and bearer header, success and already-online output, private
+Login/logout and password-reset command tests use an `httptest` fake auth API.
+They assert the exact request body and bearer header, success and already-online
+output, generic forgotten-password output, new-password handling, private
 session-file modes, no password or token leakage, login-required behavior for
-`run --mode online`, and that offline runs never consult the session file.
+`run --mode online`, and that offline runs never consult the session file. They
+also prove a 401/403 session rejection or local expiry clears the saved file and
+prompts for login.
 
 Account command tests run the CLI against an `httptest` fake auth API. They
 assert the exact request body, success and delayed-email output, join-code,

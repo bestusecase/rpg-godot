@@ -146,6 +146,91 @@ func resendCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	return ExitOK
 }
 
+func forgotPasswordCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("player-launcher forgot-password", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	authURL := flags.String("auth-url", defaultAuthURL, "auth/portal base URL")
+	emailAddress := flags.String("email", "", "account email address")
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: player-launcher forgot-password --email <address> [--auth-url <url>]")
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if flags.NArg() != 0 || strings.TrimSpace(*emailAddress) == "" {
+		fmt.Fprintln(stderr, "player-launcher: forgot-password requires --email and accepts no positional arguments")
+		flags.Usage()
+		return ExitUsage
+	}
+
+	client, err := auth.New(*authURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+
+	result, err := client.RequestPasswordReset(ctx, *emailAddress)
+	if err != nil {
+		return reportAccountFailure(stderr, "Password reset request", err)
+	}
+
+	fmt.Fprintln(stdout, "Password reset request accepted.")
+	if strings.TrimSpace(result.Message) != "" {
+		fmt.Fprintln(stdout, result.Message)
+	} else {
+		fmt.Fprintln(stdout, "If that address belongs to an account, a password-reset email is on its way.")
+	}
+	return ExitOK
+}
+
+func resetPasswordCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("player-launcher reset-password", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	authURL := flags.String("auth-url", defaultAuthURL, "auth/portal base URL")
+	token := flags.String("token", "", "reset code from the email")
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: player-launcher reset-password --token <reset-code> [--auth-url <url>]")
+		fmt.Fprintln(stderr, "The new password is read from standard input and is never placed in arguments or logs.")
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitOK
+		}
+		return ExitUsage
+	}
+	if flags.NArg() != 0 || strings.TrimSpace(*token) == "" {
+		fmt.Fprintln(stderr, "player-launcher: reset-password requires --token and accepts no positional arguments")
+		flags.Usage()
+		return ExitUsage
+	}
+
+	client, err := auth.New(*authURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+
+	plaintext, err := readSecret(stdin, stderr, "New password: ")
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+
+	result, err := client.CompletePasswordReset(ctx, *token, plaintext)
+	if err != nil {
+		return reportAccountFailure(stderr, "Password reset", err)
+	}
+
+	fmt.Fprintln(stdout, "Password updated. Sign in with the new password.")
+	if strings.TrimSpace(result.Message) != "" {
+		fmt.Fprintln(stdout, result.Message)
+	}
+	return ExitOK
+}
+
 func loginCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("player-launcher login", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -287,10 +372,14 @@ func resolveSessionPath(override string) (string, error) {
 }
 
 func readPassword(stdin io.Reader, stderr io.Writer) (string, error) {
+	return readSecret(stdin, stderr, "Password: ")
+}
+
+func readSecret(stdin io.Reader, stderr io.Writer, prompt string) (string, error) {
 	if stdin == nil {
 		stdin = os.Stdin
 	}
-	fmt.Fprint(stderr, "Password: ")
+	fmt.Fprint(stderr, prompt)
 
 	line, err := bufio.NewReader(stdin).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {

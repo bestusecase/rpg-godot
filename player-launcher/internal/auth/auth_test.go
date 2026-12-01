@@ -116,6 +116,59 @@ func TestVerifyAndResend(t *testing.T) {
 	}
 }
 
+func TestPasswordResetRequestAndCompletion(t *testing.T) {
+	var (
+		requestBody  map[string]string
+		completeBody map[string]string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/reset-request":
+			if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
+				t.Errorf("decode reset request: %v", err)
+			}
+			_, _ = io.WriteString(w, `{"status":"accepted","message":"if registered, mail is on its way"}`)
+		case "/api/v1/reset-complete":
+			if err := json.NewDecoder(r.Body).Decode(&completeBody); err != nil {
+				t.Errorf("decode reset completion: %v", err)
+			}
+			_, _ = io.WriteString(w, `{"status":"password_reset","message":"sign in"}`)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := auth.New(server.URL)
+	if err != nil {
+		t.Fatalf("auth.New() error = %v", err)
+	}
+
+	request, err := client.RequestPasswordReset(context.Background(), "player@example.com")
+	if err != nil {
+		t.Fatalf("RequestPasswordReset() error = %v", err)
+	}
+	if request.Status != "accepted" || request.Message == "" {
+		t.Fatalf("reset request = %+v", request)
+	}
+	if requestBody["email"] != "player@example.com" {
+		t.Fatalf("reset request body = %v", requestBody)
+	}
+
+	complete, err := client.CompletePasswordReset(context.Background(), "reset-token", "replacement password")
+	if err != nil {
+		t.Fatalf("CompletePasswordReset() error = %v", err)
+	}
+	if complete.Status != "password_reset" {
+		t.Fatalf("reset completion = %+v", complete)
+	}
+	if completeBody["token"] != "reset-token" || completeBody["password"] != "replacement password" {
+		t.Fatalf("reset completion body = %v", completeBody)
+	}
+}
+
 func TestAPIErrorsAreTypedAndReadable(t *testing.T) {
 	cases := []struct {
 		status     int

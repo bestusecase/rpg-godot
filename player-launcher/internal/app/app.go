@@ -53,6 +53,10 @@ func MainWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, std
 			return verifyCommand(ctx, args[1:], stdout, stderr)
 		case "resend":
 			return resendCommand(ctx, args[1:], stdout, stderr)
+		case "forgot-password":
+			return forgotPasswordCommand(ctx, args[1:], stdout, stderr)
+		case "reset-password":
+			return resetPasswordCommand(ctx, args[1:], stdin, stdout, stderr)
 		case "login":
 			return loginCommand(ctx, args[1:], stdin, stdout, stderr)
 		case "logout":
@@ -167,8 +171,8 @@ func renderScreen(w io.Writer, state *shell.State) {
 	fmt.Fprintf(w, "Screen: %s\n", state.Screen())
 	switch state.Screen() {
 	case shell.ScreenAccount:
-		fmt.Fprintln(w, "Login or manage the account with: player-launcher login|logout|register|verify|resend --help")
-		fmt.Fprintln(w, "Password reset arrives in a later issue.")
+		fmt.Fprintln(w, "Login or manage the account with: player-launcher login|logout|register|verify|resend|forgot-password|reset-password --help")
+		fmt.Fprintln(w, "Forgotten password: request a reset code, then set a new password.")
 	case shell.ScreenCharacter:
 		fmt.Fprintln(w, "Character selection and creation arrive in a later issue.")
 	case shell.ScreenOnline:
@@ -198,8 +202,10 @@ func printUsage(w io.Writer) {
   player-launcher register --email <address> [--join-code <code>] [--auth-url <url>]
   player-launcher verify --token <verification-code> [--auth-url <url>]
   player-launcher resend --email <address> [--auth-url <url>]
+  player-launcher forgot-password --email <address> [--auth-url <url>]
+  player-launcher reset-password --token <reset-code> [--auth-url <url>]
 
-register and login read the password from standard input. The default auth URL
+register, login, and reset-password read the password from standard input. The default auth URL
 is the offline loopback service; online play expects the public HTTPS URL.
 login saves an opaque session under the per-user config directory with 0600
 permissions. RPG_GODOT_SESSION_FILE overrides that path.

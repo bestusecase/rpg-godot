@@ -64,6 +64,19 @@ type VerifyResult struct {
 	Message string
 }
 
+// PasswordResetResult is the generic response to a reset request. It
+// deliberately carries no account-existence flag.
+type PasswordResetResult struct {
+	Status  string
+	Message string
+}
+
+// PasswordResetCompleteResult is the successful response to completing a reset.
+type PasswordResetCompleteResult struct {
+	Status  string
+	Message string
+}
+
 // LoginRequest is one login call. The password is carried only in the JSON
 // request body.
 type LoginRequest struct {
@@ -212,6 +225,43 @@ func (c *Client) Resend(ctx context.Context, emailAddress string) (Result, error
 	}
 	result.Status = wire.Status
 	result.Delivery = Delivery(wire.Delivery)
+	result.Message = wire.Message
+	return result, nil
+}
+
+// RequestPasswordReset asks the service to send a reset code to the address.
+// The response is generic whether or not the address is registered.
+func (c *Client) RequestPasswordReset(ctx context.Context, emailAddress string) (PasswordResetResult, error) {
+	var result PasswordResetResult
+	wire := struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}{}
+	if err := c.post(ctx, "/api/v1/reset-request", struct {
+		Email string `json:"email"`
+	}{Email: emailAddress}, &wire); err != nil {
+		return PasswordResetResult{}, err
+	}
+	result.Status = wire.Status
+	result.Message = wire.Message
+	return result, nil
+}
+
+// CompletePasswordReset consumes a reset code and sets a new password. The
+// password travels only in the request body.
+func (c *Client) CompletePasswordReset(ctx context.Context, token, plaintext string) (PasswordResetCompleteResult, error) {
+	var result PasswordResetCompleteResult
+	wire := struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}{}
+	if err := c.post(ctx, "/api/v1/reset-complete", struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}{Token: token, Password: plaintext}, &wire); err != nil {
+		return PasswordResetCompleteResult{}, err
+	}
+	result.Status = wire.Status
 	result.Message = wire.Message
 	return result, nil
 }

@@ -11,7 +11,14 @@ const StatusNothingToRecover = "nothing_to_recover"
 
 // Recover rolls an interrupted deploy back to the previous build and snapshot
 // using the paths recorded in the on-disk journal. It refuses without --yes.
+// It sends the same deduplicated failure/recovery alerts as a normal deploy.
 func (d *Deployer) Recover(ctx context.Context) Report {
+	report := d.recoverRun(ctx)
+	d.notify(ctx, report)
+	return report
+}
+
+func (d *Deployer) recoverRun(ctx context.Context) Report {
 	started := d.now().UTC()
 	report := Report{
 		SchemaVersion: CurrentSchemaVersion,

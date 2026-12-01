@@ -6,10 +6,12 @@ on:
   push:
     paths:
       - 'services/data-deploy/**'
+      - 'services/observability/**'
       - '.github/workflows/data-deploy.yml'
   pull_request:
     paths:
       - 'services/data-deploy/**'
+      - 'services/observability/**'
       - '.github/workflows/data-deploy.yml'
   workflow_dispatch:
 

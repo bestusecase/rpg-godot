@@ -210,6 +210,13 @@ func TestHealthcheckTimerCallsOps(t *testing.T) {
 
 func TestHealthcheckWrapperFailsClosed(t *testing.T) {
 	script := repoFile(t, "deploy", "bin", "rpg-godot-healthcheck")
+	raw, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "--notify") {
+		t.Error("healthcheck wrapper must enable deduplicated alerting")
+	}
 	config := filepath.Join(t.TempDir(), "ops.json")
 	if err := os.WriteFile(config, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
@@ -254,6 +261,52 @@ func TestHealthcheckWrapperFailsClosed(t *testing.T) {
 		t.Error("missing config must fail")
 	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 3 {
 		t.Errorf("missing config exit = %v, want 3", err)
+	}
+}
+
+func TestServicesRaiseDedupedEmailOnFailure(t *testing.T) {
+	for _, name := range []string{
+		"rpg-godot-auth.service",
+		"rpg-godot-server.service",
+		"rpg-godot-deploy.service",
+	} {
+		t.Run(name, func(t *testing.T) {
+			unit := loadUnit(t, name)
+			if got := unit.Value("Unit", "OnFailure"); got != "rpg-godot-alert@%N.service" {
+				t.Fatalf("OnFailure = %q, want rpg-godot-alert@%%N.service", got)
+			}
+		})
+	}
+
+	template := loadUnit(t, "rpg-godot-alert@.service")
+	if template.Value("Service", "Type") != "oneshot" {
+		t.Errorf("alert Type = %q, want oneshot", template.Value("Service", "Type"))
+	}
+	execStart := template.Value("Service", "ExecStart")
+	if !strings.Contains(execStart, "ops alert crash %i") {
+		t.Errorf("alert ExecStart = %q", execStart)
+	}
+	joined := strings.Join(template.Values("Service", "EnvironmentFile"), " ")
+	for _, want := range []string{"ops.env", "alert.env"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("alert unit must load %s", want)
+		}
+	}
+	if template.Value("Service", "User") != "rpg-godot" {
+		t.Errorf("alert User = %q, want rpg-godot", template.Value("Service", "User"))
+	}
+}
+
+func TestAlertEnvIsSecretCarrier(t *testing.T) {
+	env := loadEnv(t, "alert.env.example")
+	if env["RPG_ALERT_EMAIL"] == "" || !strings.Contains(env["RPG_ALERT_EMAIL"], "REPLACE") {
+		t.Error("alert recipient must stay a placeholder")
+	}
+	if env["RPG_ALERT_STATE_FILE"] == "" {
+		t.Error("alert state file must be configured for crash-loop dedupe")
+	}
+	if env["RPG_SMTP_PASSWORD"] == "" || !strings.Contains(env["RPG_SMTP_PASSWORD"], "REPLACE") {
+		t.Error("SMTP password must stay a placeholder")
 	}
 }
 

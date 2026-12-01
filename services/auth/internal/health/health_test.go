@@ -71,6 +71,17 @@ func TestHealthOverHTTPSReportsServiceDatabaseAndSchema(t *testing.T) {
 	if body.Status != "ok" {
 		t.Errorf("overall status = %q, want ok", body.Status)
 	}
+	if body.Liveness != "ok" {
+		t.Errorf("liveness = %q, want ok", body.Liveness)
+	}
+	if body.Readiness.Status != "ok" {
+		t.Errorf("readiness = %q, want ok", body.Readiness.Status)
+	}
+	for _, check := range []string{"service", "database", "schema"} {
+		if body.Readiness.Checks[check] != "ok" {
+			t.Errorf("readiness check %s = %q, want ok", check, body.Readiness.Checks[check])
+		}
+	}
 	if body.Service.Name != "auth-portal" || body.Service.Version != "test-version" || body.Service.Status != "ok" {
 		t.Errorf("service = %+v", body.Service)
 	}
@@ -103,6 +114,12 @@ func TestHealthReportsUnavailableDatabase(t *testing.T) {
 	}
 	if body.Status != "degraded" {
 		t.Errorf("overall status = %q, want degraded", body.Status)
+	}
+	if body.Readiness.Status != "degraded" {
+		t.Errorf("readiness = %q, want degraded", body.Readiness.Status)
+	}
+	if body.Readiness.Checks["database"] != "error" {
+		t.Errorf("database readiness = %q, want error", body.Readiness.Checks["database"])
 	}
 	if body.Database.Status != "error" {
 		t.Errorf("database status = %q, want error", body.Database.Status)
@@ -184,4 +201,43 @@ func TestHealthRejectsOtherMethods(t *testing.T) {
 	if got := response.Header.Get("Allow"); got != "GET, HEAD" {
 		t.Fatalf("Allow = %q", got)
 	}
+}
+
+func TestLivenessDoesNotTouchTheDatabase(t *testing.T) {
+	store := &closedStore{}
+	handler := health.NewLivenessHandler(health.Service{Name: "auth-portal", Version: "test"})
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+
+	response, err := server.Client().Get(server.URL + "/health/live")
+	if err != nil {
+		t.Fatalf("GET /health/live: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.StatusCode)
+	}
+	var body health.LivenessResponse
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Liveness != "ok" || body.Status != "ok" {
+		t.Fatalf("body = %+v", body)
+	}
+	if store.pinged {
+		t.Fatal("liveness handler touched the database")
+	}
+}
+
+type closedStore struct {
+	pinged bool
+}
+
+func (s *closedStore) Ping(context.Context) error {
+	s.pinged = true
+	return context.Canceled
+}
+
+func (s *closedStore) SchemaStatus(context.Context) (int, int, error) {
+	return 0, 0, context.Canceled
 }

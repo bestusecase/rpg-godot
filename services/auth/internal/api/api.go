@@ -7,6 +7,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -41,6 +42,13 @@ type handler struct {
 	game       *gamesession.Service
 	town       *townstate.Service
 	logger     *slog.Logger
+	reporter   ErrorReporter
+}
+
+// ErrorReporter is the alert seam for unexpected handler failures. A nil
+// reporter keeps library and test construction unchanged.
+type ErrorReporter interface {
+	Report(ctx context.Context, operation string, err error)
 }
 
 // New returns the account, character, game-session, and town-state API mux.
@@ -55,11 +63,19 @@ func New(
 	game *gamesession.Service,
 	town *townstate.Service,
 	logger *slog.Logger,
+	reporters ...ErrorReporter,
 ) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	h := &handler{service: service, characters: characters, game: game, town: town, logger: logger}
+	var reporter ErrorReporter
+	if len(reporters) > 0 {
+		reporter = reporters[0]
+	}
+	h := &handler{
+		service: service, characters: characters, game: game, town: town,
+		logger: logger, reporter: reporter,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/register", h.register)
@@ -1114,6 +1130,9 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, operation s
 		// Log the cause without request input. The client gets no storage,
 		// account, or token details.
 		h.logger.Error("account request failed", "operation", operation, "error", err)
+		if h.reporter != nil {
+			h.reporter.Report(r.Context(), operation, err)
+		}
 		writeJSON(w, http.StatusInternalServerError, errorResponse{
 			Status: "error",
 			Error:  "request could not be completed",

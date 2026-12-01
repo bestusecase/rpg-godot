@@ -42,7 +42,12 @@ type gameStatusPayload struct {
 	Protocol     *int   `json:"protocol"`
 	ServerID     string `json:"server_id"`
 	TownRestored *bool  `json:"town_restored"`
-	Content      struct {
+	Health       struct {
+		Liveness  string            `json:"liveness"`
+		Readiness string            `json:"readiness"`
+		Checks    map[string]string `json:"checks"`
+	} `json:"health"`
+	Content struct {
 		Status        string `json:"status"`
 		Version       string `json:"version"`
 		SchemaVersion *int   `json:"schema_version"`
@@ -144,6 +149,13 @@ func gameReport(ctx context.Context, address string, timeout time.Duration, now 
 	report.ServerID = payload.ServerID
 	report.PID = payload.PID
 	report.TownRestored = payload.TownRestored
+	report.Liveness = payload.Health.Liveness
+	report.Readiness = payload.Health.Readiness
+	report.HealthChecks = payload.Health.Checks
+	if report.Readiness != "" && report.Readiness != "ok" {
+		report.Status = "degraded"
+		report.Error = "game server readiness is " + report.Readiness
+	}
 	if payload.UptimeMS != nil {
 		seconds := float64(*payload.UptimeMS) / 1000.0
 		report.UptimeSeconds = &seconds

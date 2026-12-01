@@ -2,7 +2,12 @@ module github.com/bestusecase/rpg-godot/services/auth
 
 go 1.27.4
 
-require modernc.org/sqlite v1.63.0
+require (
+	github.com/bestusecase/rpg-godot/services/observability v0.0.0
+	modernc.org/sqlite v1.63.0
+)
+
+replace github.com/bestusecase/rpg-godot/services/observability => ../observability
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect

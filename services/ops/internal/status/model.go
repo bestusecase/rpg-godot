@@ -41,6 +41,8 @@ type Report struct {
 	GeneratedAt           time.Time                `json:"generated_at"`
 	Overall               string                   `json:"overall"`
 	ExitCode              int                      `json:"exit_code"`
+	Liveness              string                   `json:"liveness"`
+	Readiness             ReadinessReport          `json:"readiness"`
 	ConnectedPlayers      *int                     `json:"connected_players"`
 	ConnectedPlayersKnown bool                     `json:"connected_players_known"`
 	Auth                  AuthReport               `json:"auth"`
@@ -53,6 +55,14 @@ type Report struct {
 	Deploy                DeployReport             `json:"deploy"`
 	Services              map[string]ServiceReport `json:"services"`
 	Errors                []string                 `json:"errors"`
+}
+
+// ReadinessReport is the explicit fail-closed dependency verdict. Liveness is
+// the ops process itself; readiness combines the auth, game, database, and
+// worker surfaces that must be usable before an operator trusts the stack.
+type ReadinessReport struct {
+	Status string            `json:"status"`
+	Checks map[string]string `json:"checks"`
 }
 
 // SchemaReport is the applied/embedded migration comparison. Either version
@@ -99,21 +109,24 @@ type GameAutosave struct {
 
 // GameReport is the authoritative game server surface.
 type GameReport struct {
-	Status                string         `json:"status"`
-	AdminAddress          string         `json:"admin_address"`
-	ConnectedPlayers      *int           `json:"connected_players"`
-	ConnectedPlayersKnown bool           `json:"connected_players_known"`
-	MaxPlayers            *int           `json:"max_players"`
-	Connections           *int           `json:"connections"`
-	Build                 string         `json:"build,omitempty"`
-	Protocol              *int           `json:"protocol"`
-	ServerID              string         `json:"server_id,omitempty"`
-	PID                   *int           `json:"pid"`
-	UptimeSeconds         *float64       `json:"uptime_seconds"`
-	TownRestored          *bool          `json:"town_restored"`
-	Content               ContentVersion `json:"content"`
-	Autosave              GameAutosave   `json:"autosave"`
-	Error                 string         `json:"error,omitempty"`
+	Status                string            `json:"status"`
+	AdminAddress          string            `json:"admin_address"`
+	ConnectedPlayers      *int              `json:"connected_players"`
+	ConnectedPlayersKnown bool              `json:"connected_players_known"`
+	MaxPlayers            *int              `json:"max_players"`
+	Connections           *int              `json:"connections"`
+	Build                 string            `json:"build,omitempty"`
+	Protocol              *int              `json:"protocol"`
+	ServerID              string            `json:"server_id,omitempty"`
+	Liveness              string            `json:"liveness,omitempty"`
+	Readiness             string            `json:"readiness,omitempty"`
+	HealthChecks          map[string]string `json:"health_checks,omitempty"`
+	PID                   *int              `json:"pid"`
+	UptimeSeconds         *float64          `json:"uptime_seconds"`
+	TownRestored          *bool             `json:"town_restored"`
+	Content               ContentVersion    `json:"content"`
+	Autosave              GameAutosave      `json:"autosave"`
+	Error                 string            `json:"error,omitempty"`
 }
 
 // WorkerReport is the data-deploy poll surface.

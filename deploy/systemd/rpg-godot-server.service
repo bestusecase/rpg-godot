@@ -3,6 +3,7 @@ Description=RPG Godot dedicated game server
 Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
 Wants=network-online.target rpg-godot-auth.service
 After=network-online.target rpg-godot-auth.service
+OnFailure=rpg-godot-alert@%N.service
 StartLimitIntervalSec=60
 StartLimitBurst=10
 

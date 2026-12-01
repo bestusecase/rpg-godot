@@ -24,12 +24,13 @@ import (
 	"github.com/bestusecase/rpg-godot/services/data-deploy/internal/state"
 	"github.com/bestusecase/rpg-godot/services/data-deploy/internal/validate"
 	"github.com/bestusecase/rpg-godot/services/data-deploy/internal/worker"
+	"github.com/bestusecase/rpg-godot/services/observability/logging"
 )
 
 var version = "dev"
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := logging.New("rpg-godot-deploy", os.Stderr, logging.LevelFromEnv())
 	if err := run(os.Args[1:], os.Stdout, os.Stderr, logger); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
@@ -100,6 +101,13 @@ func runWorker(command string, once, jsonOutput bool, cfg config.Config, stdout 
 	if err := cfg.RequireRepo(); err != nil {
 		return err
 	}
+	logger.Info("data_deploy_starting",
+		"command", command,
+		"data_dir", cfg.DataDir,
+		"main_branch", cfg.MainBranch,
+		"poll_interval", cfg.PollInterval.String(),
+		"once", once,
+	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

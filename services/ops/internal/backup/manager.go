@@ -50,8 +50,11 @@ type Options struct {
 	AlertCommand    []string
 	HTTPClient      *http.Client
 	LogWriter       io.Writer
-	Now             func() time.Time
-	LockStaleAfter  time.Duration
+	// EmailAlerter adds the shared email/dedupe/recovery sink. Nil keeps the
+	// #116 journald/webhook/command behaviour unchanged.
+	EmailAlerter   alert.EmailAlerter
+	Now            func() time.Time
+	LockStaleAfter time.Duration
 
 	// Alerter overrides the default log/webhook/command notifier in tests.
 	Alerter Alerter
@@ -155,7 +158,13 @@ func New(options Options) (*Manager, error) {
 		if strings.TrimSpace(webhookURL) == "" {
 			webhookURL = os.Getenv(WebhookEnv)
 		}
-		alerter = alert.New(options.LogWriter, webhookURL, options.AlertCommand, options.HTTPClient)
+		alerter = alert.NewWithEmail(
+			options.LogWriter,
+			webhookURL,
+			options.AlertCommand,
+			options.HTTPClient,
+			options.EmailAlerter,
+		)
 	}
 	return &Manager{
 		opts:          options,

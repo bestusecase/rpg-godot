@@ -65,6 +65,7 @@ jobs:
             deploy/systemd/rpg-godot-auth.service \
             deploy/systemd/rpg-godot-server.service \
             deploy/systemd/rpg-godot-deploy.service \
+            deploy/systemd/rpg-godot-alert@.service \
             deploy/systemd/rpg-godot-healthcheck.service \
             deploy/systemd/rpg-godot-healthcheck.timer \
             deploy/systemd/rpg-godot-backup.service \

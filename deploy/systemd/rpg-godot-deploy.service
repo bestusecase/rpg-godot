@@ -3,6 +3,7 @@ Description=RPG Godot content data-deploy worker
 Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
 Wants=network-online.target
 After=network-online.target
+OnFailure=rpg-godot-alert@%N.service
 StartLimitIntervalSec=120
 StartLimitBurst=5
 

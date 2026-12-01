@@ -12,6 +12,7 @@ User=rpg-godot
 Group=rpg-godot
 EnvironmentFile=-/etc/rpg-godot/ops.env
 EnvironmentFile=-/etc/rpg-godot/backup.env
+EnvironmentFile=-/etc/rpg-godot/alert.env
 # The backup env file is the root-owned secret carrier for the encryption key
 # and S3 credentials. Refuse to run without it rather than upload plaintext.
 ExecStartPre=/usr/bin/test -r /etc/rpg-godot/backup.env

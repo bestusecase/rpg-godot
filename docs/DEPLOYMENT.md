@@ -21,6 +21,7 @@ The checked-in configuration lives in [`deploy/`](../deploy/).
 | `RPG_GAME_DOMAIN` | game | `127.0.0.1:9100` | WSS → plaintext loopback WebSocket |
 | — | ops diagnostics | `127.0.0.1:9101` | loopback admin socket, read-only `status` |
 | — | data-deploy | none | pull-only Git worker, no listener |
+| — | failure alerts | — | systemd `OnFailure` → `ops alert` → SMTP |
 
 Caddy's own admin API is pinned to `127.0.0.1:2019` and is used by
 `systemctl reload caddy`. It is never proxied. The game admin socket rejects a
@@ -45,7 +46,8 @@ exposing a backend.
    entirely by changing `RPG_GODOT_PROJECT_DIR` and `--path`.
 5. **A private join code** and, if email delivery is enabled, the mail
    transport configuration. Replace the placeholders in
-   `/etc/rpg-godot/auth.env`. Never commit a filled-in env file.
+   `/etc/rpg-godot/auth.env` and `/etc/rpg-godot/alert.env`. Never commit a
+   filled-in env file.
 6. **A read-only Git deploy key** for the worker. Put it where the
    `rpg-godot-client` user can read it (for example an `IdentityFile` in that
    user's SSH config) and set `DATA_DEPLOY_REPO` in
@@ -85,7 +87,7 @@ It creates:
 | `/var/lib/rpg-godot-server` | `rpg-godot:rpg-godot` | `0750` | game server `HOME` and Godot user cache |
 | `/var/lib/rpg-deploy` | `rpg-godot-client:rpg-godot` | `0750` | worker mirror, packs, `state.json` |
 | `/srv/rpg-releases` | `root:rpg-godot` | `0750` | operator-prepared verified release directories |
-| `/etc/rpg-godot` | `root:rpg-godot` | `0750` | env files and `ops.json` |
+| `/etc/rpg-godot` | `root:rpg-godot` | `0750` | env files, `alert.env`, and `ops.json` |
 | `/etc/systemd/system/rpg-godot-*.service` | `root:root` | `0644` | units |
 | `/etc/caddy/Caddyfile` | `root:caddy` | `0644` | public TLS/proxy config |
 
@@ -101,6 +103,7 @@ sudoedit /etc/rpg-godot/auth.env
 sudoedit /etc/rpg-godot/server.env
 sudoedit /etc/rpg-godot/deploy.env
 sudoedit /etc/rpg-godot/backup.env
+sudoedit /etc/rpg-godot/alert.env
 
 sudo systemctl start rpg-godot-auth rpg-godot-deploy
 sudo systemctl start rpg-godot-server
@@ -118,6 +121,7 @@ sudo systemctl reload caddy
 | `rpg-godot-deploy.service` | pull-only content worker | `on-failure`, `RestartSec=10s`, 5 starts / 120s |
 | `rpg-godot-healthcheck.service` + `.timer` | `ops status --json` every minute | oneshot, retried by the timer |
 | `rpg-godot-backup.service` + `.timer` | `ops backup --json` daily | oneshot, failed run alerts and the timer retries |
+| `rpg-godot-alert@.service` | `ops alert crash <unit>` via `OnFailure` | oneshot, deduplicated email |
 
 All three long-running units:
 
@@ -137,11 +141,19 @@ entry is not attempted against a service that has not bound its socket.
 
 `rpg-godot-healthcheck.timer` runs after two minutes and then every minute. It
 executes `/usr/local/bin/rpg-godot-healthcheck`, which reads
-`/etc/rpg-godot/ops.json` and delegates to the ops CLI:
+`/etc/rpg-godot/ops.json` and delegates to the ops CLI with alerting enabled:
 
 ```sh
-/usr/local/bin/ops status --config /etc/rpg-godot/ops.json --json
+/usr/local/bin/ops status --config /etc/rpg-godot/ops.json --notify --json
 ```
+
+Auth exposes `GET /health` (readiness), `GET /health/ready` (the same
+readiness contract), and `GET /health/live` (process liveness without touching
+SQLite). A readiness failure returns HTTP 503 and makes the ops report exit
+non-zero. The game admin document carries the same split as
+`health.liveness` / `health.readiness`; the ops report copies it into
+`liveness`, `readiness`, and `readiness.checks`. Unknown player count remains
+the fail-closed exit code `2`.
 
 The installed `ops.json` deliberately omits the optional `services` map. That
 map is for the ops CLI's own PID-file control mode; systemd owns these process
@@ -214,8 +226,27 @@ journalctl -u rpg-godot-auth -u rpg-godot-server -u rpg-godot-deploy -f
 journalctl -u rpg-godot-server --since "10 min ago"
 ```
 
-Logs contain no passwords, join codes, session tokens, run tokens, or reconnect
-tokens. Request bodies are not logged.
+Every service emits JSON Lines to stdout/stderr (journald under systemd) with
+`time`, `level`, `service`, `event`, and optional `correlation_id` and diagnostic
+fields. The game server keeps its legacy `SERVER READY` / `SERVER JOIN` markers
+for the launcher and WSS harness and adds a `service`/`event` JSON record for the
+same transitions. Auth, ops, backup, deploy, and data-deploy use the shared
+redacting logger.
+
+Passwords, session/game/reconnect/run tokens, verification/reset tokens, join
+codes, API keys, Authorization headers, cookies, URL credentials, and
+`password=`-style assignments are replaced with `[REDACTED]` before a record or
+alert email reaches a writer. Request bodies are not logged. Key IDs and
+fingerprints remain visible so operators can identify a backup or release
+without exposing key material.
+
+Set `RPG_LOG_LEVEL` to `debug`, `info` (default), `warn`, or `error`. Filter by
+event and service:
+
+```sh
+journalctl -u rpg-godot-auth -o cat | jq 'select(.event == "auth_panic")'
+journalctl -u rpg-godot-server -o cat | jq 'select(.level == "error")'
+```
 
 ### Restart one service
 
@@ -418,14 +449,47 @@ alert trigger; configure cron mail or an external monitor on a nonzero exit.
 
 #### Failure alerts
 
-A failed backup or drill always writes one structured JSON event to stderr
-(journald under systemd) and exits nonzero. Optionally set
-`deployment.backup.alert_webhook_url` (or the secret-friendly
-`RPG_BACKUP_ALERT_WEBHOOK` environment variable) to receive the same event over
-HTTP and `deployment.backup.alert_command` to run a command with the JSON on
-stdin. The event contains the event name, message, timestamp, destination, and
-backup object name only. It never contains the key, S3 credentials, or database
-rows. Monitoring issue #117 can extend this hook.
+Every failure path writes one structured JSON event to stderr (journald under
+systemd). Email is sent through the provider in `/etc/rpg-godot/alert.env` for:
+
+- a crash or failed exit (systemd `OnFailure` runs `ops alert crash <unit>`);
+- a failed backup or restore drill;
+- a failed or rolled-back code deploy;
+- an unexpected auth request error or recovered HTTP panic.
+
+The optional `deployment.backup.alert_webhook_url` (or secret-friendly
+`RPG_BACKUP_ALERT_WEBHOOK`) and `deployment.backup.alert_command` still receive
+the same JSON document. The event contains only the event name, service,
+message, timestamp, and non-secret context such as destination or operation. It
+never contains the backup key, S3/SMTP credentials, tokens, cookies, or
+database rows.
+
+`RPG_ALERT_EMAIL` selects the operator mailbox, `RPG_SMTP_*` selects the relay,
+and `RPG_ALERT_STATE_FILE=/var/lib/rpg-godot/alerts.json` persists deduplication
+across processes. A repeated unresolved fingerprint inside
+`RPG_ALERT_DEDUPE_WINDOW` (default `15m`) updates a count without sending another
+message, so a crash loop cannot flood the mailbox. The health timer sends one
+recovery email when auth, the game server, the worker, and the health verdict
+are healthy again. A successful backup or code deploy clears its own failure
+lane and sends a recovery message.
+
+Test alert delivery without waiting for a failure:
+
+```sh
+sudo systemd-run --wait --pipe --unit=rpg-godot-alert-test \
+  --property=User=rpg-godot \
+  --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+  --property=EnvironmentFile=/etc/rpg-godot/alert.env \
+  /usr/local/bin/ops alert crash rpg-godot-auth --json
+sudo systemd-run --wait --pipe --unit=rpg-godot-alert-test-recover \
+  --property=User=rpg-godot \
+  --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+  --property=EnvironmentFile=/etc/rpg-godot/alert.env \
+  /usr/local/bin/ops alert recover rpg-godot-auth --json
+```
+
+The first command normally sends one email; the second sends one recovery
+email. Repeating immediately is suppressed by the state file.
 
 ```sh
 journalctl -u rpg-godot-backup.service --since "2 days ago"

@@ -3,6 +3,7 @@ Description=RPG Godot auth and portal service
 Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
 Wants=network-online.target
 After=network-online.target
+OnFailure=rpg-godot-alert@%N.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -12,6 +13,7 @@ User=rpg-godot
 Group=rpg-godot
 WorkingDirectory=/var/lib/rpg-godot
 EnvironmentFile=-/etc/rpg-godot/auth.env
+EnvironmentFile=-/etc/rpg-godot/alert.env
 # The env file is a root-owned secret carrier. Refuse to start without it so a
 # missing join code cannot silently fall back to a development configuration.
 ExecStartPre=/usr/bin/test -r /etc/rpg-godot/auth.env

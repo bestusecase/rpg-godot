@@ -35,10 +35,20 @@ type Service struct {
 
 // Response is the public JSON body.
 type Response struct {
-	Status   string         `json:"status"`
-	Service  ServiceStatus  `json:"service"`
-	Database DatabaseStatus `json:"database"`
-	Schema   SchemaStatus   `json:"schema"`
+	Status    string          `json:"status"`
+	Liveness  string          `json:"liveness"`
+	Readiness ReadinessStatus `json:"readiness"`
+	Service   ServiceStatus   `json:"service"`
+	Database  DatabaseStatus  `json:"database"`
+	Schema    SchemaStatus    `json:"schema"`
+}
+
+// ReadinessStatus is the fail-closed dependency verdict. Liveness only says
+// the process is serving; readiness says every dependency needed to accept
+// work is healthy.
+type ReadinessStatus struct {
+	Status string            `json:"status"`
+	Checks map[string]string `json:"checks"`
 }
 
 // ServiceStatus reports whether the process is serving requests.
@@ -79,6 +89,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, HEAD")
 		writeJSON(w, http.StatusMethodNotAllowed, Response{
 			Status:   statusDegraded,
+			Liveness: statusOK,
+			Readiness: ReadinessStatus{
+				Status: statusUnavailable,
+				Checks: map[string]string{"method": statusUnavailable},
+			},
 			Service:  ServiceStatus{Name: h.service.Name, Version: h.service.Version, Status: statusOK},
 			Database: DatabaseStatus{Status: statusUnavailable},
 			Schema:   SchemaStatus{Status: statusUnavailable},
@@ -87,7 +102,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := Response{
-		Status: statusOK,
+		Status:   statusOK,
+		Liveness: statusOK,
+		Readiness: ReadinessStatus{
+			Status: statusOK,
+			Checks: map[string]string{
+				"service":  statusOK,
+				"database": statusOK,
+				"schema":   statusOK,
+			},
+		},
 		Service: ServiceStatus{
 			Name:    h.service.Name,
 			Version: h.service.Version,
@@ -102,6 +126,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		response.Status = statusDegraded
 		response.Database.Status = statusError
 		response.Schema.Status = statusUnavailable
+		response.Readiness.Status = statusDegraded
+		response.Readiness.Checks["database"] = statusError
+		response.Readiness.Checks["schema"] = statusUnavailable
 		writeJSON(w, http.StatusServiceUnavailable, response)
 		return
 	}
@@ -115,12 +142,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logger.Warn("health schema check failed", "error", err)
 		response.Status = statusDegraded
 		response.Schema.Status = statusUnavailable
+		response.Readiness.Status = statusDegraded
+		response.Readiness.Checks["schema"] = statusUnavailable
 	case current < latest:
 		response.Status = statusDegraded
 		response.Schema.Status = statusBehind
+		response.Readiness.Status = statusDegraded
+		response.Readiness.Checks["schema"] = statusBehind
 	case current > latest:
 		response.Status = statusDegraded
 		response.Schema.Status = statusAhead
+		response.Readiness.Status = statusDegraded
+		response.Readiness.Checks["schema"] = statusAhead
 	}
 
 	if response.Status != statusOK {
@@ -131,7 +164,39 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+// LivenessResponse never touches the database. A process that can serve this
+// response is alive even when its readiness probe is failing closed.
+type LivenessResponse struct {
+	Status   string        `json:"status"`
+	Liveness string        `json:"liveness"`
+	Service  ServiceStatus `json:"service"`
+}
+
+// NewLivenessHandler returns GET /health/live.
+func NewLivenessHandler(service Service) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSONValue(w, http.StatusOK, LivenessResponse{
+			Status:   statusOK,
+			Liveness: statusOK,
+			Service: ServiceStatus{
+				Name:    service.Name,
+				Version: service.Version,
+				Status:  statusOK,
+			},
+		})
+	})
+}
+
 func writeJSON(w http.ResponseWriter, status int, body Response) {
+	writeJSONValue(w, status, body)
+}
+
+func writeJSONValue(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

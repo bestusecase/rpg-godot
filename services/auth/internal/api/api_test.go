@@ -35,6 +35,11 @@ type fixture struct {
 
 func newFixture(t *testing.T, mutate ...func(*account.Options)) *fixture {
 	t.Helper()
+	return newFixtureWithReporter(t, nil, mutate...)
+}
+
+func newFixtureWithReporter(t *testing.T, reporter api.ErrorReporter, mutate ...func(*account.Options)) *fixture {
+	t.Helper()
 
 	db, err := database.Open(context.Background(), filepath.Join(t.TempDir(), "auth.db"))
 	if err != nil {
@@ -81,9 +86,19 @@ func newFixture(t *testing.T, mutate ...func(*account.Options)) *fixture {
 		t.Fatalf("townstate.New() error = %v", err)
 	}
 
-	server := httptest.NewServer(api.New(service, characters, games, towns, nil))
+	server := httptest.NewServer(api.New(service, characters, games, towns, nil, reporter))
 	t.Cleanup(server.Close)
 	return &fixture{server: server, db: db, mail: mail, clock: fakeClock, service: service}
+}
+
+type recordingReporter struct {
+	operations []string
+	errs       []error
+}
+
+func (r *recordingReporter) Report(_ context.Context, operation string, err error) {
+	r.operations = append(r.operations, operation)
+	r.errs = append(r.errs, err)
 }
 
 func (f *fixture) post(t *testing.T, path string, payload any, headers map[string]string) (int, http.Header, []byte) {
@@ -494,5 +509,27 @@ func TestSessionGateIsUsableAfterVerificationAndRejectsUnverifiedAccounts(t *tes
 	}
 	if principal.AccountID != accountID {
 		t.Fatalf("principal account = %d, want %d", principal.AccountID, accountID)
+	}
+}
+
+func TestInternalHandlerFailureNotifiesReporter(t *testing.T) {
+	reporter := &recordingReporter{}
+	f := newFixtureWithReporter(t, reporter)
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	status, _, body := f.post(t, "/api/v1/login", map[string]string{
+		"email":    "player@example.com",
+		"password": "password123",
+	}, nil)
+	if status != http.StatusInternalServerError {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if len(reporter.operations) != 1 || reporter.operations[0] != "login" {
+		t.Fatalf("reporter operations = %v", reporter.operations)
+	}
+	if len(reporter.errs) != 1 || reporter.errs[0] == nil {
+		t.Fatalf("reporter errors = %v", reporter.errs)
 	}
 }

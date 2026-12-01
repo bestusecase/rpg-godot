@@ -46,6 +46,11 @@ const (
 	defaultBackupKeyFile   = "/etc/rpg-godot/backup.key"
 	defaultBackupRetention = 30
 	defaultBackupTimeout   = "15m"
+
+	// DefaultAlertStateFile is the shared dedupe/recovery state. Auth and ops
+	// point at the same file so a crash alert raised by systemd can be cleared
+	// by the healthcheck timer.
+	DefaultAlertStateFile = "/var/lib/rpg-godot/alerts.json"
 )
 
 // Environment variable names. They sit beside the service-specific variables

@@ -21,15 +21,21 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	shared "github.com/bestusecase/rpg-godot/services/observability/alert"
+	"github.com/bestusecase/rpg-godot/services/observability/logging"
 )
 
-// Event is the stable notification document.
-type Event struct {
-	Event    string            `json:"event"`
-	Severity string            `json:"severity"`
-	Message  string            `json:"message"`
-	At       time.Time         `json:"at"`
-	Data     map[string]string `json:"data,omitempty"`
+// Event is the shared stable notification document. It is re-exported here so
+// callers of the #116 backup hook keep one contract.
+type Event = shared.Event
+
+// EmailAlerter is the shared email manager's raise/recover surface. Keeping it
+// as an interface lets backup and deploy tests use the fake provider without
+// SMTP.
+type EmailAlerter interface {
+	Raise(ctx context.Context, event Event) (bool, error)
+	Recover(ctx context.Context, fingerprint, message string) (bool, error)
 }
 
 // Notifier delivers an Event to its configured sinks.
@@ -39,6 +45,7 @@ type Notifier struct {
 	Command    []string
 	Client     *http.Client
 	Now        func() time.Time
+	Email      EmailAlerter
 }
 
 // New returns a notifier. A nil writer falls back to stderr, which is journald
@@ -59,6 +66,19 @@ func New(writer io.Writer, webhookURL string, command []string, client *http.Cli
 	}
 }
 
+// NewWithEmail is New plus the shared email/dedupe/recovery manager.
+func NewWithEmail(
+	writer io.Writer,
+	webhookURL string,
+	command []string,
+	client *http.Client,
+	email EmailAlerter,
+) *Notifier {
+	notifier := New(writer, webhookURL, command, client)
+	notifier.Email = email
+	return notifier
+}
+
 // Notify logs the event, then delivers it to every configured sink. A failing
 // sink does not prevent later sinks from running; all failures are reported.
 func (n *Notifier) Notify(ctx context.Context, event Event) error {
@@ -74,6 +94,19 @@ func (n *Notifier) Notify(ctx context.Context, event Event) error {
 	}
 	if event.Severity == "" {
 		event.Severity = "error"
+	}
+	event.Message = logging.Redact(event.Message)
+	event.Service = logging.Redact(event.Service)
+	if len(event.Data) > 0 {
+		data := make(map[string]string, len(event.Data))
+		for key, value := range event.Data {
+			if logging.IsSecretKey(key) {
+				data[key] = "[REDACTED]"
+				continue
+			}
+			data[key] = logging.Redact(value)
+		}
+		event.Data = data
 	}
 	document, err := json.Marshal(event)
 	if err != nil {
@@ -94,6 +127,11 @@ func (n *Notifier) Notify(ctx context.Context, event Event) error {
 	if len(n.Command) > 0 {
 		if err := runCommand(ctx, n.Command, document); err != nil {
 			problems = append(problems, "run alert command: "+err.Error())
+		}
+	}
+	if n.Email != nil {
+		if _, err := n.Email.Raise(ctx, event); err != nil {
+			problems = append(problems, "send alert email: "+err.Error())
 		}
 	}
 	if len(problems) > 0 {

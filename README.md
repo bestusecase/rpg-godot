@@ -11,6 +11,8 @@ An open-world, classless action RPG built in Godot.
 - [Content manifest](docs/CONTENT_MANIFEST.md) — stable IDs, validation, compatibility, and the `.tres` content pack.
 - [Data deploy worker](services/data-deploy/README.md) — pull-only polling, staging, validation, atomic activation, status, and rollback.
 - [Systemd and Caddy deployment](docs/DEPLOYMENT.md) — unit topology, automatic TLS/WSS, operator runbook, and local deployment tests.
+- [Operations runbook](docs/RUNBOOK.md) — VPS provisioning, DNS/TLS, email, secrets, deploy/rollback, backups, incidents, and crash/reboot recovery.
+- [VPS acceptance record](docs/acceptance/VPS_ACCEPTANCE.md) — the live #120 checklist and the per-friend latency, packet-loss, interpolation, combat, death/reconnect, and archive-cap templates.
 - [Ops status and control CLI](services/ops/README.md) — fail-closed player count, health/autosave/migration/content/deploy status, and local service control.
 - [Dedicated server and WSS](docs/NETWORKING.md) — server/client modes, handshake, channels, limits, and the process harness.
 - [Player launcher](docs/LAUNCHER.md) — Go navigation shell, registration/verification commands, local IPC handoff, signed release verification, threat model, and build commands.
@@ -94,6 +96,17 @@ GODOT_BIN="$HOME/.local/bin/godot" ./scripts/integration/run.sh
 
 See [`docs/INTEGRATION.md`](docs/INTEGRATION.md) for the scenario matrix,
 runtime, and the real-versus-faked boundary.
+
+The public-VPS acceptance harness is separate from the CI suite because it reads
+a live deployment:
+
+```sh
+scripts/acceptance/vps.sh --self-test       # no VPS required
+scripts/acceptance/vps.sh --dry-run         # show the live checks
+```
+
+See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) and
+[`docs/acceptance/VPS_ACCEPTANCE.md`](docs/acceptance/VPS_ACCEPTANCE.md).
 
 ## Builds
 

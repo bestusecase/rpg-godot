@@ -11,12 +11,18 @@ on:
       - 'deploy/**'
       - 'tests/deploy/**'
       - 'docs/DEPLOYMENT.md'
+      - 'docs/RUNBOOK.md'
+      - 'docs/acceptance/**'
+      - 'scripts/acceptance/**'
       - '.github/workflows/deploy.yml'
   pull_request:
     paths:
       - 'deploy/**'
       - 'tests/deploy/**'
       - 'docs/DEPLOYMENT.md'
+      - 'docs/RUNBOOK.md'
+      - 'docs/acceptance/**'
+      - 'scripts/acceptance/**'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
@@ -49,7 +55,13 @@ jobs:
 
       - name: Shell syntax
         working-directory: .
-        run: sh -n deploy/install.sh deploy/bin/rpg-godot-healthcheck
+        run: |
+          sh -n deploy/install.sh deploy/bin/rpg-godot-healthcheck
+          bash -n scripts/acceptance/vps.sh
+
+      - name: VPS acceptance harness self-test
+        working-directory: .
+        run: ./scripts/acceptance/vps.sh --self-test
 
       - name: Validate systemd units
         working-directory: .

@@ -1,5 +1,11 @@
 # Systemd and Caddy deployment
 
+For the end-to-end operator procedure — host provisioning, DNS/TLS, email
+sender and domain choices, secret storage and rotation, deploy/rollback
+decisions, backup drills, incidents, and crash/reboot recovery — start with
+[`RUNBOOK.md`](RUNBOOK.md). This document is the configuration reference for
+the units, Caddyfile, installer, and deploy state machine.
+
 This is the operator runbook for the online stack:
 
 - **Caddy** is the only public listener. It obtains and renews certificates
@@ -161,7 +167,7 @@ lifecycles, so probing absent PID files would report a false degradation. The
 health check therefore relies on the live auth health endpoint, the game admin
 socket, the database, and the deploy state — all of which the running services
 publish. To use `ops start/stop/restart` instead of systemd, add a `services`
-map from [`services/ops/README.md`](../../services/ops/README.md) and do not
+map from [`services/ops/README.md`](../services/ops/README.md) and do not
 enable the units.
 
 The ops CLI is the single health authority. It probes the auth health endpoint,
@@ -664,6 +670,30 @@ WSS, content, and launcher paths:
 ```
 
 See [`INTEGRATION.md`](INTEGRATION.md) for the full matrix and CI wiring.
+
+### Acceptance harness for a real VPS
+
+The local tests above never need a public host. The separate acceptance harness
+collects the read-only checks from a real deployment and writes a named
+PASS/FAIL/SKIP report plus JSON:
+
+```sh
+scripts/acceptance/vps.sh --self-test     # no VPS required
+scripts/acceptance/vps.sh --dry-run       # print the planned live checks
+sudo scripts/acceptance/vps.sh \
+  --config /etc/rpg-godot/ops.json \
+  --release-dir /srv/rpg-releases/<tag> \
+  --portal-url https://<portal-host>/health \
+  --game-url https://<game-host>/ \
+  --json-out /var/lib/rpg-godot/acceptance/vps-<tag>.json
+```
+
+It runs `ops status`, the player-count and content-version checks, the deploy
+journal check, the code-deploy confirmation gate, an opt-in occupied-guard
+check, the encrypted backup restore drill, and optional TLS, loopback, and disk
+checks. It does not mutate production by default. The human-observed half is
+recorded in [`acceptance/VPS_ACCEPTANCE.md`](acceptance/VPS_ACCEPTANCE.md); the
+operator procedure is [`RUNBOOK.md`](RUNBOOK.md).
 
 ## Not exposed
 

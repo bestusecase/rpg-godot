@@ -173,7 +173,7 @@ namespace Launcher.Core.Tests
         {
             TestPorts ports = ConfiguredPorts();
             ports.FileSystem.SettingValue = ChosenFolder;
-            ports.Git.NextCloneOutcome = CloneOutcome.Failure("fatal: Could not resolve host");
+            ports.Git.NextCloneOutcome = OperationOutcome.Failure("fatal: Could not resolve host");
             LauncherCore core = CreateCore(ports);
             core.DiscoverGit();
             core.InitializeRepositoryFolder();
@@ -193,7 +193,7 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.SetupNeeded, core.Retry().State);
 
             CancellationTokenSource cancellation = new CancellationTokenSource();
-            ports.Git.NextCloneOutcome = CloneOutcome.Cancellation();
+            ports.Git.NextCloneOutcome = OperationOutcome.Cancellation("Clone canceled.");
             ports.Git.DuringClone = delegate { cancellation.Cancel(); };
             LauncherSnapshot canceled = core.CloneRepository(ChosenFolder, null, cancellation.Token);
             Assert.Equal(LauncherState.SetupNeeded, canceled.State);

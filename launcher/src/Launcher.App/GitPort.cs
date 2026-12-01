@@ -142,23 +142,23 @@ namespace Launcher.App
             }
         }
 
-        public CloneOutcome Clone(
+        public OperationOutcome Clone(
             GitCloneRequest request,
             IProgress<string> progress,
             CancellationToken cancellationToken)
         {
             if (request == null)
             {
-                return CloneOutcome.Failure("No clone request was supplied.");
+                return OperationOutcome.Failure("No clone request was supplied.");
             }
             if (cancellationToken.IsCancellationRequested)
             {
-                return CloneOutcome.Cancellation();
+                return OperationOutcome.Cancellation("Clone canceled.");
             }
             string git = UsableGit();
             if (git == null)
             {
-                return CloneOutcome.Failure("Git was not found on PATH, under Git for Windows, or under GitHub Desktop.");
+                return OperationOutcome.Failure("Git was not found on PATH, under Git for Windows, or under GitHub Desktop.");
             }
 
             string arguments = CloneArguments(request);
@@ -166,26 +166,26 @@ namespace Launcher.App
                 git, arguments, progress, cancellationToken);
             if (result.Canceled)
             {
-                return CloneOutcome.Cancellation();
+                return OperationOutcome.Cancellation("Clone canceled.");
             }
             if (result.Status == GitCommandStatus.StartFailed)
             {
-                return CloneOutcome.Failure("Could not start Git at " + git + ".");
+                return OperationOutcome.Failure("Could not start Git at " + git + ".");
             }
             if (result.Status == GitCommandStatus.Crashed)
             {
-                return CloneOutcome.Failure("git clone could not run: " + result.StandardError);
+                return OperationOutcome.Failure("git clone could not run: " + result.StandardError);
             }
             if (result.Status == GitCommandStatus.TimedOut)
             {
-                return CloneOutcome.Failure(TimeoutMessage("git clone"));
+                return OperationOutcome.Failure(TimeoutMessage("git clone"));
             }
             if (result.ExitCode != 0)
             {
-                return CloneOutcome.Failure(
+                return OperationOutcome.Failure(
                     "git clone failed (exit " + result.ExitCode + "): " + ErrorText(result));
             }
-            return CloneOutcome.Success("Cloned " + request.Destination);
+            return OperationOutcome.Success("Cloned " + request.Destination);
         }
 
         // The only mutating Git operation the launcher offers. It re-checks the

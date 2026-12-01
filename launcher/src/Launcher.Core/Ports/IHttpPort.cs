@@ -8,7 +8,7 @@ namespace Launcher.Core.Ports
     public interface IHttpPort
     {
         string Describe();
-        DownloadOutcome Download(
+        OperationOutcome Download(
             string url,
             string temporaryPath,
             IProgress<string> progress,

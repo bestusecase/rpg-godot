@@ -55,8 +55,8 @@ func insertCharacter(t *testing.T, db *database.DB, accountID int64, name string
 	t.Helper()
 
 	_, err := db.ExecContext(context.Background(),
-		`INSERT INTO living_characters (account_id, name, body_color) VALUES (?, ?, ?)`,
-		accountID, name, "#112233",
+		`INSERT INTO living_characters (account_id, name, name_normalized, body_color) VALUES (?, ?, ?, ?)`,
+		accountID, name, strings.ToLower(name), "#112233",
 	)
 	if err != nil {
 		t.Fatalf("insert character %q: %v", name, err)
@@ -290,8 +290,8 @@ func TestCharacterNameUniquenessIsCaseInsensitive(t *testing.T) {
 	insertCharacter(t, db, firstAccount, "Aragorn")
 
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO living_characters (account_id, name, body_color) VALUES (?, ?, ?)`,
-		secondAccount, "aragorn", "#445566",
+		`INSERT INTO living_characters (account_id, name, name_normalized, body_color) VALUES (?, ?, ?, ?)`,
+		secondAccount, "aragorn", "aragorn", "#445566",
 	)
 	if err == nil {
 		t.Fatal("inserting a case variant of an existing character name succeeded")
@@ -318,8 +318,8 @@ func TestAccountCanOwnAtMostThreeLivingCharacters(t *testing.T) {
 	insertCharacter(t, db, accountID, "Gamma")
 
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO living_characters (account_id, name, body_color) VALUES (?, ?, ?)`,
-		accountID, "Delta", "#778899",
+		`INSERT INTO living_characters (account_id, name, name_normalized, body_color) VALUES (?, ?, ?, ?)`,
+		accountID, "Delta", "delta", "#778899",
 	)
 	if err == nil {
 		t.Fatal("fourth living character was accepted")

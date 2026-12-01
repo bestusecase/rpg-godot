@@ -43,7 +43,7 @@ scene:
 |---|---|
 | Health | 100 |
 | Out-of-combat regen | 10 HP/s after 10 s without dealing or taking damage |
-| Walk / sprint | 5.5 / 8.0 m/s |
+| Walk / sprint | 5.5 / 12.0 m/s |
 | Ground jump | ~1.5 m apex |
 | Air jump | one per airtime, ~1.2 m additional apex |
 | Double jump | ~2.7 m total; resets only on landing |

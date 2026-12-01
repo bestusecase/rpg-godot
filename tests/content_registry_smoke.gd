@@ -416,7 +416,7 @@ func _test_tunables(registry) -> void:
 		)
 		_check(player.max_health == 100.0, "player tunables preserve max health")
 		_check(player.walk_speed == 5.5, "player tunables preserve walk speed")
-		_check(player.sprint_speed == 8.0, "player tunables preserve sprint speed")
+		_check(player.sprint_speed == 12.0, "player tunables preserve sprint speed")
 		_check(player.jump_height == 1.6, "player tunables preserve jump height")
 		_check(player.dodge_max_charges == 2, "player tunables preserve dodge charges")
 		_check(player.vertical_hit_band == 1.2, "player tunables preserve the vertical hit band")

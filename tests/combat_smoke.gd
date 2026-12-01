@@ -1401,7 +1401,7 @@ func _test_sprint_jump() -> void:
 	await _tap("jump")
 	await _wait(0.15)
 	var horizontal := Vector2(player.velocity.x, player.velocity.z).length()
-	_check(horizontal > 6.0, "sprint momentum carries into a jump (%.1f m/s)" % horizontal)
+	_check(horizontal > 11.0, "sprint momentum carries into a jump at the new sprint speed (%.1f m/s)" % horizontal)
 	Input.action_release("move_forward")
 	Input.action_release("dodge")
 	await _wait(1.0)

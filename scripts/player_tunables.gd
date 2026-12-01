@@ -19,7 +19,7 @@ extends Resource
 
 @export_group("Movement")
 @export var walk_speed: float = 5.5
-@export var sprint_speed: float = 8.0
+@export var sprint_speed: float = 12.0
 @export var acceleration: float = 35.0
 @export var air_control: float = 0.4
 @export var air_drag: float = 2.0

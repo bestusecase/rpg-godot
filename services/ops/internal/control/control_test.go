@@ -4,15 +4,33 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/bestusecase/rpg-godot/services/ops/internal/config"
 	"github.com/bestusecase/rpg-godot/services/ops/internal/proc"
 )
+
+// TestHelperProcess is the stubborn child for TestStopForceKills. It ignores
+// SIGTERM and blocks, so a graceful stop must time out and --force must kill
+// it. Using this test binary avoids depending on a shell's signal or child
+// handling.
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("RPG_OPS_STUBBORN_HELPER") != "1" {
+		return
+	}
+	signal.Ignore(syscall.SIGTERM)
+	fmt.Println("stubborn helper ready")
+	for {
+		time.Sleep(time.Hour)
+	}
+}
 
 func TestStartStopRestart(t *testing.T) {
 	dir := t.TempDir()
@@ -77,8 +95,13 @@ func TestStartStopRestart(t *testing.T) {
 
 func TestStopForceKills(t *testing.T) {
 	dir := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	service := config.Service{
-		Command:     []string{"/bin/sh", "-c", "trap '' TERM; sleep 30"},
+		Command:     []string{executable, "-test.run=TestHelperProcess"},
+		Env:         map[string]string{"RPG_OPS_STUBBORN_HELPER": "1"},
 		PIDFile:     filepath.Join(dir, "stubborn.pid"),
 		LogFile:     filepath.Join(dir, "stubborn.log"),
 		StopTimeout: "300ms",

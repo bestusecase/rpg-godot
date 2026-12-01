@@ -42,7 +42,15 @@ func registerCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 		return ExitUsage
 	}
 
-	client, err := auth.New(*authURL)
+	explicitAuth := flagWasSet(flags, "auth-url")
+	_, resolvedURL, cleanup, err := startOfflineAuthIfNeeded(ctx, *authURL, explicitAuth, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	defer cleanup()
+
+	client, err := auth.New(resolvedURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitUsage
@@ -66,8 +74,12 @@ func registerCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	fmt.Fprintln(stdout, "Registration accepted.")
 	if result.Delayed() {
 		fmt.Fprintln(stdout, "Email: delayed. The verification email could not be sent yet.")
-		fmt.Fprintf(stdout, "Retry later with: player-launcher resend --auth-url %s --email %s\n",
-			*authURL, *emailAddress)
+		if explicitAuth {
+			fmt.Fprintf(stdout, "Retry later with: player-launcher resend --auth-url %s --email %s\n",
+				resolvedURL, *emailAddress)
+		} else {
+			fmt.Fprintf(stdout, "Retry later with: player-launcher resend --email %s\n", *emailAddress)
+		}
 		return ExitOK
 	}
 	fmt.Fprintf(stdout, "Email: sent. Check %s for the next step.\n", *emailAddress)
@@ -94,7 +106,15 @@ func verifyCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return ExitUsage
 	}
 
-	client, err := auth.New(*authURL)
+	explicitAuth := flagWasSet(flags, "auth-url")
+	_, resolvedURL, cleanup, err := startOfflineAuthIfNeeded(ctx, *authURL, explicitAuth, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	defer cleanup()
+
+	client, err := auth.New(resolvedURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitUsage
@@ -127,7 +147,15 @@ func resendCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return ExitUsage
 	}
 
-	client, err := auth.New(*authURL)
+	explicitAuth := flagWasSet(flags, "auth-url")
+	_, resolvedURL, cleanup, err := startOfflineAuthIfNeeded(ctx, *authURL, explicitAuth, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	defer cleanup()
+
+	client, err := auth.New(resolvedURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitUsage
@@ -167,7 +195,15 @@ func forgotPasswordCommand(ctx context.Context, args []string, stdout, stderr io
 		return ExitUsage
 	}
 
-	client, err := auth.New(*authURL)
+	explicitAuth := flagWasSet(flags, "auth-url")
+	_, resolvedURL, cleanup, err := startOfflineAuthIfNeeded(ctx, *authURL, explicitAuth, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	defer cleanup()
+
+	client, err := auth.New(resolvedURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitUsage
@@ -208,7 +244,15 @@ func resetPasswordCommand(ctx context.Context, args []string, stdin io.Reader, s
 		return ExitUsage
 	}
 
-	client, err := auth.New(*authURL)
+	explicitAuth := flagWasSet(flags, "auth-url")
+	_, resolvedURL, cleanup, err := startOfflineAuthIfNeeded(ctx, *authURL, explicitAuth, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	defer cleanup()
+
+	client, err := auth.New(resolvedURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitUsage
@@ -256,7 +300,15 @@ func loginCommand(ctx context.Context, args []string, options Options, stdout, s
 		return ExitUsage
 	}
 
-	client, err := auth.New(*authURL)
+	explicitAuth := flagWasSet(flags, "auth-url")
+	_, resolvedURL, cleanup, err := startOfflineAuthIfNeeded(ctx, *authURL, explicitAuth, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	defer cleanup()
+
+	client, err := auth.New(resolvedURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitUsage
@@ -276,14 +328,14 @@ func loginCommand(ctx context.Context, args []string, options Options, stdout, s
 		return reportLoginFailure(stderr, err)
 	}
 
-	path, err := resolveSessionPath(*sessionFile)
+	path, err := resolveLoginSessionPath(*sessionFile, !explicitAuth)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitError
 	}
 	if err := session.Save(path, session.Session{
 		Version:   session.Version,
-		AuthURL:   *authURL,
+		AuthURL:   resolvedURL,
 		Token:     result.Token,
 		ExpiresAt: result.ExpiresAt.Unix(),
 		AccountID: result.AccountID,
@@ -299,6 +351,12 @@ func loginCommand(ctx context.Context, args []string, options Options, stdout, s
 	fmt.Fprintln(stdout, "Login successful.")
 	fmt.Fprintf(stdout, "Session expires at %s.\n", result.ExpiresAt.UTC().Format(time.RFC3339))
 
+	if *rememberPassword && !explicitAuth {
+		fmt.Fprintln(stdout, "Remembered passwords are only stored for online sign-in; offline login did not save one.")
+		fmt.Fprintln(stdout, "The isolated offline session file is enough to start offline play.")
+		return ExitOK
+	}
+
 	if *rememberPassword {
 		email := result.Email
 		if strings.TrimSpace(email) == "" {
@@ -306,7 +364,7 @@ func loginCommand(ctx context.Context, args []string, options Options, stdout, s
 		}
 		if err := options.CredentialStore.Save(ctx, credential.Credential{
 			Email:    email,
-			AuthURL:  *authURL,
+			AuthURL:  resolvedURL,
 			Password: plaintext,
 		}); err != nil {
 			fmt.Fprintf(stderr, "player-launcher: login succeeded but the password was not remembered: %v\n", err)
@@ -317,8 +375,13 @@ func loginCommand(ctx context.Context, args []string, options Options, stdout, s
 		return ExitOK
 	}
 
-	// Opting out is explicit: a login without --remember-password disables
-	// remembering, so remove any older saved credential.
+	if !explicitAuth {
+		fmt.Fprintln(stdout, "Offline login saved to the isolated offline session file.")
+		return ExitOK
+	}
+
+	// Opting out is explicit: an online login without --remember-password
+	// disables remembering, so remove any older saved credential.
 	if err := forgetRememberedPassword(ctx, options.CredentialStore); err != nil {
 		fmt.Fprintf(stderr, "player-launcher: login succeeded but the saved password could not be removed: %v\n", err)
 	}
@@ -393,7 +456,7 @@ func logoutCommand(ctx context.Context, args []string, options Options, stdout, 
 		return ExitUsage
 	}
 
-	path, err := resolveSessionPath(*sessionFile)
+	path, err := resolveLocalSessionPath(*sessionFile)
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitError
@@ -410,6 +473,15 @@ func logoutCommand(ctx context.Context, args []string, options Options, stdout, 
 	if err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 		return ExitError
+	}
+
+	localAuth, err := ensureOfflineAuthForSession(ctx, saved.AuthURL, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+	if localAuth != nil {
+		defer localAuth.Close()
 	}
 
 	client, err := auth.New(saved.AuthURL)

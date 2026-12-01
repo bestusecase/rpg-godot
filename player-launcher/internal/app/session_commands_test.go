@@ -296,7 +296,7 @@ func TestRunOnlineClearsAnExpiredSavedSession(t *testing.T) {
 	}
 }
 
-func TestRunOfflineDoesNotRequireASession(t *testing.T) {
+func TestRunOfflineRequiresAnOfflineSession(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := MainWithOptions(nil, []string{
 		"run",
@@ -304,15 +304,16 @@ func TestRunOfflineDoesNotRequireASession(t *testing.T) {
 		"--game=",
 		"--mode", "offline",
 		"--session-file", filepath.Join(t.TempDir(), "missing.json"),
+		"--offline-data-dir", t.TempDir(),
 	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 	if code != ExitError {
 		t.Fatalf("exit = %d, want %d", code, ExitError)
 	}
-	if strings.Contains(stderr.String(), "login required") {
-		t.Fatalf("offline run asked for a session: %q", stderr.String())
+	if !strings.Contains(stderr.String(), "login required") {
+		t.Fatalf("stderr = %q, want an offline login prompt", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "start godot") {
-		t.Fatalf("stderr = %q, want the executable failure", stderr.String())
+	if !strings.Contains(stderr.String(), "player-launcher login") {
+		t.Fatalf("stderr = %q, want a login hint", stderr.String())
 	}
 }
 

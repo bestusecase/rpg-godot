@@ -230,8 +230,9 @@ old session stays active; the player must log out first or wait for the absolute
 
 `POST /api/v1/logout` with `Authorization: Bearer <session-token>`.
 
-Logout revokes the presented session and is idempotent. Missing, unknown,
-expired, and already-revoked tokens all receive the same HTTP 200
+Logout revokes the presented session and any outstanding unused game handoff
+tokens for that session. It is idempotent. Missing, unknown, expired, and
+already-revoked tokens all receive the same HTTP 200
 `{"status":"logged_out"}` response, so the endpoint does not reveal token
 validity.
 
@@ -282,19 +283,24 @@ account identity once:
 }
 ```
 
-Consumption checks the game token's own expiry and single-use state but not the
-account session's current validity. An already-connected game therefore keeps
-its handoff when the 24-hour session expires. After expiry `Authenticate`, the
-session endpoint, and a new game-token request all fail, so a reconnect requires
-a fresh login. Reusing a game token returns generic HTTP 401
+Consumption checks the game token's own expiry, single-use state, and explicit
+revocation, but not the account session's current validity. An already-connected
+game therefore keeps its handoff when the 24-hour session expires. After expiry
+`Authenticate`, the session endpoint, and a new game-token request all fail, so
+a reconnect requires a fresh login. Explicit logout is different: it revokes
+unused game tokens for that session, while already-consumed tokens and session
+expiry do not. Reusing or consuming a revoked token returns generic HTTP 401
 `{"status":"invalid_game_token"}`.
 
 ### Errors and rate limits
 
-Invalid join code returns 403. Invalid email or password length returns 400.
-Malformed JSON returns 400. Rate limiting returns 429 with `Retry-After`.
-Internal errors return 500 with a generic message; the cause goes to the
-structured log without request bodies or secrets.
+For registration, verification, and resend, an invalid join code returns 403
+and an invalid email or password length returns 400. Login is deliberately
+different: every credential failure, including a malformed address or a wrong
+password, returns the same generic 401 `invalid_credentials` body. Malformed
+JSON returns 400. Rate limiting returns 429 with `Retry-After`. Internal errors
+return 500 with a generic message; the cause goes to the structured log without
+request bodies or secrets.
 
 Fixed-window limits use the injected clock seam and are per process:
 
@@ -337,18 +343,19 @@ share:
 - `ValidateSession(token)` joins the session to its account and returns the
   principal plus absolute expiry. `Authenticate(token)` returns just the
   principal. Both reject unknown, revoked, expired, or **unverified** accounts.
-- `Logout(token)` revokes the row and is a no-op for unknown or already-revoked
-  tokens.
+- `Logout(token)` revokes the session and its outstanding unused game tokens.
+  It is a no-op for unknown or already-revoked session tokens.
 - `IssueGameToken(sessionToken)` validates the session and issues a 60-second
-  single-use hashed token. `ConsumeGameToken(token)` consumes it once and
-  returns the bound account/session principal.
+  single-use hashed token. `ConsumeGameToken(token)` consumes it once, rejects
+  used/expired/revoked tokens, and returns the bound account/session principal
+  without re-checking session expiry.
 
 Character HTTP handlers in the later ticket must call `Authenticate` (directly
 or through a small middleware) before loading or mutating characters. The game
 handshake uses `ConsumeGameToken`. The tests prove an unverified account cannot
 receive a session, a session row injected for an unverified account cannot pass
-the gate, and an already-issued game token still works after the account session
-expires.
+the gate, explicit logout revokes an unused game token, and session expiry alone
+does not revoke one that was already issued.
 
 ## Migrations and cross-process rules
 
@@ -392,7 +399,7 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 | `accounts` | Case-insensitive unique email, password hash, verification time |
 | `email_tokens` | Hashed, single-use verification/reset tokens with expiry |
 | `sessions` | Hashed opaque tokens, expiry enforced by the session handler (initial policy 24 hours), one unrevoked session per account |
-| `game_handoff_tokens` | Hashed, single-use 60-second game tokens bound to an account/session |
+| `game_handoff_tokens` | Hashed, single-use, revocable 60-second game tokens bound to an account/session |
 | `living_characters` | Up to three per account, case-insensitive unique name, saved state |
 | `dead_characters` | Public archive of name and death time, capped at 50 |
 | `world_state` | Transactional key/value state such as the town respawn deadline |
@@ -433,5 +440,6 @@ Login coverage includes generic 401 responses for unknown, wrong-password, and
 unverified accounts (with an observed password-verification call on the unknown
 path), the 409 `already_online` second login, hashed 24-hour session rows,
 idempotent non-disclosing logout, session validation, per-IP and per-account
-login limits with `Retry-After`, hashed single-use 60-second game tokens, and the
-active-game-survives-session-expiry rule.
+login limits with `Retry-After`, hashed single-use 60-second game tokens, logout
+revoking unused game tokens, and the active-game-survives-session-expiry rule
+(with the contrast that only explicit logout revokes an unused token).

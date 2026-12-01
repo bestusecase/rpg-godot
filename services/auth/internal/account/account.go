@@ -616,9 +616,10 @@ func (s *Service) Login(ctx context.Context, request LoginRequest) (LoginResult,
 	}, nil
 }
 
-// Logout revokes the presented session. Unknown, expired, and already-revoked
-// tokens are a successful no-op so the caller cannot learn whether a token was
-// valid.
+// Logout revokes the presented session and its outstanding unused game tokens.
+// Unknown, expired, and already-revoked session tokens are a successful no-op so
+// the caller cannot learn whether a token was valid. Session expiry deliberately
+// does not revoke game tokens; only explicit logout does.
 func (s *Service) Logout(ctx context.Context, token string) error {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -626,13 +627,42 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	}
 
 	nowText := timestamp(s.clock.Now())
-	if _, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin logout: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var sessionID int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM sessions WHERE token_hash = ?`, hashToken(token),
+	).Scan(&sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read logout session: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE sessions
-		SET revoked_at = ?
-		WHERE token_hash = ? AND revoked_at IS NULL`,
-		nowText, hashToken(token),
+		SET revoked_at = COALESCE(revoked_at, ?)
+		WHERE id = ?`,
+		nowText, sessionID,
 	); err != nil {
 		return fmt.Errorf("revoke session: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE game_handoff_tokens
+		SET revoked_at = ?
+		WHERE session_id = ? AND used_at IS NULL AND revoked_at IS NULL`,
+		nowText, sessionID,
+	); err != nil {
+		return fmt.Errorf("revoke session game tokens: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit logout: %w", err)
 	}
 	return nil
 }
@@ -727,22 +757,42 @@ func (s *Service) IssueGameToken(ctx context.Context, sessionToken string) (Game
 	}
 	expiresAt := now.Add(GameTokenTTL)
 
-	if _, err := s.db.ExecContext(ctx, `
+	// Insert only while the session is still unrevoked and unexpired. This
+	// closes the race where an explicit logout between validation and insert
+	// could otherwise leave a fresh unused token. SQLite serializes the write:
+	// either logout sees and revokes this token, or this insert observes the
+	// revoked session and creates nothing.
+	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO game_handoff_tokens
 			(account_id, session_id, token_hash, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?)`,
-		info.AccountID, info.SessionID, hashToken(rawToken), timestamp(now), timestamp(expiresAt),
-	); err != nil {
+		SELECT s.account_id, s.id, ?, ?, ?
+		FROM sessions AS s
+		JOIN accounts AS a ON a.id = s.account_id
+		WHERE s.id = ? AND s.account_id = ?
+		  AND s.revoked_at IS NULL AND s.expires_at > ?
+		  AND a.email_verified_at IS NOT NULL`,
+		hashToken(rawToken), timestamp(now), timestamp(expiresAt),
+		info.SessionID, info.AccountID, timestamp(now),
+	)
+	if err != nil {
 		return GameToken{}, fmt.Errorf("create game token: %w", err)
+	}
+	created, err := result.RowsAffected()
+	if err != nil {
+		return GameToken{}, fmt.Errorf("create game token: %w", err)
+	}
+	if created != 1 {
+		return GameToken{}, ErrInvalidSession
 	}
 
 	return GameToken{Token: rawToken, ExpiresAt: expiresAt.UTC()}, nil
 }
 
 // ConsumeGameToken atomically validates and consumes a game handoff token. A
-// second use, an expired token, or an unknown token returns ErrInvalidGameToken.
-// The account session is deliberately not re-checked: an active game keeps its
-// already-issued handoff after the 24-hour session expires.
+// second use, an expired token, an explicitly revoked token, or an unknown token
+// returns ErrInvalidGameToken. The account session is deliberately not
+// re-checked: an active game keeps its already-issued handoff after the 24-hour
+// session expires. Explicit logout revokes unused tokens separately.
 func (s *Service) ConsumeGameToken(ctx context.Context, token string) (Principal, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -759,7 +809,7 @@ func (s *Service) ConsumeGameToken(ctx context.Context, token string) (Principal
 	result, err := tx.ExecContext(ctx, `
 		UPDATE game_handoff_tokens
 		SET used_at = ?
-		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`,
+		WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
 		nowText, hashToken(token), nowText,
 	)
 	if err != nil {

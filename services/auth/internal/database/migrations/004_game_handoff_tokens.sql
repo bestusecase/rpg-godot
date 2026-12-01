@@ -7,8 +7,13 @@
 -- session expiry: an already-connected game keeps running when its 24-hour
 -- session ages out. A reconnect must obtain a new session first.
 --
+-- Explicit logout is different: it revokes unused game tokens for that session
+-- so a token that has not reached the game cannot be used after the player
+-- signs out. Already-consumed tokens are unaffected because they already
+-- belong to a connected game.
+--
 -- Tokens are stored only as SHA-256 hashes. The service checks expiry and marks
--- used_at in the same conditional update that consumes a token.
+-- used_at or revoked_at in the same conditional update that consumes a token.
 
 CREATE TABLE game_handoff_tokens (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -18,6 +23,7 @@ CREATE TABLE game_handoff_tokens (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     expires_at TEXT NOT NULL,
     used_at    TEXT,
+    revoked_at TEXT,
     CHECK (expires_at > created_at)
 ) STRICT;
 
@@ -27,7 +33,7 @@ CREATE INDEX game_handoff_tokens_session_idx
 CREATE INDEX game_handoff_tokens_account_idx
     ON game_handoff_tokens(account_id, expires_at);
 
--- Cleanup and expiry sweeps only need unused rows.
+-- Cleanup and expiry sweeps only need live unused rows.
 CREATE INDEX game_handoff_tokens_expiry_idx
     ON game_handoff_tokens(expires_at)
-    WHERE used_at IS NULL;
+    WHERE used_at IS NULL AND revoked_at IS NULL;

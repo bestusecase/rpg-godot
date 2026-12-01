@@ -191,6 +191,13 @@ only that the launcher started this process. The separate `game_token` in the
 descriptor is the auth-service credential that the game handshake consumes
 once; it is never sent in `HELLO` and is not the account password.
 
+After the local HELLO succeeds, `HandoffBootstrap` retains both game-token
+values. When `--launcher-mode=online` is present it refuses to start if the game
+token is empty or its expiry is not in the future, and exits nonzero. Offline
+mode accepts a descriptor with no game token. Explicit account logout revokes
+unused game tokens, while session expiry does not interrupt a token that was
+already issued to an active game.
+
 ## Running the launcher
 
 ```sh
@@ -297,8 +304,10 @@ The Godot-side stub has a self-contained headless smoke test. It starts a fake
 godot --headless --path . res://tests/handoff_smoke.tscn
 ```
 
-It covers a missing descriptor, an expired descriptor, a wrong token, and a
-valid token, prints named `PASS`/`FAIL` lines, and exits nonzero on failure.
+It covers a missing descriptor, an expired descriptor, a wrong token, a valid
+token, game-token exposure, and online bootstrap rejection of a missing or
+expired game token while offline still succeeds without one. It prints named
+`PASS`/`FAIL` lines and exits nonzero on failure.
 
 CI is `.github/workflows/player-launcher.yml`: Ubuntu and Windows matrix,
 Go 1.27.x, vet, tests, native build, headless `--self-test`, and artifact

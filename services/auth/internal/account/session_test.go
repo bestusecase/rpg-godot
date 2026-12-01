@@ -180,6 +180,66 @@ func TestExpiredSessionDoesNotBlockLoginWhenTheFakeClockIsAheadOfWallTime(t *tes
 	}
 }
 
+func TestLogoutRevokesUnusedGameTokensButSessionExpiryDoesNot(t *testing.T) {
+	f := newFixture(t)
+	f.registerVerified(t, "logout-tokens@example.com")
+
+	login, err := f.service.Login(context.Background(), account.LoginRequest{
+		Email:    "logout-tokens@example.com",
+		Password: "correct horse battery staple",
+		ClientIP: "203.0.113.60",
+	})
+	if err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+
+	first, err := f.service.IssueGameToken(context.Background(), login.Token)
+	if err != nil {
+		t.Fatalf("IssueGameToken(first) error = %v", err)
+	}
+	second, err := f.service.IssueGameToken(context.Background(), login.Token)
+	if err != nil {
+		t.Fatalf("IssueGameToken(second) error = %v", err)
+	}
+
+	if err := f.service.Logout(context.Background(), login.Token); err != nil {
+		t.Fatalf("Logout() error = %v", err)
+	}
+	for name, gameToken := range map[string]string{"first": first.Token, "second": second.Token} {
+		if _, err := f.service.ConsumeGameToken(context.Background(), gameToken); !errors.Is(err, account.ErrInvalidGameToken) {
+			t.Fatalf("ConsumeGameToken(%s after logout) error = %v, want ErrInvalidGameToken", name, err)
+		}
+	}
+	if _, err := f.service.IssueGameToken(context.Background(), login.Token); !errors.Is(err, account.ErrInvalidSession) {
+		t.Fatalf("IssueGameToken(after logout) error = %v, want ErrInvalidSession", err)
+	}
+
+	// A fresh session can still issue a token. Advancing past session expiry
+	// must not revoke it, because only explicit logout does that.
+	reconnected, err := f.service.Login(context.Background(), account.LoginRequest{
+		Email:    "logout-tokens@example.com",
+		Password: "correct horse battery staple",
+		ClientIP: "203.0.113.61",
+	})
+	if err != nil {
+		t.Fatalf("reconnect Login() error = %v", err)
+	}
+	f.clock.Advance(account.SessionTTL - 30*time.Second)
+	expiring, err := f.service.IssueGameToken(context.Background(), reconnected.Token)
+	if err != nil {
+		t.Fatalf("IssueGameToken(before expiry) error = %v", err)
+	}
+	f.clock.Advance(40 * time.Second)
+
+	principal, err := f.service.ConsumeGameToken(context.Background(), expiring.Token)
+	if err != nil {
+		t.Fatalf("ConsumeGameToken(after session expiry) error = %v", err)
+	}
+	if principal.Email != "logout-tokens@example.com" {
+		t.Fatalf("consumed principal = %+v", principal)
+	}
+}
+
 func TestGameHandoffTokenIsSingleUseAndSurvivesSessionExpiry(t *testing.T) {
 	f := newFixture(t)
 	f.registerVerified(t, "player@example.com")

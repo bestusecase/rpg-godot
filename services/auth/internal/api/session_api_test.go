@@ -291,6 +291,55 @@ func TestLogoutIsIdempotentAndDoesNotDiscloseTokenValidity(t *testing.T) {
 	}
 }
 
+func TestLogoutRevokesUnusedGameTokensButSessionExpiryDoesNot(t *testing.T) {
+	f := newFixture(t)
+	f.registerVerified(t, "player@example.com")
+
+	status, _, body := f.login(t, "player@example.com", testPassword, "203.0.113.15")
+	if status != http.StatusOK {
+		t.Fatalf("login status = %d (body %s)", status, body)
+	}
+	sessionToken := decodeBody(t, body)["token"].(string)
+
+	status, _, body = f.authedPost(t, "/api/v1/game-token", sessionToken, map[string]string{})
+	if status != http.StatusOK {
+		t.Fatalf("game token status = %d (body %s)", status, body)
+	}
+	loggedOutGameToken := decodeBody(t, body)["token"].(string)
+
+	status, _, body = f.authedPost(t, "/api/v1/logout", sessionToken, map[string]string{})
+	if status != http.StatusOK {
+		t.Fatalf("logout status = %d (body %s)", status, body)
+	}
+	status, _, body = f.post(t, "/api/v1/game-token/consume", map[string]string{"token": loggedOutGameToken}, nil)
+	if status != http.StatusUnauthorized || decodeBody(t, body)["status"] != "invalid_game_token" {
+		t.Fatalf("consume after logout = %d %s, want a generic 401", status, body)
+	}
+
+	// Reconnect and issue a token shortly before session expiry. Session expiry
+	// alone must leave that token usable for its own lifetime.
+	status, _, body = f.login(t, "player@example.com", testPassword, "203.0.113.16")
+	if status != http.StatusOK {
+		t.Fatalf("reconnect login status = %d (body %s)", status, body)
+	}
+	reconnectedToken := decodeBody(t, body)["token"].(string)
+	f.clock.Advance(account.SessionTTL - 30*time.Second)
+	status, _, body = f.authedPost(t, "/api/v1/game-token", reconnectedToken, map[string]string{})
+	if status != http.StatusOK {
+		t.Fatalf("game token before expiry status = %d (body %s)", status, body)
+	}
+	expiringGameToken := decodeBody(t, body)["token"].(string)
+	f.clock.Advance(40 * time.Second)
+
+	status, _, body = f.post(t, "/api/v1/game-token/consume", map[string]string{"token": expiringGameToken}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("consume after session expiry = %d (body %s), want success", status, body)
+	}
+	if decodeBody(t, body)["email"] != "player@example.com" {
+		t.Fatalf("consume response = %s", body)
+	}
+}
+
 func TestLoginRateLimitsPerIPAndPerAccount(t *testing.T) {
 	loginLimits := account.DefaultLimits()
 	loginLimits.LoginWindow = 2 * time.Minute

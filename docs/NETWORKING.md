@@ -137,7 +137,7 @@ An actor record carries:
 | --- | --- |
 | `actor_id` | Stable registry identity. Never a node path or instance ID. |
 | `kind` | `player`, `enemy`, `arrow`, or `storm`. |
-| `content_id` | Stable validated content ID: player/enemy tunables (`player_default`, `grunt`, `brute`), or the firing weapon/skill ID for projectiles and storms. |
+| `content_id` | Stable validated content ID: player/enemy tunables (`player_default`, `grunt`, `brute`, `dagger`, `archer`, `summoner`), or the firing weapon/skill/attack ID for projectiles and storms (`archer_arrow` for enemy arrows, `summoner_orb` for summoner orbs). |
 | `pos`, `vel` | Authoritative position and velocity, rounded to 0.01. |
 | `target` | Server interpolation target: `pos + vel * 0.1 s`. |
 | `alive`, `state` | Lowercase runtime state (`normal`, `dodge`, `skill`, `dead`, `idle`, `chase`, `windup`, `active`, `recover`, `stun`, `carried`, `return`, `flying`). |
@@ -152,7 +152,7 @@ reliable full-world message to the joining client:
 ```json
 {"t":"world_state","ch":"reliable","seq":42,"tick":3000,
  "players":[{"slot":2,"actor_id":18,"pos":[...],"health":100.0,"alive":true}],
- "actors":[...],"enemies_alive":13,"ended":false}
+ "actors":[...],"enemies_alive":15,"ended":false}
 ```
 
 `seq` is the current snapshot sequence. The client replaces its actor set from

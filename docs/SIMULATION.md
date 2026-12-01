@@ -27,10 +27,17 @@ reloads a scene. It emits `run_ended(outcome, title, color)` and
   A headless server sets `local_control` to false: camera capture, mouse
   actions, movement, jump, dodge, attack, and skill inputs are all disabled.
   The body still ticks gravity, collisions, cooldowns, and regeneration.
-- `spawn_enemy(name, position, brute)` creates a grunt or brute from the shared
-  scene and resolves its stats, awareness timings, and archetype presentation
-  from the validated `grunt` or `brute` stable ID. Brute stats no longer live as
-  inline scene overrides or a hard-coded simulation profile.
+- `spawn_enemy(name, position, tunables_id)` creates any enemy archetype from
+  the shared scene and resolves its stats, awareness timings, behaviour, and
+  presentation from the validated stable ID (`grunt` by default, plus `brute`,
+  `dagger`, `archer`, and `summoner`). Placed enemies and summoner minions use
+  this same path, so spawn signals, death tracking, replication, slot
+  bookkeeping, and the remaining-enemy count stay uniform. Archetype stats no
+  longer live as inline scene overrides or hard-coded simulation profiles.
+- A summoner raises `summon_requested` only while engaged and below its own
+  living-minion cap. The simulation assigns a unique monotonic name, snaps the
+  spawn to the navmesh, spawns through `spawn_enemy`, and makes the new dagger
+  minion chase immediately. Reset clears those summons with every other actor.
 - The simulation loads the checked-in pack through the same validator as the
   deploy worker, server, and client. If validation fails, no actor spawns from
   guessed defaults and the validation errors are logged.

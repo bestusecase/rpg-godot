@@ -71,8 +71,8 @@ const ENEMY_POSITIVE_FIELDS: Array[String] = [
 	"gravity",
 	"aggro_radius",
 	"give_up_time",
-	"leash_radius",
 	"vertical_hit_band",
+	"preferred_range",
 	"body_height",
 	"body_radius",
 ]
@@ -82,6 +82,7 @@ const ENEMY_NON_NEGATIVE_FIELDS: Array[String] = [
 	"active_time",
 	"recovery_time",
 	"return_tolerance",
+	"summon_interval",
 	"weapon_length",
 	"carried_release_stun",
 ]
@@ -519,6 +520,26 @@ func _validate_enemy_tunables(entry: Dictionary, errors: Array[String]) -> void:
 	for field in ENEMY_NON_NEGATIVE_FIELDS:
 		_validate_non_negative(float(tunables.get(field)), field, label, errors)
 
+	_validate_enum(
+		int(tunables.behavior),
+		0,
+		int(EnemyTunables.Behavior.SUMMONER),
+		"behavior",
+		label,
+		errors
+	)
+	_validate_enum(
+		int(tunables.weapon_kind),
+		0,
+		int(EnemyTunables.WeaponKind.STAFF),
+		"weapon_kind",
+		label,
+		errors
+	)
+	if tunables.max_summons < 0:
+		errors.append(
+			"%s: max_summons must be >= 0 (got %d)" % [label, tunables.max_summons]
+		)
 	_validate_color(tunables.body_color, "body_color", label, errors)
 
 

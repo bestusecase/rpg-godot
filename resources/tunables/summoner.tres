@@ -1,0 +1,33 @@
+[gd_resource type="Resource" script_class="EnemyTunables" format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy_tunables.gd" id="1_enemy"]
+
+[resource]
+script = ExtResource("1_enemy")
+id = &"summoner"
+max_health = 150.0
+move_speed = 6.5
+damage = 8.0
+attack_range = 18.0
+windup_time = 0.55
+active_time = 0.15
+recovery_time = 0.4
+attack_interval = 1.5
+gravity = 22.0
+aggro_radius = 10.0
+give_up_time = 3.0
+vertical_hit_band = 1.2
+return_tolerance = 0.6
+behavior = 2
+preferred_range = 12.0
+summon_interval = 5.0
+max_summons = 4
+is_brute = false
+light_stun_immune = false
+body_height = 1.7
+body_radius = 0.4
+body_color = Color(0.54, 0.30, 0.76, 1)
+weapon_kind = 4
+weapon_length = 1.5
+wear_hat = true
+carried_release_stun = 0.8

@@ -31,6 +31,10 @@ const CONTENT_MANIFEST := "res://content/manifest.json"
 const PLAYER_TUNABLES_ID := "player_default"
 const GRUNT_TUNABLES_ID := "grunt"
 const BRUTE_TUNABLES_ID := "brute"
+const DAGGER_TUNABLES_ID := "dagger"
+const ARCHER_TUNABLES_ID := "archer"
+const SUMMONER_TUNABLES_ID := "summoner"
+const SUMMON_SIDE_OFFSET := 1.2
 
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
@@ -52,6 +56,10 @@ var enemies_alive := 0
 var ended := false
 var run_outcome := ""
 var simulation_ticks := 0
+
+## Summoned minions are named monotonically within a run so a freed slot can
+## never reuse a name. A reset starts a fresh run and counter.
+var _summon_serial := 0
 
 
 func _ready() -> void:
@@ -88,6 +96,12 @@ func _load_content() -> bool:
 		missing.append(GRUNT_TUNABLES_ID)
 	if registry.get_enemy_tunables(BRUTE_TUNABLES_ID) == null:
 		missing.append(BRUTE_TUNABLES_ID)
+	if registry.get_enemy_tunables(DAGGER_TUNABLES_ID) == null:
+		missing.append(DAGGER_TUNABLES_ID)
+	if registry.get_enemy_tunables(ARCHER_TUNABLES_ID) == null:
+		missing.append(ARCHER_TUNABLES_ID)
+	if registry.get_enemy_tunables(SUMMONER_TUNABLES_ID) == null:
+		missing.append(SUMMONER_TUNABLES_ID)
 	if not missing.is_empty():
 		content_error = "missing required tunables: %s" % ", ".join(PackedStringArray(missing))
 		return false
@@ -220,17 +234,20 @@ func despawn_player_slot(slot_id: int) -> void:
 	player_removed.emit(body)
 
 
-## Creates one enemy slot from the shared enemy scene. Grunts and brutes resolve
-## their combat stats, awareness timings, and archetype body from stable-ID
-## content instead of a hard-coded profile in the simulation.
-func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> EnemyCharacter:
+## Creates one enemy slot from the shared enemy scene. Every archetype resolves
+## its combat stats, awareness timings, behaviour, and body from a stable content
+## ID instead of a hard-coded profile. Placed and summoned enemies share this
+## path, so spawn signals, death tracking, replication, and clear counting stay
+## uniform.
+func spawn_enemy(
+	node_name: String, spawn_position: Vector3, tunables_id: String = GRUNT_TUNABLES_ID
+) -> EnemyCharacter:
 	if enemy_slots.has(node_name):
 		push_error("Enemy slot %s already exists" % node_name)
 		return enemy_slots[node_name]
 	if content == null:
 		push_error("Enemy slot %s needs a validated content pack" % node_name)
 		return null
-	var tunables_id := BRUTE_TUNABLES_ID if brute else GRUNT_TUNABLES_ID
 	var tunables: EnemyTunables = content.get_enemy_tunables(tunables_id)
 	if tunables == null:
 		push_error("Enemy slot %s is missing tunables '%s'" % [node_name, tunables_id])
@@ -244,6 +261,8 @@ func spawn_enemy(node_name: String, spawn_position: Vector3, brute := false) -> 
 	enemies.append(body)
 	enemies_alive += 1
 	body.died.connect(_on_enemy_died.bind(body))
+	if body.behavior == EnemyTunables.Behavior.SUMMONER:
+		body.summon_requested.connect(_on_summon_requested)
 	enemy_spawned.emit(body)
 	enemies_changed.emit(enemies_alive)
 	return body
@@ -270,6 +289,7 @@ func reset() -> void:
 	ended = false
 	run_outcome = ""
 	simulation_ticks = 0
+	_summon_serial = 0
 	_layout_spawns()
 	_capture_posts()
 	run_reset.emit()
@@ -346,6 +366,44 @@ func _on_player_hit_landed(kind: String) -> void:
 
 func _on_player_hurt() -> void:
 	player_hurt.emit()
+
+
+## A summoner asks the world for a minion. The simulation owns the unique name
+## and snaps the spawn to the baked navmesh; the summoner owns its own cap and
+## has already checked it before emitting.
+func _on_summon_requested(summoner: EnemyCharacter) -> void:
+	if ended or not is_instance_valid(summoner) or not summoner.is_alive():
+		return
+	if not summoner.can_summon_more():
+		return
+	var living_players := get_living_players()
+	if living_players.is_empty():
+		return
+	var target_player: PlayerCharacter = living_players[0]
+
+	var to_target := target_player.global_position - summoner.global_position
+	to_target.y = 0.0
+	var side := Vector3(-to_target.z, 0.0, to_target.x)
+	if side.length_squared() < 0.0001:
+		side = Vector3.RIGHT
+	side = side.normalized()
+	var spawn_position := summoner.global_position + side * SUMMON_SIDE_OFFSET
+
+	var map := get_world_3d().navigation_map
+	if NavigationServer3D.map_get_iteration_id(map) > 0:
+		spawn_position = NavigationServer3D.map_get_closest_point(map, spawn_position)
+	spawn_position.y += 0.05
+
+	var minion_name := ""
+	while minion_name.is_empty() or enemy_slots.has(minion_name):
+		_summon_serial += 1
+		minion_name = "SummonedDagger%d" % _summon_serial
+
+	var minion := spawn_enemy(minion_name, spawn_position, DAGGER_TUNABLES_ID)
+	if minion == null:
+		return
+	minion.force_aggro_on(target_player)
+	summoner.register_summoned_minion(minion)
 
 
 func _on_enemy_died(enemy: EnemyCharacter) -> void:

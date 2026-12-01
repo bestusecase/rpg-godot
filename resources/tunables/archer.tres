@@ -1,0 +1,31 @@
+[gd_resource type="Resource" script_class="EnemyTunables" format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy_tunables.gd" id="1_enemy"]
+
+[resource]
+script = ExtResource("1_enemy")
+id = &"archer"
+max_health = 55.0
+move_speed = 4.2
+damage = 14.0
+attack_range = 14.0
+windup_time = 0.65
+active_time = 0.1
+recovery_time = 0.45
+attack_interval = 1.8
+gravity = 22.0
+aggro_radius = 10.0
+give_up_time = 3.0
+vertical_hit_band = 1.2
+return_tolerance = 0.6
+behavior = 1
+preferred_range = 10.0
+is_brute = false
+light_stun_immune = false
+body_height = 1.5
+body_radius = 0.33
+body_color = Color(0.29, 0.52, 0.25, 1)
+weapon_kind = 3
+weapon_length = 0.9
+wear_hat = false
+carried_release_stun = 0.8

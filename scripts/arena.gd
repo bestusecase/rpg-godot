@@ -120,7 +120,7 @@ func _layout_spawns() -> void:
 		spawn_player_slot(0, player_spawn)
 	for i in range(grunt_spawns.size()):
 		spawn_enemy("Grunt%d" % (i + 1), grunt_spawns[i])
-	spawn_enemy("Brute", brute_spawn, true)
+	spawn_enemy("Brute", brute_spawn, BRUTE_TUNABLES_ID)
 
 
 func _build_materials() -> void:

@@ -18,11 +18,36 @@ var knockback_speed := 0.0
 var hit_kind := "arrow"
 var pierce := false
 var attacker: Node
-## Stable content ID of the weapon or skill that fired this arrow.
+## Stable content ID of the weapon, skill, or enemy attack that fired this
+## projectile.
 var content_id: StringName = &""
+## Group whose members this projectile may damage. Player shots target
+## "enemies"; archer arrows and summoner orbs target "player".
+var target_group: StringName = &"enemies"
+## Summoner orbs reuse the arrow's fixed-step collision with a sphere visual.
+var is_orb := false
+var lifetime := LIFETIME
 
-var _life := LIFETIME
+var _life := 0.0
 var _hit_zone: HitZone
+
+
+static func build_orb_visual() -> Node3D:
+	var root := Node3D.new()
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.20
+	sphere.height = 0.40
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = sphere
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(0.64, 0.34, 0.92)
+	material.emission_enabled = true
+	material.emission = Color(0.52, 0.20, 0.90)
+	material.emission_energy_multiplier = 1.6
+	material.roughness = 0.3
+	mesh.material_override = material
+	root.add_child(mesh)
+	return root
 
 
 static func build_visual() -> Node3D:
@@ -67,7 +92,8 @@ static func build_visual() -> Node3D:
 
 func _ready() -> void:
 	add_to_group("arrows")
-	add_child(build_visual())
+	_life = lifetime
+	add_child(build_orb_visual() if is_orb else build_visual())
 	_hit_zone = HitZone.new()
 	_hit_zone.name = "HitZone"
 	_hit_zone.query_only = true
@@ -95,7 +121,7 @@ func _physics_process(delta: float) -> void:
 	var from := global_position
 	var to := from + travel * speed * delta
 	var report := _hit_zone.query_path(
-		from, to, get_tree().get_nodes_in_group("enemies"), attacker
+		from, to, get_tree().get_nodes_in_group(target_group), attacker
 	)
 
 	# The path report is in travel order: a wall before a target ends the list,
@@ -107,10 +133,15 @@ func _physics_process(delta: float) -> void:
 			return
 
 		var collider = entry.get("collider")
-		if collider == null or not collider.has_method("apply_hit"):
+		if collider == null:
 			continue
 		var push := travel * knockback_speed
-		collider.apply_hit(damage, stun_time, push, hit_kind)
+		if collider.has_method("apply_hit"):
+			collider.apply_hit(damage, stun_time, push, hit_kind)
+		elif collider.has_method("take_damage"):
+			collider.take_damage(damage, global_position)
+		else:
+			continue
 		_notify_hit()
 		if not pierce:
 			global_position = entry.get("position", to)

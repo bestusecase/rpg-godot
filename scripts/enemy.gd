@@ -1,18 +1,28 @@
 class_name EnemyCharacter
 extends CharacterBody3D
 
-## Shared melee enemy for the combat prototype. Stats, awareness timings, and
-## archetype presentation come from the validated EnemyTunables resource
-## resolved by the simulation (grunt vs brute).
+## Shared enemy body for every archetype. Stats, awareness timings, behaviour,
+## and archetype presentation come from the validated EnemyTunables resource
+## resolved by the simulation.
 
 signal died
 signal aggro_changed(active: bool)
+## Raised when a summoner's interval elapses and it has room for another
+## minion. The simulation owns the spawn, naming, and registration.
+signal summon_requested(summoner: EnemyCharacter)
 
 ## CHASE is kept at index 0 so existing scene-level tests can select it
 ## directly. IDLE and RETURN are appended after the established states.
 enum State { CHASE, WINDUP, ACTIVE, RECOVER, STUN, CARRIED, DEAD, IDLE, RETURN }
 
+const ArrowProjectileScript = preload("res://scripts/arrow.gd")
+
 const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
+const ARCHER_HOLD_MARGIN := 2.0
+const SUMMONER_ORB_SPEED := 20.0
+const SUMMONER_ORB_LIFETIME := 6.0
+const SUMMONER_ORB_CONTENT_ID := &"summoner_orb"
+const ARCHER_ARROW_CONTENT_ID := &"archer_arrow"
 
 @export_group("Stats")
 @export var max_health: float = 80.0
@@ -30,10 +40,14 @@ const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
 @export var aggro_radius: float = 10.0
 ## Seconds without line of sight before an aggroed enemy gives up.
 @export var give_up_time: float = 3.0
-## The player may not stray this far from the enemy's post while chased.
-@export var leash_radius: float = 15.0
 @export var vertical_hit_band: float = 1.2
 @export var return_tolerance: float = 0.6
+
+@export_group("Behaviour")
+@export var behavior: EnemyTunables.Behavior = EnemyTunables.Behavior.MELEE
+@export var preferred_range: float = 10.0
+@export var summon_interval: float = 5.0
+@export var max_summons: int = 4
 
 @export_group("Archetype")
 @export var is_brute: bool = false
@@ -41,7 +55,9 @@ const WEAPON_REST := Vector3(0.35, 0.0, -0.45)
 @export var body_height: float = 1.5
 @export var body_radius: float = 0.35
 @export var body_color: Color = Color(0.62, 0.24, 0.19)
+@export var weapon_kind: EnemyTunables.WeaponKind = EnemyTunables.WeaponKind.SWORD
 @export var weapon_length: float = 0.7
+@export var wear_hat: bool = false
 @export var carried_release_stun: float = 0.8
 
 @onready var hit_zone: HitZone = $HitZone
@@ -65,9 +81,15 @@ var home_position := Vector3.ZERO
 ## Stable ID of the validated EnemyTunables resource applied at spawn.
 var tunables_id: StringName = &""
 
+## Summoner-only: living minions this body is responsible for. The simulation
+## registers each spawned minion here so the cap is per summoner.
+var summoned_minions: Array[EnemyCharacter] = []
+var summon_timer := 0.0
+
 var _dead := false
 var _lost_sight_time := 0.0
-var _provoked := false
+var _strafe_sign := 1.0
+var _summon_glow_token := 0
 var _body_mat: StandardMaterial3D
 var _weapon_mat: StandardMaterial3D
 var _health_bar: Sprite3D
@@ -96,21 +118,28 @@ func apply_tunables(tunables: EnemyTunables) -> void:
 	gravity = tunables.gravity
 	aggro_radius = tunables.aggro_radius
 	give_up_time = tunables.give_up_time
-	leash_radius = tunables.leash_radius
 	vertical_hit_band = tunables.vertical_hit_band
 	return_tolerance = tunables.return_tolerance
+	behavior = tunables.behavior
+	preferred_range = tunables.preferred_range
+	summon_interval = tunables.summon_interval
+	max_summons = tunables.max_summons
 	is_brute = tunables.is_brute
 	light_stun_immune = tunables.light_stun_immune
 	body_height = tunables.body_height
 	body_radius = tunables.body_radius
 	body_color = tunables.body_color
+	weapon_kind = tunables.weapon_kind
 	weapon_length = tunables.weapon_length
+	wear_hat = tunables.wear_hat
 	carried_release_stun = tunables.carried_release_stun
 
 
 func _ready() -> void:
 	health = max_health
 	attack_cd = randf_range(0.2, 0.7)
+	summon_timer = summon_interval
+	_strafe_sign = -1.0 if (get_instance_id() % 2 == 0) else 1.0
 	target = get_tree().get_first_node_in_group("player")
 	home_position = global_position
 	_setup_visuals()
@@ -144,24 +173,143 @@ func _setup_visuals() -> void:
 	face_mat.albedo_color = body_color.lightened(0.4)
 	facing_mesh.material_override = face_mat
 
-	var weapon_box := BoxMesh.new()
-	weapon_box.size = Vector3(0.12, weapon_length, 0.12)
-	weapon_mesh.mesh = weapon_box
-	weapon_mesh.position = Vector3(0.0, weapon_length * 0.5, 0.0)
-
-	_weapon_mat = StandardMaterial3D.new()
-	_weapon_mat.albedo_color = Color(0.45, 0.46, 0.5)
-	_weapon_mat.metallic = 0.7
-	_weapon_mat.roughness = 0.35
-	weapon_mesh.material_override = _weapon_mat
+	_setup_weapon_prop()
+	_setup_hat()
 
 	weapon_pivot.position = Vector3(body_radius * 0.95, body_height * 0.58, 0.0)
 	weapon_pivot.rotation = WEAPON_REST
 
 
+## Builds a readable silhouette from tunables only. Every archetype shares the
+## scene's single Weapon mesh plus optional procedural child boxes.
+func _setup_weapon_prop() -> void:
+	for child in weapon_pivot.get_children():
+		if child != weapon_mesh:
+			child.queue_free()
+
+	_weapon_mat = StandardMaterial3D.new()
+	_weapon_mat.albedo_color = Color(0.45, 0.46, 0.5)
+	_weapon_mat.metallic = 0.7
+	_weapon_mat.roughness = 0.35
+
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.34, 0.22, 0.12)
+	wood.roughness = 0.85
+
+	match weapon_kind:
+		EnemyTunables.WeaponKind.CLUB:
+			var shaft_length := maxf(weapon_length * 0.55, 0.35)
+			var head_length := maxf(weapon_length * 0.45, 0.25)
+			weapon_mesh.visible = true
+			weapon_mesh.mesh = _box_mesh(Vector3(0.09, shaft_length, 0.09))
+			weapon_mesh.position = Vector3(0.0, shaft_length * 0.5, 0.0)
+			weapon_mesh.material_override = wood
+			_add_prop_box(
+				Vector3(0.30, head_length, 0.30),
+				Vector3(0.0, shaft_length + head_length * 0.5, 0.0),
+				Vector3.ZERO,
+				wood
+			)
+		EnemyTunables.WeaponKind.DAGGER:
+			weapon_mesh.visible = true
+			weapon_mesh.mesh = _box_mesh(Vector3(0.09, maxf(weapon_length, 0.28), 0.09))
+			weapon_mesh.position = Vector3(0.0, maxf(weapon_length, 0.28) * 0.5, 0.0)
+			weapon_mesh.material_override = _weapon_mat
+		EnemyTunables.WeaponKind.BOW:
+			weapon_mesh.visible = false
+			var bow_length := maxf(weapon_length, 0.8)
+			var limb := Vector3(0.06, bow_length * 0.55, 0.06)
+			_add_prop_box(
+				limb,
+				Vector3(0.0, bow_length * 0.28, 0.0),
+				Vector3(0.0, 0.0, 0.30),
+				wood
+			)
+			_add_prop_box(
+				limb,
+				Vector3(0.0, bow_length * 0.72, 0.0),
+				Vector3(0.0, 0.0, -0.30),
+				wood
+			)
+			_add_prop_box(
+				Vector3(0.10, 0.20, 0.10),
+				Vector3(0.0, bow_length * 0.5, 0.0),
+				Vector3.ZERO,
+				wood
+			)
+		EnemyTunables.WeaponKind.STAFF:
+			weapon_mesh.visible = true
+			weapon_mesh.mesh = _box_mesh(Vector3(0.07, weapon_length, 0.07))
+			weapon_mesh.position = Vector3(0.0, weapon_length * 0.5, 0.0)
+			weapon_mesh.material_override = wood
+			var orb := SphereMesh.new()
+			orb.radius = 0.11
+			orb.height = 0.22
+			var orb_mesh := MeshInstance3D.new()
+			orb_mesh.mesh = orb
+			orb_mesh.position = Vector3(0.0, weapon_length + 0.08, 0.0)
+			var orb_mat := StandardMaterial3D.new()
+			orb_mat.albedo_color = Color(0.68, 0.38, 0.92)
+			orb_mat.emission_enabled = true
+			orb_mat.emission = Color(0.55, 0.24, 0.90)
+			orb_mat.emission_energy_multiplier = 1.2
+			orb_mesh.material_override = orb_mat
+			weapon_pivot.add_child(orb_mesh)
+		_:
+			weapon_mesh.visible = true
+			weapon_mesh.mesh = _box_mesh(Vector3(0.12, weapon_length, 0.12))
+			weapon_mesh.position = Vector3(0.0, weapon_length * 0.5, 0.0)
+			weapon_mesh.material_override = _weapon_mat
+
+
+func _setup_hat() -> void:
+	if not wear_hat:
+		return
+	var brim := CylinderMesh.new()
+	brim.top_radius = body_radius * 1.75
+	brim.bottom_radius = body_radius * 1.75
+	brim.height = 0.06
+	var brim_mesh := MeshInstance3D.new()
+	brim_mesh.mesh = brim
+	brim_mesh.position = Vector3(0.0, body_height, 0.0)
+	var hat_mat := StandardMaterial3D.new()
+	hat_mat.albedo_color = Color(0.30, 0.16, 0.48)
+	hat_mat.roughness = 0.8
+	brim_mesh.material_override = hat_mat
+	visual.add_child(brim_mesh)
+
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = body_radius * 1.05
+	cone.height = 0.46
+	var cone_mesh := MeshInstance3D.new()
+	cone_mesh.mesh = cone
+	cone_mesh.position = Vector3(0.0, body_height + 0.26, 0.0)
+	cone_mesh.material_override = hat_mat
+	visual.add_child(cone_mesh)
+
+
+func _box_mesh(size: Vector3) -> BoxMesh:
+	var box := BoxMesh.new()
+	box.size = size
+	return box
+
+
+func _add_prop_box(
+	size: Vector3, position: Vector3, rotation: Vector3, material: Material
+) -> MeshInstance3D:
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = _box_mesh(size)
+	mesh.position = position
+	mesh.rotation = rotation
+	mesh.material_override = material
+	weapon_pivot.add_child(mesh)
+	return mesh
+
+
 func _setup_health_bar() -> void:
 	var texture := _white_texture()
-	_bar_width = 140.0 if is_brute else 90.0
+	_bar_width = 140.0 if is_brute else (110.0 if body_height >= 1.65 else 90.0)
 	var bar_height := 12.0 if is_brute else 9.0
 
 	_health_bar = Sprite3D.new()
@@ -252,6 +400,8 @@ func _physics_process(delta: float) -> void:
 		velocity.y = maxf(velocity.y - gravity * delta, -40.0)
 
 	_update_awareness(delta)
+	if behavior == EnemyTunables.Behavior.SUMMONER:
+		_tick_summon_timer(delta)
 
 	match state:
 		State.IDLE:
@@ -285,19 +435,12 @@ func _update_awareness(delta: float) -> void:
 		if state == State.RETURN and global_position.distance_to(home_position) <= return_tolerance:
 			_enter_idle()
 			return
-		if distance <= aggro_radius \
-			and home_position.distance_to(target.global_position) <= leash_radius \
-			and visible:
+		if distance <= aggro_radius and visible:
 			_begin_chase()
 		return
 
-	# While engaged, breaking sight or dragging the player past the leash makes
-	# the enemy disengage and walk back to its post. A provoked enemy ignores
-	# the leash and only gives up after losing sight for give_up_time.
-	if not _provoked and home_position.distance_to(target.global_position) > leash_radius:
-		_begin_return()
-		return
-
+	# Distance from the enemy's post never disengages it: an engaged enemy gives
+	# up only after give_up_time without line of sight.
 	if visible:
 		_lost_sight_time = 0.0
 	else:
@@ -316,17 +459,32 @@ func _begin_chase() -> void:
 
 
 ## Any hit makes the damaged enemy retaliate, even from beyond its normal
-## aggro radius. Only the enemy that took the hit is provoked.
+## aggro radius or without line of sight. Only the enemy that took the hit is
+## provoked.
 func _provoke() -> void:
 	if _dead:
 		return
 	var player_node := get_tree().get_first_node_in_group("player")
 	if player_node != null:
 		target = player_node
-	_provoked = true
 	_lost_sight_time = 0.0
 	if state == State.IDLE or state == State.RETURN:
 		_begin_chase()
+
+
+## Makes a freshly spawned or externally controlled enemy chase a specific
+## enemy. Used by the simulation for summoned minions, which attack immediately.
+func force_aggro_on(node: Node3D) -> void:
+	if _dead or node == null or not is_instance_valid(node):
+		return
+	target = node
+	_lost_sight_time = 0.0
+	if state == State.IDLE or state == State.RETURN:
+		_begin_chase()
+	else:
+		state = State.CHASE
+		attack_cd = minf(attack_cd, 0.2)
+		aggro_changed.emit(true)
 
 
 func _begin_return() -> void:
@@ -335,7 +493,6 @@ func _begin_return() -> void:
 	state = State.RETURN
 	state_timer = 0.0
 	_lost_sight_time = 0.0
-	_provoked = false
 	velocity.x = 0.0
 	velocity.z = 0.0
 	hit_zone.hide_zone()
@@ -349,7 +506,6 @@ func _enter_idle() -> void:
 	state = State.IDLE
 	state_timer = 0.0
 	_lost_sight_time = 0.0
-	_provoked = false
 	velocity.x = 0.0
 	velocity.z = 0.0
 	hit_zone.hide_zone()
@@ -375,10 +531,19 @@ func _tick_return(delta: float) -> void:
 
 func _tick_chase(delta: float) -> void:
 	if not _target_is_alive():
-		velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
-		velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
+		_brake(delta)
 		return
 
+	match behavior:
+		EnemyTunables.Behavior.ARCHER:
+			_tick_archer_chase(delta)
+		EnemyTunables.Behavior.SUMMONER:
+			_tick_summoner_chase(delta)
+		_:
+			_tick_melee_chase(delta)
+
+
+func _tick_melee_chase(delta: float) -> void:
 	var flat_distance := _flat_distance_to_target()
 	var vertical_gap := absf(target.global_position.y - global_position.y)
 	var move_dir := _path_dir_to(target.global_position)
@@ -400,8 +565,63 @@ func _tick_chase(delta: float) -> void:
 		velocity.x = move_toward(velocity.x, desired.x, 18.0 * delta)
 		velocity.z = move_toward(velocity.z, desired.z, 18.0 * delta)
 	else:
-		velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
-		velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
+		_brake(delta)
+
+
+## Archers hold a mid-range band: retreat inside the hold distance, close when
+## the player escapes attack range, and otherwise only drift laterally.
+func _tick_archer_chase(delta: float) -> void:
+	var flat_distance := _flat_distance_to_target()
+	var vertical_gap := absf(target.global_position.y - global_position.y)
+	var to_target := _flat_dir_to_target()
+	var can_reach := flat_distance <= attack_range \
+		and vertical_gap <= vertical_hit_band \
+		and _has_line_of_sight()
+
+	_face_dir(to_target)
+
+	if can_reach and attack_cd <= 0.0:
+		_start_windup()
+		return
+
+	var hold_distance := maxf(preferred_range - ARCHER_HOLD_MARGIN, 0.5)
+	var desired := Vector3.ZERO
+	if flat_distance < hold_distance:
+		desired = -to_target * move_speed
+	elif flat_distance > attack_range:
+		desired = _path_dir_to(target.global_position) * move_speed
+	else:
+		var side := Vector3(-to_target.z, 0.0, to_target.x)
+		desired = side * move_speed * 0.35 * _strafe_sign
+
+	desired += _separation() * 2.5
+	desired.y = 0.0
+	desired = desired.limit_length(move_speed)
+	velocity.x = move_toward(velocity.x, desired.x, 18.0 * delta)
+	velocity.z = move_toward(velocity.z, desired.z, 18.0 * delta)
+
+
+## Summoners never melee. They flee while the orb timer runs, and stop to cast
+## when the player is in range.
+func _tick_summoner_chase(delta: float) -> void:
+	var flat_distance := _flat_distance_to_target()
+	var to_target := _flat_dir_to_target()
+	_face_dir(to_target)
+
+	if attack_cd <= 0.0 and flat_distance <= attack_range:
+		_start_windup()
+		return
+
+	var desired := -to_target * move_speed + _separation() * 2.5
+	desired.y = 0.0
+	desired = desired.limit_length(move_speed)
+	velocity.x = move_toward(velocity.x, desired.x, 18.0 * delta)
+	velocity.z = move_toward(velocity.z, desired.z, 18.0 * delta)
+
+
+func _brake(delta: float) -> void:
+	velocity.x = move_toward(velocity.x, 0.0, 20.0 * delta)
+	velocity.z = move_toward(velocity.z, 0.0, 20.0 * delta)
 
 
 func _tick_windup(delta: float) -> void:
@@ -414,9 +634,148 @@ func _tick_windup(delta: float) -> void:
 		state = State.ACTIVE
 		state_timer = active_time
 		_sync_hit_zone()
-		_strike()
+		_release_attack()
 		_swing_weapon()
 		_set_telegraph(false)
+
+
+## Fires the archetype's attack at the end of windup.
+func _release_attack() -> void:
+	match behavior:
+		EnemyTunables.Behavior.ARCHER:
+			_loose_arrow()
+		EnemyTunables.Behavior.SUMMONER:
+			_cast_orb()
+		_:
+			_strike()
+
+
+func _loose_arrow() -> void:
+	if not _target_is_alive() or not _has_line_of_sight():
+		return
+	var from := _ranged_origin()
+	var to: Vector3 = target.get_aim_point() \
+		if target.has_method("get_aim_point") \
+		else target.global_position + Vector3.UP
+	_spawn_projectile(
+		from,
+		(to - from).normalized(),
+		damage,
+		ARCHER_ARROW_CONTENT_ID,
+		"arrow",
+		ArrowProjectile.SPEED,
+		ArrowProjectile.LIFETIME,
+		false
+	)
+
+
+func _cast_orb() -> void:
+	if not _target_is_alive():
+		return
+	var from := _ranged_origin()
+	var to: Vector3 = target.get_aim_point() \
+		if target.has_method("get_aim_point") \
+		else target.global_position + Vector3.UP
+	_spawn_projectile(
+		from,
+		(to - from).normalized(),
+		damage,
+		SUMMONER_ORB_CONTENT_ID,
+		"orb",
+		SUMMONER_ORB_SPEED,
+		SUMMONER_ORB_LIFETIME,
+		true
+	)
+
+
+func _ranged_origin() -> Vector3:
+	return global_position + Vector3.UP * clampf(body_height * 0.65, 0.6, 1.35)
+
+
+## Ranged archetypes use the existing arrow projectile with the player as its
+## only target set, so their shots can never damage another enemy.
+func _spawn_projectile(
+	from: Vector3,
+	direction: Vector3,
+	amount: float,
+	content_id: StringName,
+	kind: String,
+	speed: float,
+	lifetime: float,
+	orb: bool
+) -> void:
+	var projectile = ArrowProjectileScript.new()
+	projectile.content_id = content_id
+	projectile.direction = direction
+	projectile.speed = speed
+	projectile.damage = amount
+	projectile.stun_time = 0.0
+	projectile.knockback_speed = 0.0
+	projectile.hit_kind = kind
+	projectile.target_group = &"player"
+	projectile.is_orb = orb
+	projectile.lifetime = lifetime
+	projectile.attacker = self
+	get_parent().add_child(projectile)
+	projectile.global_position = from
+
+
+## The summon clock only advances while the summoner is engaged. At the cap it
+## keeps ticking but emits nothing, so a later interval uses a freed slot.
+func _tick_summon_timer(delta: float) -> void:
+	if _dead or state == State.CARRIED or not is_aggroed():
+		return
+	summon_timer = maxf(summon_timer - delta, 0.0)
+	if summon_timer > 0.0:
+		return
+	# Defer an expiry that lands mid-cast or mid-stun until the body is free to
+	# perform the summon, so summoning and orb casting never overlap.
+	if state != State.CHASE:
+		return
+	summon_timer = maxf(summon_interval, 0.01)
+	if not can_summon_more():
+		return
+	_play_summon_glow()
+	summon_requested.emit(self)
+	attack_cd = maxf(attack_cd, 0.5)
+
+
+## Registers a minion spawned for this summoner. The simulation calls this
+## immediately after the shared spawn path returns the new body.
+func register_summoned_minion(minion: EnemyCharacter) -> void:
+	if minion == null or not is_instance_valid(minion):
+		return
+	if not summoned_minions.has(minion):
+		summoned_minions.append(minion)
+
+
+## The final cap gate is also enforced by the simulation, which owns the spawn
+## path. This public read lets the simulation make the same decision.
+func can_summon_more() -> bool:
+	return _living_summon_count() < max_summons
+
+
+func _living_summon_count() -> int:
+	var living: Array[EnemyCharacter] = []
+	for minion in summoned_minions:
+		if is_instance_valid(minion) and minion.is_alive():
+			living.append(minion)
+	summoned_minions = living
+	return living.size()
+
+
+## A brief cast flash so a summon reads as a distinct action.
+func _play_summon_glow() -> void:
+	_summon_glow_token += 1
+	var token := _summon_glow_token
+	_set_telegraph(true)
+	_raise_weapon()
+	await get_tree().create_timer(0.3, true, false, true).timeout
+	if token != _summon_glow_token or _dead:
+		return
+	if state != State.WINDUP:
+		_set_telegraph(false)
+		_reset_weapon()
 
 
 func _tick_active(delta: float) -> void:
@@ -503,7 +862,7 @@ func _facing_dir() -> Vector3:
 
 
 func _sync_hit_zone() -> void:
-	if _dead or state != State.ACTIVE:
+	if _dead or state != State.ACTIVE or behavior != EnemyTunables.Behavior.MELEE:
 		hit_zone.hide_zone()
 		return
 	hit_zone.show_enemy_swing(_facing_dir())

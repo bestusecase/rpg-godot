@@ -337,18 +337,24 @@ time. Weakness affects the brute normally; the player never gains it.
 
 ## Enemies
 
-| Stat | Grunt ×6 | Brute ×1 |
-|---|---|---|
-| Health | 80 | 320 |
-| Move speed | 3.6 | 2.4 |
-| Damage | 16 | 40 |
-| Attack range | 1.8 | 2.4 |
-| Windup / active / recovery | 0.45 / 0.12 / 0.60 s | 0.90 / 0.20 / 1.00 s |
-| Stun | weapon skills only | weapon skills only; dash capped at 0.5 s |
-| Carried by dash | yes | no |
+Town archetypes:
 
-All enemies telegraph attacks with a yellow flash and raised weapon, act on
-independent timers, and share the same state machine.
+| Stat | Grunt | Brute | Dagger | Archer | Summoner |
+|---|---|---|---|---|---|
+| Health | 80 | 320 | 40 | 55 | 150 |
+| Move speed | 3.6 | 2.4 | 5.8 | 4.2 | 6.5 |
+| Damage | 16 | 40 | 8 | 14 arrow | 8 orb |
+| Attack range | 1.8 m | 2.4 m | 1.4 m | 14 m | 18 m |
+| Windup / active / recovery | 0.45 / 0.12 / 0.60 s | 0.90 / 0.20 / 1.00 s | 0.28 / 0.10 / 0.30 s | 0.65 / 0.10 / 0.45 s | 0.55 / 0.15 / 0.40 s |
+| Attack interval | 1.0 s | 1.6 s | 0.55 s | 1.8 s | 1.5 s |
+| Stun | weapon skills only | weapon skills only; dash capped at 0.5 s | weapon skills only | weapon skills only | weapon skills only |
+| Carried by dash | yes | no | yes | yes | yes |
+
+The arena fixture keeps its controlled roster of six grunts and one brute. The
+town composes the same shared body from the validated `grunt`, `brute`,
+`dagger`, `archer`, and `summoner` content IDs. Each archetype's silhouette is
+procedural: a club for the brute, a two-box bow for the archer, a short dagger
+for the skirmisher, and a staff plus cone hat for the summoner.
 
 - Enemies use a runtime-baked navmesh and a `NavigationAgent3D`, so they follow
   stairs and ramps between tiers. The navmesh agent radius accommodates the
@@ -361,22 +367,28 @@ independent timers, and share the same state machine.
   targets the player and enters the chase immediately unless it is already
   winding up, active, recovering, or stunned. Only the enemy that took the hit
   is provoked.
-- An aggroed enemy gives up after **3 seconds without line of sight**, or when
-  the player is more than **15 m from the enemy's post** (unless provoked). It
+- An engaged enemy gives up only after **3 seconds without line of sight**. It
   then walks back to its post, idles, and re-aggros when the conditions are met
-  again.
-- A provoked enemy ignores the 15 m post leash and chases from any distance.
-  Every hit resets the **3-second give-up clock**. Once it loses the player it
-  returns to its original post, clears the provocation, and resumes normal
-  aggro behavior. A hit while returning immediately re-enters the chase.
+  again. Distance from the post no longer disengages it, and every hit resets
+  the give-up clock.
 - There is no patrol behavior and no shared or group aggro.
-- Attacks use the same ±1.2 m vertical band and line-of-sight check as the
+- Melee attacks use the same ±1.2 m vertical band and line-of-sight check as the
   player, so enemies cannot strike through floors, crates, or walls.
-
-**Known prototype limitation:** every enemy is melee-only and the bow has no
-maximum range. Enemies now chase after being shot, even from outside their
-normal aggro radius, but they remain melee-only, so a bow player can still kite
-them at range. Enemy ranged counterplay and closing tools are future work.
+- Archers keep a roughly 8–12 m band: they retreat inside the hold distance,
+  close beyond 14 m, and stop in place to draw and loose. Their
+  arrow uses the player arrow at 45 m/s, needs line of sight to fire, aims at
+  the player's chest with no predictive lead, and collides with the player and
+  world only. The visible windup is the dodge cue.
+- Dagger skirmishers close faster than the player walks, swing often for little
+  damage, and die to a few greatsword hits. They use the normal melee state
+  machine, with no separate behaviour.
+- The summoner never melees. It flees while engaged, summons a dagger minion
+  every 5 s (up to four alive at once), and fires a 20 m/s orb every 1.5 s when
+  it is not summoning. Summoned minions spawn through the same simulation path
+  as placed enemies, attack immediately, survive the summoner's death, and
+  count toward the clear. Orbs are slow visible spheres that collide with the
+  player and world only and reuse the arrow's fixed-step ray query; they travel
+  under the existing arrow actor kind rather than adding a network type.
 
 ## Scenario
 
@@ -404,7 +416,7 @@ project.godot
 scenes/town.tscn          # default town simulation + HUD + local client
 scenes/arena.tscn         # secondary arena simulation + HUD + local client
 scenes/player.tscn        # over-the-shoulder camera rig + weapon placeholder visuals
-scenes/enemy.tscn         # shared grunt/brute scene + NavigationAgent3D
+scenes/enemy.tscn         # shared enemy body + NavigationAgent3D
 scenes/hud.tscn
 scripts/simulation/level_simulation.gd  # authoritative world, slots, navmesh, run flow
 scripts/client/local_presentation.gd    # HUD, hitstop, end screens, R reset
@@ -414,13 +426,14 @@ scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
 scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
 scripts/player_loadout.gd # stable-ID saved equipment capture and restore
-scripts/enemy.gd          # navmesh chase, awareness, telegraph/strike, stun/carry
+scripts/enemy.gd          # shared melee/archer/summoner body, awareness, stun/carry
+scripts/enemy_tunables.gd # stable-ID archetype stats, behaviour, and prop fields
 scripts/hit_zone.gd       # attack-shape module: derive, draw, and query volumes
 scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
 scripts/weapon_def.gd     # weapon combo profile, air mode, skills, visual style
 scripts/weapon_skill_set.gd
-scripts/arrow.gd          # straight anti-tunneling projectile shared by all bow shots
+scripts/arrow.gd          # anti-tunneling arrow/orb shared by player and enemies
 scripts/arrow_storm.gd    # world-owned five-second storm damage zone
 scripts/input_setup.gd    # input actions registered before the scene loads
 resources/skills/         # SkillDefs plus the greatsword and bow WeaponSkillSets
@@ -474,13 +487,16 @@ Concussive Shot knockback and brute immunity, Charged Shot pierce and aim
 tracking, bow hit kinds and weakness, skill priority and dodge/swap cancels, the
 five-slot hotbar, all twelve stair routes, navmesh baking and cross-tier
 pathing, enemy chase across tiers, 10 m LOS aggro, damage provocation, 3 s
-give-up, 15 m leash, return-to-post, re-aggro, spawn distribution, and the
-seven-enemy clear flow.
+give-up without sight, the removed post leash, return-to-post, re-aggro, spawn
+distribution, and the seven-enemy arena clear flow.
 
-The town smoke test covers the safe spawn, fountain animation, all thirteen
-enemies and their stats, camera collision, navmesh paths from every leash post
-to the plaza and from street level to both tower parapets, the water-free
-navmesh, AREA CLEARED, the water death flow, and R resetting the town in place.
+The town smoke test covers the safe spawn, fountain animation, all fifteen
+placed enemies and their content IDs, camera collision, navmesh paths from every
+post to the plaza and from street level to both tower parapets, the water-free
+navmesh, archer arrows and cover, the summoner's first minion and four-minion
+cap, summoned minions surviving the summoner and counting toward the clear,
+reset clearing summons, AREA CLEARED, the water death flow, and R resetting the
+town in place.
 
 ## Deferred
 

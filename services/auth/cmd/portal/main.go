@@ -57,6 +57,7 @@ func run(args []string, logger *slog.Logger) error {
 		tlsKey      = flags.String("tls-key", "", "TLS key file (env AUTH_TLS_KEY_FILE)")
 		joinCode    = flags.String("join-code", "", "private registration join code (env AUTH_JOIN_CODE; required online)")
 		releaseDir  = flags.String("release-dir", "", "directory of signed release assets to serve (env AUTH_RELEASE_DIR)")
+		migrateOnly = flags.Bool("migrate-only", false, "apply pending migrations and exit (code deploy)")
 		showVersion = flags.Bool("version", false, "print version and exit")
 	)
 
@@ -76,6 +77,7 @@ func run(args []string, logger *slog.Logger) error {
 		TLSKeyFile:   *tlsKey,
 		JoinCode:     *joinCode,
 		ReleaseDir:   *releaseDir,
+		DatabaseOnly: *migrateOnly,
 	})
 	if err != nil {
 		return err
@@ -97,6 +99,12 @@ func run(args []string, logger *slog.Logger) error {
 	schemaVersion, err := db.Migrate(ctx)
 	if err != nil {
 		return fmt.Errorf("migrate database: %w", err)
+	}
+	if *migrateOnly {
+		// The code-deploy orchestrator migrates the stopped deployment before
+		// starting the new build. Nothing else is opened and no listener binds.
+		fmt.Printf("schema_version=%d\n", schemaVersion)
+		return nil
 	}
 
 	healthHandler := health.NewHandler(db, health.Service{

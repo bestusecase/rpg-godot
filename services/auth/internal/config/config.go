@@ -71,6 +71,11 @@ type Overrides struct {
 	TLSKeyFile   string
 	JoinCode     string
 	ReleaseDir   string
+	// DatabaseOnly resolves the database settings for a migration-only run.
+	// The process opens no listener, so the online join code and TLS files are
+	// not required; the code-deploy orchestrator uses this to migrate a
+	// stopped deployment before starting the new build.
+	DatabaseOnly bool
 }
 
 // TLSEnabled reports whether the service should serve HTTPS.
@@ -122,7 +127,7 @@ func Load(overrides Overrides) (Config, error) {
 		ReleaseDir:      releaseDir,
 	}
 
-	if err := validate(cfg); err != nil {
+	if err := validate(cfg, overrides.DatabaseOnly); err != nil {
 		return Config{}, err
 	}
 
@@ -165,7 +170,7 @@ func shutdownTimeout() (time.Duration, error) {
 	return d, nil
 }
 
-func validate(cfg Config) error {
+func validate(cfg Config, databaseOnly bool) error {
 	if cfg.Address == "" {
 		return errors.New("auth address must not be empty")
 	}
@@ -183,17 +188,21 @@ func validate(cfg Config) error {
 		return errors.New("TLS certificate and key must be configured together")
 	}
 
-	if cfg.TLSEnabled() {
-		if err := requireRegularFile(envTLSCertFile, cfg.TLSCertFile); err != nil {
-			return err
+	// A migration-only run opens the database and nothing else, so it does not
+	// need the listener's TLS pair or the online registration secret.
+	if !databaseOnly {
+		if cfg.TLSEnabled() {
+			if err := requireRegularFile(envTLSCertFile, cfg.TLSCertFile); err != nil {
+				return err
+			}
+			if err := requireRegularFile(envTLSKeyFile, cfg.TLSKeyFile); err != nil {
+				return err
+			}
 		}
-		if err := requireRegularFile(envTLSKeyFile, cfg.TLSKeyFile); err != nil {
-			return err
-		}
-	}
 
-	if cfg.Mode == ModeOnline && cfg.JoinCode == "" {
-		return fmt.Errorf("%s is required in online mode", envJoinCode)
+		if cfg.Mode == ModeOnline && cfg.JoinCode == "" {
+			return fmt.Errorf("%s is required in online mode", envJoinCode)
+		}
 	}
 	if cfg.JoinCode != "" {
 		// Never include the value in an error: the join code is a shared secret.

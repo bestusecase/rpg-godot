@@ -221,6 +221,26 @@ func TestOnlineRequiresAPrivateJoinCode(t *testing.T) {
 	}
 }
 
+func TestDatabaseOnlyAllowsMigrationWithoutJoinCodeOrTLS(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_MODE", "online")
+	t.Setenv("AUTH_DB_PATH", filepath.Join(t.TempDir(), "auth.db"))
+
+	if _, err := config.Load(config.Overrides{}); err == nil {
+		t.Fatal("online mode without a join code was accepted for a full service")
+	}
+	cfg, err := config.Load(config.Overrides{DatabaseOnly: true})
+	if err != nil {
+		t.Fatalf("database-only config error = %v", err)
+	}
+	if cfg.Mode != config.ModeOnline {
+		t.Fatalf("mode = %q", cfg.Mode)
+	}
+	if !strings.HasSuffix(cfg.DatabasePath, "auth.db") {
+		t.Fatalf("database path = %q", cfg.DatabasePath)
+	}
+}
+
 func TestOfflineMayOmitOrRequireTheJoinCode(t *testing.T) {
 	clearAuthEnv(t)
 	t.Setenv("AUTH_MODE", "offline")

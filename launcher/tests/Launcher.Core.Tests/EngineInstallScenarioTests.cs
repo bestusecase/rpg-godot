@@ -232,7 +232,7 @@ namespace Launcher.Core.Tests
         public void DownloadFailure_NamesTheStepPointsAtTheLogAndIsRetryable()
         {
             TestPorts ports = ConfiguredPorts();
-            ports.Http.NextDownloadOutcome = DownloadOutcome.Failure("HTTP 503 while fetching Godot");
+            ports.Http.NextDownloadOutcome = OperationOutcome.Failure("HTTP 503 while fetching Godot");
             LauncherCore core = CreateCore(ports);
             core.ReadEngineManifest();
 
@@ -247,7 +247,7 @@ namespace Launcher.Core.Tests
             Assert.Contains(ports.FileSystem.NextTemporaryFile, string.Join("|", ports.FileSystem.DeletedFiles));
             Assert.Equal(LauncherState.SetupNeeded, core.Retry().State);
 
-            ports.Http.NextDownloadOutcome = DownloadOutcome.Success("Download complete.");
+            ports.Http.NextDownloadOutcome = OperationOutcome.Success("Download complete.");
             LauncherSnapshot recovered = core.InstallEngine(new ProgressCapture(), CancellationToken.None);
             Assert.Equal(LauncherState.Ready, recovered.State);
             Assert.Equal(2, ports.Http.DownloadCalls);
@@ -321,7 +321,7 @@ namespace Launcher.Core.Tests
             TestPorts ports = ConfiguredPorts();
             CancellationTokenSource cancellation = new CancellationTokenSource();
             ports.Http.DuringDownload = delegate { cancellation.Cancel(); };
-            ports.Http.NextDownloadOutcome = DownloadOutcome.Cancellation();
+            ports.Http.NextDownloadOutcome = OperationOutcome.Cancellation("Download canceled.");
             LauncherCore core = CreateCore(ports);
             core.ReadEngineManifest();
 

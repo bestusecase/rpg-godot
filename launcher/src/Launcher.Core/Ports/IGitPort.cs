@@ -12,7 +12,7 @@ namespace Launcher.Core.Ports
     {
         GitDiscoveryResult Discover();
         RepositoryInspection InspectRepository(string path);
-        CloneOutcome Clone(
+        OperationOutcome Clone(
             GitCloneRequest request,
             IProgress<string> progress,
             System.Threading.CancellationToken cancellationToken);

@@ -19,7 +19,7 @@ namespace Launcher.App
             return "HTTPS downloads: .NET HttpClient, streamed to a temporary file.";
         }
 
-        public DownloadOutcome Download(
+        public OperationOutcome Download(
             string url,
             string temporaryPath,
             IProgress<string> progress,
@@ -74,15 +74,15 @@ namespace Launcher.App
                 {
                     progress.Report("Download complete.");
                 }
-                return DownloadOutcome.Success("Download complete.");
+                return OperationOutcome.Success("Download complete.");
             }
             catch (OperationCanceledException)
             {
-                return DownloadOutcome.Cancellation();
+                return OperationOutcome.Cancellation("Download canceled.");
             }
             catch (Exception ex)
             {
-                return DownloadOutcome.Failure("Download failed: " + ex.Message);
+                return OperationOutcome.Failure("Download failed: " + ex.Message);
             }
         }
     }

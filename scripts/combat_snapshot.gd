@@ -63,7 +63,7 @@ var on_floor := false
 var active_weapon_id: StringName = &""
 var active_weapon_index := 0
 var skill_cooldowns: Array[float] = []
-## One array per equipped weapon, in swap order. Spent cooldowns keep ticking
+## One array per owned weapon, in content order. Spent cooldowns keep ticking
 ## on the unequipped weapon.
 var weapon_cooldowns: Array = []
 var sword_visible := true

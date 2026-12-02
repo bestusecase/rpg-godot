@@ -13,6 +13,7 @@ const SUPPORTED_TYPES: Array[String] = [
 	"weapon",
 	"skill",
 	"weapon_skill_set",
+	"equipment",
 	"player_tunables",
 	"enemy_tunables",
 	"town_spawn_layout",
@@ -274,6 +275,7 @@ func _validate_references(errors: Array[String]) -> void:
 		if (
 			(
 				type == "skill"
+				or type == "equipment"
 				or type == "player_tunables"
 				or type == "enemy_tunables"
 				or type == "town_spawn_layout"

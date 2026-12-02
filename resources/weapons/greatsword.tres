@@ -10,6 +10,7 @@ display_name = "Greatsword"
 visual_style = 0
 attack_mode = 0
 air_mode = 0
+two_handed = true
 skills = ExtResource("2_skills")
 light1_damage = 12.0
 light2_damage = 14.0

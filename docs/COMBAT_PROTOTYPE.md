@@ -3,8 +3,8 @@
 A playable 3D over-the-shoulder combat arena built to tune the fast greatsword
 and bow archetypes before the classless skill system exists. Godot **4.7.2**
 (Forward+). The equipped weapon owns the combo, the five skill slots, the
-air-attack mode, and the visible weapon; `` ` `` swaps between the greatsword and
-the bow.
+air-attack mode, and the visible weapon. Local play opens a character-sheet
+equipment screen with `I`; online weapon changes are deliberately deferred.
 
 ## Run
 
@@ -34,9 +34,9 @@ scene:
 | `LMB` | Equipped weapon's three-hit combo; greatsword air slash or airborne bow combo |
 | `Shift` | Press: ground or midair dodge with i-frames (2 charges, 4 s each). Hold: sprint after the dodge |
 | `1`–`5` | Equipped weapon's skills (see below) |
-| `` ` `` | Swap between the greatsword and bow |
+| `I` | Open or close the local equipment screen |
 | `R` | Reload the arena on the death / clear screen |
-| `Esc` | Cancel Arrow Storm aiming and toggle the mouse cursor capture |
+| `Esc` | Close the equipment screen, cancel Arrow Storm aiming, or toggle mouse capture |
 
 ## Player
 
@@ -82,18 +82,56 @@ scene:
 - Basic LMB attacks deal damage and knockback but **never stun**. Weapon skills
   are the only attacks that interrupt enemy actions.
 
-## Weapons and swapping
+## Weapons and equipment
 
-The player carries an ordered weapon list and starts on the greatsword. `` ` ``
-exchanges the greatsword and bow. Swapping is allowed in the normal state and
-during cancelable attack, air-slash, or skill windup and recovery phases. It is
-blocked during active damage frames, dodge, death, and committed dash or
-jump-slam phases.
+The player owns the greatsword and bow plus a fourteen-piece code-built cosmetic
+wardrobe from the start. The starting character sheet equips the greatsword,
+traveller's hood, leather jerkin, cloth leggings, worn boots, wooden buckler,
+copper ring, and wolf fang charm; the bow, iron helm, bronze cuirass, padded
+greaves, iron-toed boots, hand lantern, beaded bracelet, and fox tail charm start
+in the inventory.
 
-A swap clears the attack buffer and combo chain, rebuilds the hotbar through the
-same skill-set-changed path, and swaps the visible weapon. It never resets or
-refunds cooldowns: every weapon's five cooldowns keep ticking in the background,
-and the hotbar reads the active weapon's arrays when you swap back.
+Press `I` in local play to open the equipment screen. It is a full-screen
+character sheet: armor slots on the left, weapon/off-hand/accessory slots on the
+right, a front-view preview in the centre, the inventory across the bottom, and
+a status line beneath. The world keeps running while it is open. Movement and
+sprint stay live; camera look, jump, dodge, attack, and skill inputs are
+suppressed and the mouse cursor is visible. `I` or `Esc` closes it. Death, run
+end, reset, or losing the local player closes it automatically.
+
+Equipping is double-click only. Double-click an inventory item to equip it;
+double-click an equipped slot to send that item back to the inventory. Every slot
+may be empty. The weapon slot holds one weapon or none; an empty weapon slot
+enters the **unarmed** state. Accessories are interchangeable: a new accessory
+fills the first empty accessory slot, and a third accessory is rejected with
+"Both accessory slots are full — unequip one first."
+
+Both current weapons are two-handed. Equipping one does not remove the off-hand
+item: it stays in its slot but becomes inactive, dimmed on the sheet, and hidden
+on the character and preview. Emptying the weapon slot or equipping a future
+one-handed weapon reactivates it. The off-hand slot accepts cosmetic non-weapons
+only.
+
+Equipping a weapon rebuilds the hotbar through the same skill-set-changed path
+and swaps the visible weapon after any in-flight attack or skill settles. An
+attack or skill snapshots its starting weapon profile, so changing equipment
+cannot alter its damage, hit shape, timing, or visible weapon. Cooldowns stay
+attached to each owned weapon: every weapon's five cooldowns keep ticking while
+it sits in the inventory, and re-equipping it shows the remaining time. The old
+backtick instant swap is gone; online co-op temporarily has no weapon-change
+path until the network equipment follow-up.
+
+### Unarmed
+
+The unarmed profile is built in code, is not an inventory item, and is not a
+manifest entry. It reuses the greatsword's combo timings, ranges, arcs,
+knockback, hitstop, and strafe multiplier at half damage: **6 / 7 / 17.5** for
+the three ground hits and **6** for the air slash. It has no weapon skills, so
+the hotbar renders five empty slots, and it has no weapon mesh. The off-hand is
+active while unarmed because unarmed is not two-handed.
+
+Cosmetic gear has no stats. Its procedural meshes and code-drawn 2D icons use the
+item's slot and palette; no external art is introduced.
 
 ## Greatsword
 
@@ -324,7 +362,7 @@ when no floor point is in range, and LMB then does nothing. While aiming, the
 player moves at walk speed and cannot sprint.
 
 LMB confirms the placement and starts the 14 s cooldown. Esc, pressing `3`
-again, jump, dodge, swap, or another skill cancels aiming without spending the
+again, jump, dodge, or another skill cancels aiming without spending the
 cooldown; canceling still performs the other action where one applies. The
 placed zone lasts 5 s, damages every enemy within 5 m horizontally and ±1.5 m
 vertically of the placement point for 14 every 0.5 s (ten ticks), and ignores
@@ -332,9 +370,9 @@ line of sight. Weakness doubles the tick damage. The height band is the only
 vertical rule, so enemies on other arena tiers are safe. Two cosmetic arrows
 fall every 0.25 s with no collision or damage.
 
-The zone is world-owned: it keeps raining through weapon swaps and player death,
-and frees itself after five seconds. The HUD shows a short aiming prompt while
-the marker is active.
+The zone is world-owned: it keeps raining through equipment changes and player
+death, and frees itself after five seconds. The HUD shows a short aiming prompt
+while the marker is active.
 
 All five skills work on the ground and in the air. Repulse, overhead, and
 charged sweep plant horizontal movement while gravity continues to apply. Jump
@@ -348,9 +386,9 @@ windup, charge, or recovery, but not its active or committed frames. Dodge can
 cancel the same cancelable skill phases on the ground or midair and never
 refunds the cooldown. Jump can
 also cancel those phases, but not a dash. LMB never interrupts a skill, and
-skill input during a dodge is ignored. Weapon swapping follows the same rule:
-it cancels windup, recovery, and cancelable skill phases including the charged
-shot, but never active damage frames or committed dash and jump-slam phases.
+skill input during a dodge is ignored. Equipment changes never cancel an action:
+the action finishes with the weapon that started it, and the new loadout becomes
+visible when it settles.
 
 ### Weakness
 
@@ -476,8 +514,8 @@ scripts/town.gd           # coastal site, districts, water kill plane
 scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
 scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
-scripts/player.gd         # actor body: collision, health/regen, camera, HitZone and visual host
-scripts/player_move_set.gd # private combat runtime: combo, jump, dodge, swap, skills, storm
+scripts/player.gd         # actor body: collision, health/regen, camera, equipment, visual host
+scripts/player_move_set.gd # private combat runtime: combo, jump, dodge, weapon selection, skills, storm
 scripts/actor_intent.gd   # one tick of sampled actor input (held + edge-pressed)
 scripts/actor_locomotion.gd # per-tick locomotion request applied by the actor body
 scripts/combat_snapshot.gd# read-only combat observation surface (fresh copy)
@@ -493,17 +531,24 @@ scripts/enemy_awareness.gd# aggro, first-attacker claim, LOS give-up, return, ar
 scripts/enemy_presentation.gd # health bar, weakness label, materials, telegraph glow, weapon tween
 scripts/enemy_snapshot.gd # read-only enemy awareness/action/presentation observation surface
 scripts/hit_zone.gd       # attack-shape module: derive, draw, and query volumes
-scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
+scripts/hud.gd            # health, hotbar, storm prompt, overlays, equipment-screen host
+scripts/equipment_screen.gd # code-built character sheet, preview, inventory, status line
+scripts/equipment_def.gd  # pure-data cosmetic item: stable ID, slot, style, palette
+scripts/equipment_slots.gd# shared slot enum, labels, accessories, inventory order
+scripts/equipment_result.gd # typed equip/unequip result mapped to the status line
+scripts/character_appearance.gd # shared world/preview body, weapon, and cosmetic builder
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
-scripts/weapon_def.gd     # weapon combo profile, air mode, skills, visual style
+scripts/weapon_def.gd     # weapon combo profile, air mode, two-handed flag, visual style
 scripts/weapon_skill_set.gd
 scripts/arrow.gd          # anti-tunneling projectile shared by bow shots and summoner orbs
 scripts/arrow_storm.gd    # world-owned five-second storm damage zone
 scripts/input_setup.gd    # input actions registered before the scene loads
 resources/skills/         # SkillDefs plus the greatsword and bow WeaponSkillSets
 resources/weapons/        # greatsword and bow WeaponDefs
+resources/equipment/      # fourteen code-styled cosmetic EquipmentDefs
 tests/town_smoke.tscn     # headless town layout, navmesh, and end-flow checks
 tests/combat_smoke.tscn   # headless combat and arena integration checks
+tests/equipment_smoke.tscn# headless equipment screen, unarmed, and cosmetic checks
 tests/hit_zone_smoke.tscn # headless shape table, target filtering, and path checks
 tests/moveset_smoke.tscn  # headless move-set runtime, intent, snapshot, and handler table
 tests/loadout_smoke.tscn  # headless runtime loadout and saved-equipment checks
@@ -520,6 +565,7 @@ are named constants in `scripts/arena.gd` and `scripts/town.gd`.
 
 ```sh
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/equipment_smoke.tscn
 godot --headless --path . res://tests/private_access_smoke.tscn
 godot --headless --path . res://tests/hit_zone_smoke.tscn
 godot --headless --path . res://tests/moveset_smoke.tscn
@@ -552,17 +598,26 @@ both end screens, every greatsword skill (radial range/stun/push, reticle
 overhead and weakness, ground and air slam corridors, charged sweep
 delay/auto-fire/aim lock), hit-zone node ownership, visibility timing, cancels
 and death, shape descriptions, overlapping attack ownership, weapon data and
-swapping, per-weapon cooldown persistence, visible arrow travel, query-only path
-ownership, and cover, the bow 10/11/30 combo, airborne
+equipment selection, per-weapon cooldown persistence, visible arrow travel,
+query-only path ownership, and cover, the bow 10/11/30 combo, airborne
 combo and landing reset, Evasive Shot and its hop, Triple Volley sequencing,
 Arrow Storm targeting/cancels/ticks/height band/cylinder shape/persistence,
 Concussive Shot knockback and brute immunity, Charged Shot pierce and aim
-tracking, bow hit kinds and weakness, skill priority and dodge/swap cancels, the
+tracking, bow hit kinds and weakness, skill priority and dodge cancels, the
 five-slot hotbar, all twelve stair routes, navmesh baking and cross-tier
 pathing, enemy chase across tiers, 10 m LOS aggro, damage provocation, the
 3 s give-up rule with no hard post leash, the archer kite/telegraph/cover flow,
 the summoner cap and orb pressure, return-to-post, re-aggro, spawn distribution,
 and the seven-enemy clear flow.
+
+The scene-level equipment smoke test boots the same flat arena, `Hud`, and
+`LocalPresentation` boundary. It covers the checked-in 14-item catalogue, the
+starting equipped set and derived inventory, `I` opening and `Esc` closing the
+screen, cursor/modal input and live movement/sprint, ignored look/combat input,
+double-click equip and unequip, empty slots, unarmed half damage and five empty
+hotbar slots, duplicate accessory rejection, two-handed off-hand deactivation,
+hotbar rebuilds and per-weapon cooldown persistence, in-flight attack weapon
+snapshots, and world/preview appearance including the hidden inactive off-hand.
 
 The town smoke test covers the safe spawn, fountain animation, the fifteen-enemy
 roster and its district composition, procedural enemy props, archer kiting and

@@ -39,7 +39,7 @@ enemies holds it; clear them all to win:
 - `LMB` equipped weapon combo; air slash with the greatsword, continuing arrows with the bow
 - `Shift` dodge / hold to sprint
 - `1`–`5` equipped weapon skills
-- `` ` `` swap between the greatsword and bow
+- `I` open the local equipment screen; double-click inventory items to equip and equipped items to unequip
 - `R` restart after death or clear (the world keeps running until you do)
 - `Esc` cancel Arrow Storm aiming and toggle mouse capture
 
@@ -77,6 +77,7 @@ harness. Gameplay replication and prediction are follow-up work.
 ```sh
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/equipment_smoke.tscn
 godot --headless --path . res://tests/hit_zone_smoke.tscn
 godot --headless --path . res://tests/content_registry_smoke.tscn
 godot --headless --path . res://tests/handoff_smoke.tscn

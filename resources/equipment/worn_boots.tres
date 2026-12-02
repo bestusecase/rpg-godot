@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"worn_boots"
+display_name = "Worn Boots"
+slot = 4
+visual_style = 6
+primary_color = Color(0.35, 0.25, 0.16, 1)
+secondary_color = Color(0.22, 0.16, 0.10, 1)
+accent_color = Color(0.48, 0.35, 0.21, 1)

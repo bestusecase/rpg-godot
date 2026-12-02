@@ -6,7 +6,7 @@ extends RefCounted
 ## The persisted form contains one stable content ID only:
 ## `{"equipped_weapon_id": "greatsword"}`. It never contains `res://` paths,
 ## Resource objects, instance IDs, display names, weapon lists, or derived
-## skill-set IDs. The weapon list and its swap order stay content-defined, so
+## skill-set IDs. The weapon list and its content order stay content-defined, so
 ## they are resolved from the active ContentRegistry rather than saved.
 ##
 ## Restoring is all-or-nothing. The equipped ID is resolved against the

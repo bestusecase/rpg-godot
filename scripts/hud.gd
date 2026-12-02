@@ -31,8 +31,14 @@ var presence_rows: Dictionary = {}
 var local_name_label: Label
 ## Shared online town countdown. Hidden in local play and while enemies live.
 var town_countdown_label: Label
+## Local character sheet opened with I. The HUD always constructs it, but only
+## the local presentation layer binds a player; network clients never show it.
+var equipment_screen: EquipmentScreen
+var equipment_open := false
 
 var _root: Control
+var _equipment_player: PlayerCharacter
+var _hidden_for_equipment: Array[Control] = []
 
 
 ## Two pips next to the health bar. Full charges are bright, spent charges are
@@ -286,7 +292,7 @@ func _build() -> void:
 	add_child(_root)
 
 	controls_label = Label.new()
-	controls_label.text = "SPACE  jump / double jump      LMB  combo / air attack      SHIFT  dodge / sprint      1-5  skills      `  swap weapon      ESC  free cursor"
+	controls_label.text = "SPACE  jump / double jump      LMB  combo / air attack      SHIFT  dodge / sprint      1-5  skills      I  equipment      ESC  free cursor"
 	controls_label.position = Vector2(24, 18)
 	controls_label.add_theme_font_size_override("font_size", 15)
 	controls_label.add_theme_color_override("font_color", Color(0.78, 0.81, 0.88, 0.85))
@@ -470,6 +476,89 @@ func _build() -> void:
 	subtitle_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(subtitle_label)
 
+	equipment_screen = EquipmentScreen.new()
+	_root.add_child(equipment_screen)
+	_hidden_for_equipment = [
+		controls_label,
+		local_name_label,
+		health_label,
+		health_bar,
+		dodge_label,
+		dodge_pips,
+		crosshair,
+		aim_prompt,
+	]
+
+
+## Binds the local character sheet to a player. Called only by the local
+## presentation layer; there is no network path.
+func bind_equipment(player: PlayerCharacter) -> void:
+	if equipment_screen == null or player == null:
+		return
+	_equipment_player = player
+	equipment_screen.setup(player)
+
+
+func is_equipment_open() -> bool:
+	return equipment_open
+
+
+func open_equipment() -> void:
+	if equipment_screen == null or _equipment_player == null \
+		or not is_instance_valid(_equipment_player):
+		return
+	if equipment_open:
+		return
+	equipment_open = true
+	equipment_screen.visible = true
+	equipment_screen.move_to_front()
+	_set_normal_hud_visible(false)
+	equipment_screen.refresh(true)
+
+
+func close_equipment() -> void:
+	if equipment_screen == null or not equipment_open:
+		return
+	equipment_open = false
+	equipment_screen.visible = false
+	equipment_screen.clear_status()
+	_set_normal_hud_visible(true)
+	if aim_prompt != null:
+		aim_prompt.visible = false
+
+
+func refresh_equipment() -> void:
+	if equipment_screen != null:
+		equipment_screen.refresh(false)
+
+
+func equip_item(item_id: StringName) -> EquipmentResult:
+	if equipment_screen == null:
+		return EquipmentResult.failure(
+			EquipmentResult.Code.NOT_OWNED, "No local character is bound."
+		)
+	return equipment_screen.equip_item(item_id)
+
+
+func unequip_slot(slot: int) -> EquipmentResult:
+	if equipment_screen == null:
+		return EquipmentResult.failure(
+			EquipmentResult.Code.NOT_OWNED, "No local character is bound."
+		)
+	return equipment_screen.unequip_slot(slot)
+
+
+func _set_normal_hud_visible(visible_state: bool) -> void:
+	for widget in _hidden_for_equipment:
+		if widget == null:
+			continue
+		if widget == crosshair and overlay != null and overlay.visible:
+			widget.visible = false
+		else:
+			widget.visible = visible_state
+	if hotbar != null:
+		hotbar.visible = visible_state
+
 
 func setup_skills(skill_set: WeaponSkillSet) -> void:
 	if hotbar != null:
@@ -489,6 +578,7 @@ func setup_skills(skill_set: WeaponSkillSet) -> void:
 	hotbar.offset_top = -(SLOT_TOTAL_HEIGHT + BAR_BOTTOM_MARGIN)
 	hotbar.offset_bottom = -BAR_BOTTOM_MARGIN
 	hotbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hotbar.visible = not equipment_open
 	_root.add_child(hotbar)
 
 	for i in range(SLOT_COUNT):
@@ -499,8 +589,11 @@ func setup_skills(skill_set: WeaponSkillSet) -> void:
 		hotbar.add_child(slot)
 		skill_slots.append(slot)
 
-	# The end overlay is built first; keep it above the hotbar when shown.
+	# The end overlay is built first; keep it above the hotbar when shown, but
+	# the open equipment sheet still owns the screen until it closes.
 	overlay.move_to_front()
+	if equipment_open and equipment_screen != null:
+		equipment_screen.move_to_front()
 
 
 ## Rebinds the hotbar to a new skill set while carrying each slot's cooldown
@@ -551,6 +644,8 @@ func set_storm_prompt_visible(active: bool) -> void:
 
 
 func set_health(current: float, maximum: float) -> void:
+	if equipment_screen != null:
+		equipment_screen.set_health(current, maximum)
 	if health_bar == null:
 		return
 	health_bar.max_value = maximum
@@ -678,6 +773,7 @@ func set_town_countdown(remaining_ms: int, active: bool) -> void:
 
 
 func show_end(title: String, color: Color) -> void:
+	close_equipment()
 	overlay.visible = true
 	title_label.text = title
 	title_label.add_theme_color_override("font_color", color)
@@ -687,4 +783,4 @@ func show_end(title: String, color: Color) -> void:
 
 func hide_end() -> void:
 	overlay.visible = false
-	crosshair.visible = true
+	crosshair.visible = not equipment_open

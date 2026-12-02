@@ -10,6 +10,7 @@ display_name = "Bow"
 visual_style = 1
 attack_mode = 1
 air_mode = 1
+two_handed = true
 skills = ExtResource("2_skills")
 light1_damage = 10.0
 light2_damage = 11.0

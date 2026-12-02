@@ -163,18 +163,16 @@ func _neutral_command() -> Dictionary:
 
 
 func _equip_bow(client: NetworkClient, body: PlayerCharacter) -> void:
-	client.set_command_source(func() -> Dictionary:
-		return {
-			"move": Vector2.ZERO,
-			"look": Vector2.ZERO,
-			"buttons": NetProtocol.INPUT_BUTTON_SWAP,
-		}
-	)
+	# Online equipment commands are deliberately deferred, so the test arms the
+	# authoritative body through the public local equipment contract. The
+	# replicated actor record then carries the bow ID to the clients.
+	client.set_command_source(_neutral_command)
+	var result: EquipmentResult = body.equip_item(&"bow")
+	_check(result.is_ok(), "the bow equips on the authoritative server body")
 	await _wait_until(
 		func() -> bool: return String(body.get_active_weapon_id()) == "bow",
 		3.0
 	)
-	client.set_command_source(_neutral_command)
 	await _wait_until(
 		func() -> bool: return _local_weapon_id(client) == "bow",
 		3.0

@@ -363,6 +363,8 @@ func _validate_resources(errors: Array[String]) -> void:
 				_validate_skill(entry, errors)
 			"weapon_skill_set":
 				_validate_skill_set(entry, errors)
+			"equipment":
+				_validate_equipment(entry, errors)
 			"player_tunables":
 				_validate_player_tunables(entry, errors)
 			"enemy_tunables":
@@ -455,6 +457,37 @@ func _validate_weapon(entry: Dictionary, errors: Array[String]) -> void:
 			"%s: manifest references %s do not match skill set order %s"
 			% [label, _join_ids(declared_ids), _join_ids(actual_ids)]
 		)
+
+
+func _validate_equipment(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var equipment: EquipmentDef = get_equipment(id)
+	var label := "equipment '%s'" % id
+	if equipment == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	if equipment.display_name.strip_edges().is_empty():
+		errors.append("%s: display_name must not be empty" % label)
+	_validate_enum(
+		int(equipment.slot),
+		int(EquipmentSlots.Slot.HELMET),
+		int(EquipmentSlots.Slot.ACCESSORY_2),
+		"slot",
+		label,
+		errors
+	)
+	_validate_enum(
+		int(equipment.visual_style),
+		0,
+		int(EquipmentDef.VisualStyle.TAIL),
+		"visual_style",
+		label,
+		errors
+	)
+	_validate_color(equipment.primary_color, "primary_color", label, errors)
+	_validate_color(equipment.secondary_color, "secondary_color", label, errors)
+	_validate_color(equipment.accent_color, "accent_color", label, errors)
 
 
 func _validate_skill_set(entry: Dictionary, errors: Array[String]) -> void:
@@ -789,6 +822,8 @@ func _resource_has_type(resource: Resource, type: String) -> bool:
 			return resource is SkillDef
 		"weapon_skill_set":
 			return resource is WeaponSkillSet
+		"equipment":
+			return resource is EquipmentDef
 		"player_tunables":
 			return resource is PlayerTunables
 		"enemy_tunables":
@@ -808,6 +843,8 @@ func _expected_class(type: String) -> String:
 			return "SkillDef"
 		"weapon_skill_set":
 			return "WeaponSkillSet"
+		"equipment":
+			return "EquipmentDef"
 		"player_tunables":
 			return "PlayerTunables"
 		"enemy_tunables":
@@ -826,6 +863,8 @@ func _resource_stable_id(resource: Resource) -> String:
 		return String((resource as SkillDef).id)
 	if resource is WeaponSkillSet:
 		return String((resource as WeaponSkillSet).id)
+	if resource is EquipmentDef:
+		return String((resource as EquipmentDef).id)
 	if resource is PlayerTunables:
 		return String((resource as PlayerTunables).id)
 	if resource is EnemyTunables:
@@ -971,6 +1010,23 @@ func get_weapon_skill_set(id: String) -> WeaponSkillSet:
 	return _resources_by_id.get(id) as WeaponSkillSet
 
 
+func get_equipment(id: String) -> EquipmentDef:
+	return _resources_by_id.get(id) as EquipmentDef
+
+
+## Every cosmetic definition in manifest order. Callers that present an
+## inventory apply the equipment-slot order on top of this content order.
+func get_equipment_catalogue() -> Array[EquipmentDef]:
+	var catalogue: Array[EquipmentDef] = []
+	for entry in manifest.entries:
+		if String(entry.get("type", "")) != "equipment":
+			continue
+		var equipment := get_equipment(String(entry["id"]))
+		if equipment != null:
+			catalogue.append(equipment)
+	return catalogue
+
+
 func get_player_tunables(id: String) -> PlayerTunables:
 	return _resources_by_id.get(id) as PlayerTunables
 
@@ -989,7 +1045,7 @@ func get_town_rules(id: String) -> TownRules:
 
 func describe() -> String:
 	return (
-		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills, %d player tunables, %d enemy tunables, %d town layouts, %d town rule sets"
+		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills, %d equipment, %d player tunables, %d enemy tunables, %d town layouts, %d town rule sets"
 		% [
 			content_version,
 			content_schema_version,
@@ -997,6 +1053,7 @@ func describe() -> String:
 			get_ids("weapon").size(),
 			get_ids("weapon_skill_set").size(),
 			get_ids("skill").size(),
+			get_ids("equipment").size(),
 			get_ids("player_tunables").size(),
 			get_ids("enemy_tunables").size(),
 			get_ids("town_spawn_layout").size(),

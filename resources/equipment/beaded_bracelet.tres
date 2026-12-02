@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"beaded_bracelet"
+display_name = "Beaded Bracelet"
+slot = 7
+visual_style = 11
+primary_color = Color(0.38, 0.52, 0.58, 1)
+secondary_color = Color(0.24, 0.36, 0.44, 1)
+accent_color = Color(0.76, 0.88, 0.86, 1)

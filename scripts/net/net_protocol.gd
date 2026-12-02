@@ -153,7 +153,8 @@ const INPUT_BUTTON_ACTIONS := {
 	&"jump": INPUT_BUTTON_JUMP,
 	&"dodge": INPUT_BUTTON_DODGE,
 	&"sprint": INPUT_BUTTON_SPRINT,
-	&"swap_weapon": INPUT_BUTTON_SWAP,
+	# INPUT_BUTTON_SWAP (16) stays reserved for the online equipment follow-up.
+	# No local or command action maps to it, so the bit cannot change a weapon.
 	&"skill_1": INPUT_BUTTON_SKILL_1,
 	&"skill_2": INPUT_BUTTON_SKILL_2,
 	&"skill_3": INPUT_BUTTON_SKILL_3,

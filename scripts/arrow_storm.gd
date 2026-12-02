@@ -2,7 +2,7 @@ class_name ArrowStorm
 extends Node3D
 
 ## World-owned Arrow Storm damage zone. It is placed by the player but lives
-## under the level, so weapon swaps and player death do not interrupt it.
+## under the level, so equipment changes and player death do not interrupt it.
 ##
 ## The dedicated server owns spawn, ticks, damage, lifetime, and cleanup. Ticks
 ## are emitted as domain signals so `GameServer` can label them with a stable

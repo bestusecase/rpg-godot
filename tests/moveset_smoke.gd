@@ -267,6 +267,11 @@ func _test_handler_table() -> void:
 	var pair := _new_body()
 	var moveset: PlayerMoveSet = pair[1]
 	var cast: SkillCast = moveset.get_cast()
+	_check(not moveset.has_method("try_swap_weapon"), "the move set has no instant swap path")
+	_check(
+		not ActorIntent.ACTIONS.has(&"swap_weapon"),
+		"the actor intent stream has no swap action"
+	)
 	var count := SkillCast.behavior_count()
 	_check(count == 9, "nine skill behaviors exist")
 	for behavior in range(count):
@@ -379,8 +384,25 @@ func _test_storm_place_and_cancel() -> void:
 	_check(moveset.get_skill_remaining()[2] > 10.0, "placement spends the storm cooldown")
 
 	moveset.set_skill_cooldown(2, 0.0)
+	moveset.set_weapon_cooldown(0, 2, 0.0)
 	_press(moveset, ActorIntent.SKILL_3)
 	_check(moveset.is_storm_aiming(), "aiming can start again")
+	moveset.select_weapon(0)
+	_press(moveset, ActorIntent.ATTACK)
+	var cooldowns := moveset.get_weapon_cooldowns()
+	_check(
+		float(cooldowns[1][2]) > 10.0,
+		"a storm placed after an equipment change spends the bow cooldown"
+	)
+	_check(
+		float(cooldowns[0][2]) == 0.0,
+		"the newly equipped weapon does not pay for the old storm"
+	)
+
+	moveset.select_weapon(1)
+	moveset.set_weapon_cooldown(1, 2, 0.0)
+	_press(moveset, ActorIntent.SKILL_3)
+	_check(moveset.is_storm_aiming(), "aiming can start a third time")
 	moveset.cancel_storm_aim()
 	_check(not moveset.is_storm_aiming(), "cancelling leaves the aiming mode")
 	_check(moveset.get_skill_remaining()[2] == 0.0, "cancelling spends no cooldown")

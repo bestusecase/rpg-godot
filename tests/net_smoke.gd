@@ -509,6 +509,18 @@ func _test_client_actor_registry() -> void:
 
 
 func _test_input_commands() -> void:
+	_check(
+		NetProtocol.INPUT_BUTTON_SWAP == 16,
+		"the swap button bit keeps its reserved protocol number"
+	)
+	_check(
+		NetProtocol.button_bit(&"swap_weapon") == 0,
+		"the reserved swap bit does not map to a weapon-changing action"
+	)
+	_check(
+		not NetProtocol.INPUT_BUTTON_ACTIONS.has(&"swap_weapon"),
+		"the reserved swap bit is absent from the action table"
+	)
 	var command := NetProtocol.input_command(
 		7, 420, Vector2(0.5, 0.5), Vector2(1.25, -0.1), NetProtocol.INPUT_BUTTON_JUMP
 	)

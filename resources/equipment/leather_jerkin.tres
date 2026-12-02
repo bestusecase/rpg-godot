@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"leather_jerkin"
+display_name = "Leather Jerkin"
+slot = 2
+visual_style = 2
+primary_color = Color(0.43, 0.28, 0.16, 1)
+secondary_color = Color(0.29, 0.19, 0.11, 1)
+accent_color = Color(0.64, 0.46, 0.26, 1)

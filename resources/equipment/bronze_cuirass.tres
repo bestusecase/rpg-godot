@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"bronze_cuirass"
+display_name = "Bronze Cuirass"
+slot = 2
+visual_style = 3
+primary_color = Color(0.68, 0.45, 0.22, 1)
+secondary_color = Color(0.44, 0.28, 0.14, 1)
+accent_color = Color(0.88, 0.68, 0.32, 1)

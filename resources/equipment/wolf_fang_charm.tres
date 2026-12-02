@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"wolf_fang_charm"
+display_name = "Wolf Fang Charm"
+slot = 6
+visual_style = 12
+primary_color = Color(0.42, 0.44, 0.48, 1)
+secondary_color = Color(0.26, 0.28, 0.32, 1)
+accent_color = Color(0.93, 0.92, 0.84, 1)

@@ -85,9 +85,11 @@ architecture.
 ### Skills
 
 **Status:** The greatsword's basic five-skill weapon move set and the Sneaky
-Archer's bow kit are implemented in the combat prototype, including weapon
-swapping between the two. Skill acquisition, progression trees, stealth
-mechanics, and the classless character-skill system remain design notes.
+Archer's bow kit are implemented in the combat prototype, together with a local
+equipment screen that equips one weapon at a time (or none, for unarmed) and a
+code-built cosmetic wardrobe. Skill acquisition, progression trees, stealth
+mechanics, the classless character-skill system, and online equipment changes
+remain design notes.
 
 Skills are divided into two categories: **Weapon Skills** and **Character
 Skills**.

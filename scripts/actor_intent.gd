@@ -12,7 +12,6 @@ const JUMP := 1 << 0
 const ATTACK := 1 << 1
 const DODGE := 1 << 2
 const SPRINT := 1 << 3
-const SWAP_WEAPON := 1 << 4
 const CANCEL := 1 << 5
 const SKILL_1 := 1 << 6
 const SKILL_2 := 1 << 7
@@ -26,7 +25,6 @@ const ACTIONS: Array[StringName] = [
 	&"jump",
 	&"attack",
 	&"dodge",
-	&"swap_weapon",
 	&"ui_cancel",
 	&"skill_1",
 	&"skill_2",
@@ -57,8 +55,6 @@ static func bit_for(action: StringName) -> int:
 			return DODGE
 		&"sprint":
 			return SPRINT
-		&"swap_weapon":
-			return SWAP_WEAPON
 		&"ui_cancel":
 			return CANCEL
 		&"skill_1":

@@ -24,6 +24,8 @@ func _ready() -> void:
 		push_error("LocalPresentation must be a child of a LevelSimulation")
 		return
 	simulation.player_spawned.connect(_on_player_spawned)
+	simulation.player_died.connect(_on_player_died)
+	simulation.player_removed.connect(_on_player_removed)
 	simulation.run_ended.connect(_on_run_ended)
 	simulation.run_reset.connect(_on_run_reset)
 	simulation.hit_landed.connect(_on_hit_landed)
@@ -34,6 +36,7 @@ func _ready() -> void:
 
 func _on_player_spawned(new_player: PlayerCharacter) -> void:
 	player = new_player
+	_close_equipment(false)
 	if hud == null:
 		return
 	player.health_changed.connect(hud.set_health)
@@ -46,6 +49,8 @@ func _on_player_spawned(new_player: PlayerCharacter) -> void:
 	# rebinds hotbar definitions without a scene reload.
 	if simulation.has_method("bind_hud"):
 		simulation.bind_hud(hud, player)
+	if simulation.content != null:
+		hud.bind_equipment(player)
 
 
 func _seed_hud() -> void:
@@ -76,6 +81,7 @@ func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:
 func _on_run_ended(_outcome: String, title: String, color: Color) -> void:
 	# A lethal hit can arrive during hitstop. Cancel it here so the world keeps
 	# running at normal speed while the end overlay is visible.
+	_close_equipment(false)
 	_hitstop_id += 1
 	Engine.time_scale = 1.0
 	if hud != null:
@@ -85,10 +91,67 @@ func _on_run_ended(_outcome: String, title: String, color: Color) -> void:
 
 
 func _on_run_reset() -> void:
+	_close_equipment(false)
 	if hud != null:
 		hud.hide_end()
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _on_player_died(died_player: PlayerCharacter) -> void:
+	if died_player != player:
+		return
+	_close_equipment(false)
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _on_player_removed(removed_player: PlayerCharacter) -> void:
+	if removed_player != player:
+		return
+	_close_equipment(false)
+	player = null
+
+
+func _open_equipment() -> void:
+	if hud == null or player == null or simulation == null:
+		return
+	if simulation.ended or not player.is_alive():
+		return
+	hud.open_equipment()
+	if not hud.is_equipment_open():
+		return
+	player.set_modal_input(true)
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _close_equipment(restore_cursor := true) -> void:
+	if hud != null and hud.is_equipment_open():
+		hud.close_equipment()
+	if player != null:
+		player.set_modal_input(false)
+	if restore_cursor and player != null and player.is_alive() \
+		and DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.is_echo():
+		return
+	if event.is_action_pressed("equipment"):
+		if hud == null:
+			return
+		if hud.is_equipment_open():
+			_close_equipment()
+		else:
+			_open_equipment()
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("ui_cancel") and hud != null \
+		and hud.is_equipment_open():
+		_close_equipment()
+		get_viewport().set_input_as_handled()
 
 
 const HITSTOP_DURATIONS := {

@@ -20,6 +20,8 @@ const TEMP_INVALID_ENEMY_PATH := "res://tests/.content_registry_tmp/invalid_enem
 const TEMP_INVALID_LAYOUT_PATH := "res://tests/.content_registry_tmp/invalid_town_spawns.tres"
 const TEMP_INVALID_RULES_PATH := "res://tests/.content_registry_tmp/invalid_town_rules.tres"
 const TEMP_INVALID_SUMMON_PATH := "res://tests/.content_registry_tmp/invalid_summon_tunables.tres"
+const TEMP_INVALID_EQUIPMENT_PATH := "res://tests/.content_registry_tmp/invalid_equipment.tres"
+const TEMP_WRONG_TYPE_EQUIPMENT_PATH := "res://tests/.content_registry_tmp/wrong_type_equipment.tres"
 
 var failures: Array[String] = []
 var _temp_files: Array[String] = []
@@ -76,6 +78,7 @@ func _run() -> void:
 	_test_stable_ids(registry)
 	_test_discovered_resources(registry)
 	_test_weapons(registry)
+	_test_equipment(registry)
 	_test_skills(registry)
 	_test_saved_equipment_references(registry)
 	_test_tunables(registry)
@@ -87,7 +90,7 @@ func _run() -> void:
 
 func _test_stable_ids(registry) -> void:
 	var all_ids: Array = registry.get_ids()
-	_check(all_ids.size() == 22, "registry contains all 22 manifest entries")
+	_check(all_ids.size() == 36, "registry contains all 36 manifest entries")
 	var seen: Dictionary = {}
 	for id in all_ids:
 		var stable_id := String(id)
@@ -112,12 +115,14 @@ func _test_discovered_resources(registry) -> void:
 	var weapon_ids: Array[String] = registry.get_ids("weapon")
 	var set_ids: Array[String] = registry.get_ids("weapon_skill_set")
 	var skill_ids: Array[String] = registry.get_ids("skill")
+	var equipment_ids: Array[String] = registry.get_ids("equipment")
 	var player_ids: Array[String] = registry.get_ids("player_tunables")
 	var enemy_ids: Array[String] = registry.get_ids("enemy_tunables")
 	var layout_ids: Array[String] = registry.get_ids("town_spawn_layout")
 	var rules_ids: Array[String] = registry.get_ids("town_rules")
 	var disk_weapons := _scan_resource_ids("res://resources/weapons", "WeaponDef")
 	var disk_skills := _scan_resource_ids("res://resources/skills", "SkillDef")
+	var disk_equipment := _scan_resource_ids("res://resources/equipment", "EquipmentDef")
 	var disk_players := _scan_resource_ids("res://resources/tunables", "PlayerTunables")
 	var disk_enemies := _scan_resource_ids("res://resources/tunables", "EnemyTunables")
 	var disk_layouts := _scan_resource_ids("res://resources/town", "TownSpawnLayout")
@@ -128,6 +133,14 @@ func _test_discovered_resources(registry) -> void:
 	_check(
 		skill_ids.size() == 10,
 		"all 10 checked-in SkillDefs have stable IDs (got %d)" % skill_ids.size()
+	)
+	_check(
+		equipment_ids.size() == 14,
+		"all 14 checked-in EquipmentDefs have stable IDs (got %d)" % equipment_ids.size()
+	)
+	_check(
+		_same_ids(disk_equipment, equipment_ids),
+		"manifest registers every checked-in EquipmentDef (%d)" % disk_equipment.size()
 	)
 	_check(
 		player_ids.size() == 1,
@@ -198,6 +211,10 @@ func _test_weapons(registry) -> void:
 			weapon.projectile_speed > 0.0 and weapon.projectile_lifetime > 0.0,
 			"weapon '%s' owns positive projectile speed and lifetime" % id
 		)
+		_check(
+			weapon.two_handed,
+			"weapon '%s' is data-driven as two-handed" % id
+		)
 
 		_check(weapon.skills != null, "weapon '%s' has a SkillSet" % id)
 		if weapon.skills == null:
@@ -248,6 +265,72 @@ func _test_weapons(registry) -> void:
 					and by_id.behavior == by_skill_path.behavior,
 				"weapon '%s' skill '%s' preserves cooldown, damage, and behavior" % [id, skill_id]
 			)
+
+
+func _test_equipment(registry) -> void:
+	var expected := {
+		"travellers_hood": 1,
+		"iron_helm": 1,
+		"leather_jerkin": 2,
+		"bronze_cuirass": 2,
+		"cloth_leggings": 3,
+		"padded_greaves": 3,
+		"worn_boots": 4,
+		"iron_toed_boots": 4,
+		"wooden_buckler": 5,
+		"hand_lantern": 5,
+		"copper_ring": 6,
+		"beaded_bracelet": 7,
+		"wolf_fang_charm": 6,
+		"fox_tail_charm": 7,
+	}
+	var catalogue: Array[EquipmentDef] = registry.get_equipment_catalogue()
+	_check(catalogue.size() == 14, "the equipment catalogue exposes every cosmetic item")
+	for equipment_id in registry.get_ids("equipment"):
+		var id := String(equipment_id)
+		var entry: Dictionary = registry.get_entry(id)
+		var equipment: EquipmentDef = registry.get_equipment(id)
+		_check(equipment != null, "equipment '%s' resolves by stable ID" % id)
+		if equipment == null:
+			continue
+		var by_path: EquipmentDef = load(entry.get("path", ""))
+		_check(
+			by_path != null
+				and by_path.resource_path == equipment.resource_path
+				and String(by_path.id) == id,
+			"equipment '%s' loads the same resource by path and ID" % id
+		)
+		_check(
+			expected.has(id) and equipment.slot == int(expected[id]),
+			"equipment '%s' declares its character-sheet slot" % id
+		)
+		_check(
+			not equipment.display_name.strip_edges().is_empty(),
+			"equipment '%s' has a display name" % id
+		)
+		_check(
+			equipment.slot >= EquipmentSlots.Slot.HELMET
+				and equipment.slot <= EquipmentSlots.Slot.ACCESSORY_2,
+			"equipment '%s' uses a cosmetic slot" % id
+		)
+		_check(
+			equipment.visual_style >= 0
+				and equipment.visual_style <= EquipmentDef.VisualStyle.TAIL,
+			"equipment '%s' uses a known procedural style" % id
+		)
+		_check(
+			EquipmentSlots.accepts(equipment.slot, equipment.slot),
+			"equipment '%s' fits its own slot" % id
+		)
+
+	var accessories: EquipmentDef = registry.get_equipment("copper_ring")
+	var accessory_target: EquipmentDef = registry.get_equipment("beaded_bracelet")
+	_check(
+		accessories != null and accessory_target != null
+			and EquipmentSlots.accepts(accessories.slot, EquipmentSlots.Slot.ACCESSORY_2)
+			and EquipmentSlots.accepts(accessory_target.slot, EquipmentSlots.Slot.ACCESSORY_1),
+		"accessory definitions are interchangeable between both accessory slots"
+	)
 
 
 func _test_skills(registry) -> void:
@@ -750,6 +833,45 @@ func _test_invalid_manifests() -> void:
 	path = _write_manifest("bad_commit", data)
 	_assert_rejected("manifest with an invalid source commit", path, ["source_commit"])
 
+	var invalid_equipment_path := _write_invalid_equipment_resource()
+	data = _base_manifest()
+	data["resources"].append(
+		{
+			"id": "invalid_equipment",
+			"type": "equipment",
+			"path": invalid_equipment_path,
+			"references": [],
+		}
+	)
+	path = _write_manifest("bad_equipment_values", data)
+	_assert_rejected(
+		"equipment with an invalid slot, style, and palette",
+		path,
+		[
+			"slot 99 is outside valid range",
+			"visual_style 99 is outside valid range",
+			"primary_color must be in [0, 1]",
+			"display_name must not be empty",
+		]
+	)
+
+	var wrong_type_path := _write_wrong_type_equipment_resource()
+	data = _base_manifest()
+	data["resources"].append(
+		{
+			"id": "invalid_equipment_type",
+			"type": "equipment",
+			"path": wrong_type_path,
+			"references": [],
+		}
+	)
+	path = _write_manifest("equipment_wrong_type", data)
+	_assert_rejected(
+		"equipment entry pointing at a weapon resource",
+		path,
+		["is not a EquipmentDef"]
+	)
+
 	var invalid_skill_path := _write_invalid_skill_resource()
 	data = _base_manifest()
 	data["resources"].append(
@@ -919,6 +1041,42 @@ func _assert_rejected(label: String, path: String, expected_fragments: Array) ->
 func _errors_contain(errors: Array[String], fragment: String) -> bool:
 	var joined := "\n".join(PackedStringArray(errors)).to_lower()
 	return joined.contains(fragment.to_lower())
+
+
+func _write_invalid_equipment_resource() -> String:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEMP_RESOURCE_DIR))
+	var source: EquipmentDef = load("res://resources/equipment/travellers_hood.tres")
+	if source == null:
+		_check(false, "could not load a source EquipmentDef for fixture")
+		return ""
+	var invalid: EquipmentDef = source.duplicate(true)
+	invalid.id = &"invalid_equipment"
+	invalid.display_name = " "
+	invalid.slot = 99
+	invalid.visual_style = 99
+	invalid.primary_color = Color(2.0, 0.0, 0.0, 1.0)
+	var error := ResourceSaver.save(invalid, TEMP_INVALID_EQUIPMENT_PATH)
+	if error != OK:
+		_check(false, "could not generate invalid equipment fixture: %s" % error_string(error))
+		return ""
+	_temp_files.append(TEMP_INVALID_EQUIPMENT_PATH)
+	return TEMP_INVALID_EQUIPMENT_PATH
+
+
+func _write_wrong_type_equipment_resource() -> String:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEMP_RESOURCE_DIR))
+	var source: WeaponDef = load("res://resources/weapons/greatsword.tres")
+	if source == null:
+		_check(false, "could not load a source WeaponDef for wrong-type fixture")
+		return ""
+	var wrong: WeaponDef = source.duplicate(true)
+	wrong.id = &"invalid_equipment_type"
+	var error := ResourceSaver.save(wrong, TEMP_WRONG_TYPE_EQUIPMENT_PATH)
+	if error != OK:
+		_check(false, "could not generate wrong-type equipment fixture: %s" % error_string(error))
+		return ""
+	_temp_files.append(TEMP_WRONG_TYPE_EQUIPMENT_PATH)
+	return TEMP_WRONG_TYPE_EQUIPMENT_PATH
 
 
 func _write_invalid_skill_resource() -> String:
@@ -1115,6 +1273,8 @@ func _scan_resource_ids(dir_path: String, class_name_filter: String) -> Array[St
 			continue
 		if class_name_filter == "WeaponDef" and not resource is WeaponDef:
 			continue
+		if class_name_filter == "EquipmentDef" and not resource is EquipmentDef:
+			continue
 		if class_name_filter == "PlayerTunables" and not resource is PlayerTunables:
 			continue
 		if class_name_filter == "EnemyTunables" and not resource is EnemyTunables:
@@ -1137,6 +1297,8 @@ func _resource_stable_id(resource: Resource) -> String:
 		return String((resource as SkillDef).id)
 	if resource is WeaponSkillSet:
 		return String((resource as WeaponSkillSet).id)
+	if resource is EquipmentDef:
+		return String((resource as EquipmentDef).id)
 	if resource is PlayerTunables:
 		return String((resource as PlayerTunables).id)
 	if resource is EnemyTunables:

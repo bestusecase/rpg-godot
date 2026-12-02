@@ -1,6 +1,6 @@
 {
   "content_schema_version": 1,
-  "content_version": "1.8.0",
+  "content_version": "1.9.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
@@ -165,6 +165,90 @@
       "id": "coastal_town_spawns",
       "type": "town_spawn_layout",
       "path": "res://resources/town/coastal_town_spawns.tres",
+      "references": []
+    },
+    {
+      "id": "beaded_bracelet",
+      "type": "equipment",
+      "path": "res://resources/equipment/beaded_bracelet.tres",
+      "references": []
+    },
+    {
+      "id": "bronze_cuirass",
+      "type": "equipment",
+      "path": "res://resources/equipment/bronze_cuirass.tres",
+      "references": []
+    },
+    {
+      "id": "cloth_leggings",
+      "type": "equipment",
+      "path": "res://resources/equipment/cloth_leggings.tres",
+      "references": []
+    },
+    {
+      "id": "copper_ring",
+      "type": "equipment",
+      "path": "res://resources/equipment/copper_ring.tres",
+      "references": []
+    },
+    {
+      "id": "fox_tail_charm",
+      "type": "equipment",
+      "path": "res://resources/equipment/fox_tail_charm.tres",
+      "references": []
+    },
+    {
+      "id": "hand_lantern",
+      "type": "equipment",
+      "path": "res://resources/equipment/hand_lantern.tres",
+      "references": []
+    },
+    {
+      "id": "iron_helm",
+      "type": "equipment",
+      "path": "res://resources/equipment/iron_helm.tres",
+      "references": []
+    },
+    {
+      "id": "iron_toed_boots",
+      "type": "equipment",
+      "path": "res://resources/equipment/iron_toed_boots.tres",
+      "references": []
+    },
+    {
+      "id": "leather_jerkin",
+      "type": "equipment",
+      "path": "res://resources/equipment/leather_jerkin.tres",
+      "references": []
+    },
+    {
+      "id": "padded_greaves",
+      "type": "equipment",
+      "path": "res://resources/equipment/padded_greaves.tres",
+      "references": []
+    },
+    {
+      "id": "travellers_hood",
+      "type": "equipment",
+      "path": "res://resources/equipment/travellers_hood.tres",
+      "references": []
+    },
+    {
+      "id": "wolf_fang_charm",
+      "type": "equipment",
+      "path": "res://resources/equipment/wolf_fang_charm.tres",
+      "references": []
+    },
+    {
+      "id": "wooden_buckler",
+      "type": "equipment",
+      "path": "res://resources/equipment/wooden_buckler.tres",
+      "references": []
+    },
+    {
+      "id": "worn_boots",
+      "type": "equipment",
+      "path": "res://resources/equipment/worn_boots.tres",
       "references": []
     }
   ]

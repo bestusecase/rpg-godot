@@ -18,6 +18,8 @@ enum AirMode {
 enum VisualStyle {
 	GREATSWORD,
 	BOW,
+	## No weapon mesh. Used by the code-built unarmed profile.
+	NONE,
 }
 
 @export_group("Identity")
@@ -26,6 +28,9 @@ enum VisualStyle {
 @export var visual_style: VisualStyle = VisualStyle.GREATSWORD
 @export var attack_mode: AttackMode = AttackMode.MELEE_ARC
 @export var air_mode: AirMode = AirMode.AIR_SLASH
+## A two-handed weapon keeps an equipped off-hand item in its slot but makes it
+## inactive: no effect, no world appearance, and a dimmed HUD entry.
+@export var two_handed := false
 @export var skills: WeaponSkillSet
 
 @export_group("Combo")

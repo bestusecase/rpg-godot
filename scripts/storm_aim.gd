@@ -20,6 +20,9 @@ var target := Vector3.ZERO
 var slot := -1
 var skill: SkillDef
 var marker_visible := false
+## Cooldown array of the weapon that started aiming. Equipment changes must not
+## move the eventual spend onto the newly equipped weapon.
+var cooldowns: Array = []
 
 
 func _init(move_set: Object) -> void:
@@ -40,6 +43,7 @@ func start(new_slot: int, new_skill: SkillDef) -> void:
 	aiming = true
 	slot = new_slot
 	skill = new_skill
+	cooldowns = owner.skill_cooldowns
 	owner.body.show_storm_marker(new_skill.storm_radius, false, Vector3.ZERO)
 	refresh()
 	owner.emit_skill_started(new_skill)
@@ -116,8 +120,8 @@ func place() -> void:
 	if not target_valid or skill == null:
 		return
 	owner.body.spawn_arrow_storm(skill, target)
-	if slot >= 0 and slot < owner.skill_cooldowns.size():
-		owner.skill_cooldowns[slot] = skill.cooldown
+	if slot >= 0 and slot < cooldowns.size():
+		cooldowns[slot] = skill.cooldown
 	owner.emit_skill_state()
 	cancel()
 
@@ -129,6 +133,7 @@ func cancel() -> void:
 	target_valid = false
 	slot = -1
 	skill = null
+	cooldowns = []
 	owner.body.free_storm_marker()
 	marker_visible = false
 	owner.emit_storm_target_changed(false)

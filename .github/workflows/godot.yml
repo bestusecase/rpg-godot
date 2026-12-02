@@ -90,6 +90,13 @@ jobs:
           grep -q "SMOKE: PASS" combat-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" combat-smoke.log
 
+      - name: Equipment smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/equipment_smoke.tscn 2>&1 | tee equipment-smoke.log
+          grep -q "EQUIPMENT SMOKE: PASS" equipment-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" equipment-smoke.log
+
       - name: Private access guard
         run: |
           set -o pipefail

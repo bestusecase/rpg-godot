@@ -103,7 +103,7 @@ func _run() -> void:
 func _test_spawned_loadout(player: PlayerCharacter, active_registry: ContentRegistry) -> void:
 	_check(
 		player.get_weapon_ids() == [&"greatsword", &"bow"],
-		"spawned player records the stable weapon IDs in swap order"
+		"spawned player records the stable weapon IDs in content order"
 	)
 	_check(
 		player.get_active_weapon_id() == &"greatsword",
@@ -117,6 +117,7 @@ func _test_spawned_loadout(player: PlayerCharacter, active_registry: ContentRegi
 		player.get_active_weapon() == active_registry.get_weapon("greatsword"),
 		"the active weapon is the validated registry resource"
 	)
+	_check(not player.has_method("swap_weapon"), "the instant swap API is removed")
 	if active_registry != registry:
 		_check(
 			player.get_active_weapon() != registry.get_weapon("greatsword"),
@@ -158,19 +159,19 @@ func _test_spawned_loadout(player: PlayerCharacter, active_registry: ContentRegi
 func _test_capture_and_serialize(
 	player: PlayerCharacter, active_registry: ContentRegistry
 ) -> Dictionary:
-	_check(player.swap_weapon(), "the player can swap weapons")
-	_check(player.get_active_weapon_id() == &"bow", "swapping records the bow stable ID")
+	_check(player.equip_item(&"bow").is_ok(), "the player can equip the bow")
+	_check(player.get_active_weapon_id() == &"bow", "equipping records the bow stable ID")
 	_check(
 		player.get_active_skill_set_id() == &"bow_skills",
-		"swapping updates the active skill-set stable ID"
+		"equipping updates the active skill-set stable ID"
 	)
 	_check(
 		player.get_active_weapon() == active_registry.get_weapon("bow"),
-		"the swapped weapon is the validated registry resource"
+		"the equipped weapon is the validated registry resource"
 	)
 	_check(
 		_same_skill_set(player.skill_set, active_registry.get_weapon_skill_set("bow_skills")),
-		"the swapped skill set matches the validated registry skill set"
+		"the equipped skill set matches the validated registry skill set"
 	)
 
 	var loadout: PlayerLoadout = player.capture_loadout()
@@ -577,6 +578,7 @@ func _weapon_data(weapon: WeaponDef) -> Array:
 		weapon.finisher_knockback,
 		weapon.light_knockback,
 		weapon.projectile_speed,
+		weapon.two_handed,
 		weapon.air_slash_damage,
 		weapon.air_slash_stun,
 		weapon.air_slash_knockback,

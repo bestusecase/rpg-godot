@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"cloth_leggings"
+display_name = "Cloth Leggings"
+slot = 3
+visual_style = 4
+primary_color = Color(0.46, 0.42, 0.34, 1)
+secondary_color = Color(0.30, 0.27, 0.22, 1)
+accent_color = Color(0.63, 0.58, 0.46, 1)

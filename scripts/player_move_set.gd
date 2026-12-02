@@ -2,8 +2,8 @@ class_name PlayerMoveSet
 extends RefCounted
 
 ## Private combat runtime for the player actor. Owns the combo, air slash,
-## jump/coyote/buffer, dodge, weapon swap and loadout, skill casting, storm
-## aiming, combat cooldowns, and the cancel/priority matrix.
+## jump/coyote/buffer, dodge, weapon selection and the unarmed profile, skill
+## casting, storm aiming, combat cooldowns, and the cancel/priority matrix.
 ##
 ## It consumes one `ActorIntent` per physics tick, never reads `Input` or camera
 ## nodes, and emits domain events instead of playing effects. The actor body is
@@ -70,7 +70,17 @@ var air_slash_dir := Vector3.FORWARD
 var weapon_cooldowns: Array = []
 var skill_cooldowns: Array = []
 var active_weapon: WeaponDef
+## Stable index into the owned weapon list, or -1 while unarmed.
 var active_index := 0
+## Code-built profile used when the weapon slot is empty. It is never part of
+## `_weapons`, so it has no inventory entry and no persisted cooldowns.
+var unarmed_weapon: WeaponDef
+## Basic and aerial attacks snapshot the weapon that started them, so equipment
+## changes during windup/active/recovery cannot alter damage, shape, or timing.
+var attack_weapon: WeaponDef
+var air_slash_weapon: WeaponDef
+## Weapon that started the current skill, used for projectile speed/lifetime.
+var skill_weapon: WeaponDef
 var standalone_skill_set: WeaponSkillSet
 var skill_set_overrides := {}
 
@@ -104,12 +114,73 @@ func _init(actor_body: Object) -> void:
 	targets = TargetPicker.new(actor_body)
 
 
+func set_unarmed_weapon(weapon: WeaponDef) -> void:
+	unarmed_weapon = weapon
+	if active_index < 0:
+		active_weapon = weapon
+
+
+## Selects an owned weapon without resetting any cooldown or cancelling the
+## action currently in flight. New attacks read the new profile immediately;
+## the player defers the visible mesh until the old action settles.
+func select_weapon(index: int) -> bool:
+	if index < 0 or index >= _weapons.size():
+		return false
+	active_index = index
+	active_weapon = _weapons[index]
+	skill_set_overrides.clear()
+	standalone_skill_set = null
+	skill_cooldowns = _cooldowns_for_index(index)
+	weapon_changed.emit(active_weapon)
+	skill_state_changed.emit(get_skill_ratios(), get_skill_remaining())
+	skill_set_changed.emit(get_skill_set())
+	return true
+
+
+## Empties the weapon slot. The code-built unarmed profile supplies the basic
+## combo; there are no weapon skills, so the hotbar has no cooldown arrays.
+func select_unarmed() -> void:
+	active_index = -1
+	active_weapon = unarmed_weapon
+	skill_set_overrides.clear()
+	standalone_skill_set = null
+	skill_cooldowns = []
+	var empty: Array[float] = []
+	weapon_changed.emit(active_weapon)
+	skill_state_changed.emit(empty, empty)
+	skill_set_changed.emit(get_skill_set())
+
+
+## True while an attack or skill still owns the weapon profile that started it.
+func has_in_flight_action() -> bool:
+	return attack_active or air_slash_active \
+		or state == CombatEnums.State.SKILL or storm.is_aiming()
+
+
+func _normalize_index(index: int) -> int:
+	if _weapons.is_empty() or index < 0:
+		return -1
+	return mini(index, _weapons.size() - 1)
+
+
+func _weapon_for_index(index: int) -> WeaponDef:
+	if index >= 0 and index < _weapons.size():
+		return _weapons[index]
+	return unarmed_weapon
+
+
+func _cooldowns_for_index(index: int) -> Array:
+	if index >= 0 and index < weapon_cooldowns.size():
+		return weapon_cooldowns[index]
+	return []
+
+
 ## Resolves the starting loadout. The actor applies validated content weapons
 ## before _ready, so this observes the final list.
 func setup(weapons: Array, equipped_index: int) -> void:
 	_weapons = weapons
-	active_index = clampi(equipped_index, 0, maxi(_weapons.size() - 1, 0))
-	active_weapon = _weapons[active_index] if not _weapons.is_empty() else null
+	active_index = _normalize_index(equipped_index)
+	active_weapon = _weapon_for_index(active_index)
 	if standalone_skill_set != null:
 		skill_set_overrides[active_index] = standalone_skill_set
 		standalone_skill_set = null
@@ -121,7 +192,7 @@ func setup(weapons: Array, equipped_index: int) -> void:
 		cooldowns.resize(count)
 		cooldowns.fill(0.0)
 		weapon_cooldowns.append(cooldowns)
-	skill_cooldowns = weapon_cooldowns[active_index] if not weapon_cooldowns.is_empty() else []
+	skill_cooldowns = _cooldowns_for_index(active_index)
 	ready = true
 	weapon_changed.emit(active_weapon)
 	skill_state_changed.emit(get_skill_ratios(), get_skill_remaining())
@@ -179,8 +250,8 @@ func rebind_weapons(
 		gate_ratio = clampf(dodge_cooldown / old_dodge_cooldown_time, 0.0, 1.0)
 
 	_weapons = new_weapons
-	active_index = clampi(equipped_index, 0, maxi(_weapons.size() - 1, 0))
-	active_weapon = _weapons[active_index] if not _weapons.is_empty() else null
+	active_index = _normalize_index(equipped_index)
+	active_weapon = _weapon_for_index(active_index)
 	skill_set_overrides.clear()
 	standalone_skill_set = null
 
@@ -194,7 +265,7 @@ func rebind_weapons(
 		cooldowns.resize(count)
 		cooldowns.fill(0.0)
 		weapon_cooldowns.append(cooldowns)
-	skill_cooldowns = weapon_cooldowns[active_index] if not weapon_cooldowns.is_empty() else []
+	skill_cooldowns = _cooldowns_for_index(active_index)
 
 	for weapon_index in range(_weapons.size()):
 		var weapon: WeaponDef = _weapons[weapon_index]
@@ -231,7 +302,8 @@ func _init_skill_cooldowns() -> void:
 	cooldowns.resize(count)
 	cooldowns.fill(0.0)
 	skill_cooldowns = cooldowns
-	if weapon_cooldowns.size() == _weapons.size() and active_index < weapon_cooldowns.size():
+	if active_index >= 0 and weapon_cooldowns.size() == _weapons.size() \
+		and active_index < weapon_cooldowns.size():
 		weapon_cooldowns[active_index] = cooldowns
 
 
@@ -260,6 +332,16 @@ func get_active_weapon() -> WeaponDef:
 
 func get_active_weapon_index() -> int:
 	return active_index
+
+
+## Weapon that owns the in-flight basic attack, even after an equipment change.
+func get_attack_weapon() -> WeaponDef:
+	return attack_weapon if attack_weapon != null else active_weapon
+
+
+## Weapon that owns the in-flight air slash, even after an equipment change.
+func get_air_slash_weapon() -> WeaponDef:
+	return air_slash_weapon if air_slash_weapon != null else active_weapon
 
 
 func get_active_weapon_id() -> StringName:
@@ -540,9 +622,6 @@ func tick(next_intent: ActorIntent, tick_delta: float) -> void:
 	if health_tick.is_valid():
 		health_tick.call(delta)
 
-	if intent.is_action_pressed(&"swap_weapon"):
-		try_swap_weapon()
-
 	if body.is_on_floor():
 		if was_airborne:
 			_on_landed_after_airtime()
@@ -735,50 +814,6 @@ func dash_step(step_dir: Vector3, step: float) -> void:
 	body.apply_locomotion(request, delta)
 
 
-# --- Weapon loadout --------------------------------------------------------
-
-func try_swap_weapon() -> bool:
-	if _weapons.size() < 2 or state == CombatEnums.State.DEAD \
-		or state == CombatEnums.State.DODGE:
-		return false
-
-	if storm.is_aiming():
-		cancel_storm_aim()
-
-	if state == CombatEnums.State.SKILL:
-		if not cast.cancelable():
-			return false
-		if cast.skill != null and cast.skill.behavior == SkillDef.Behavior.JUMP_SLAM \
-			and cast.phase != CombatEnums.SkillPhase.RECOVERY:
-			return false
-		cancel_skill()
-		state = CombatEnums.State.NORMAL
-	elif attack_active:
-		if attack_phase == CombatEnums.AttackPhase.ACTIVE:
-			return false
-		cancel_attack()
-	elif air_slash_active:
-		if air_slash_phase == CombatEnums.AttackPhase.ACTIVE:
-			return false
-		cancel_air_slash()
-
-	_perform_swap()
-	return true
-
-
-func _perform_swap() -> void:
-	cancel_attack()
-	cancel_air_slash()
-	cancel_skill()
-	state = CombatEnums.State.NORMAL
-	active_index = (active_index + 1) % _weapons.size()
-	active_weapon = _weapons[active_index]
-	skill_cooldowns = weapon_cooldowns[active_index]
-	weapon_changed.emit(active_weapon)
-	emit_skill_state()
-	skill_set_changed.emit(get_skill_set())
-
-
 # --- Actions ---------------------------------------------------------------
 
 func _handle_actions() -> void:
@@ -891,10 +926,11 @@ func _try_start_air_slash() -> bool:
 		return false
 	if not air_slash_available or air_slash_active or attack_active:
 		return false
+	air_slash_weapon = active_weapon
 	air_slash_available = false
 	air_slash_active = true
 	air_slash_phase = CombatEnums.AttackPhase.WINDUP
-	air_slash_timer = active_weapon.air_slash_windup
+	air_slash_timer = air_slash_weapon.air_slash_windup
 	air_slash_dir = body.aim_forward_3d()
 	request_facing(air_slash_dir, 0.0, true)
 	attack_event.emit(0, "air_slash")
@@ -908,14 +944,18 @@ func _update_air_slash(tick_delta: float) -> void:
 	if air_slash_timer > 0.0:
 		return
 
+	var weapon := air_slash_weapon if air_slash_weapon != null else active_weapon
+	if weapon == null:
+		air_slash_active = false
+		return
 	match air_slash_phase:
 		CombatEnums.AttackPhase.WINDUP:
 			air_slash_phase = CombatEnums.AttackPhase.ACTIVE
-			air_slash_timer = active_weapon.air_slash_active
+			air_slash_timer = weapon.air_slash_active
 			_perform_air_slash_hit()
 		CombatEnums.AttackPhase.ACTIVE:
 			air_slash_phase = CombatEnums.AttackPhase.RECOVERY
-			air_slash_timer = active_weapon.air_slash_recovery
+			air_slash_timer = weapon.air_slash_recovery
 		CombatEnums.AttackPhase.RECOVERY:
 			air_slash_active = false
 
@@ -928,7 +968,9 @@ func cancel_air_slash() -> void:
 
 
 func _perform_air_slash_hit() -> void:
-	var weapon := active_weapon
+	var weapon := air_slash_weapon if air_slash_weapon != null else active_weapon
+	if weapon == null:
+		return
 	var report: Array[Dictionary] = body.query_weapon_attack(
 		weapon,
 		HitZone.WeaponAttack.AIR_SLASH,
@@ -976,6 +1018,7 @@ func try_start_skill() -> bool:
 
 
 func start_skill(slot: int, skill: SkillDef) -> void:
+	skill_weapon = active_weapon
 	cast.start(slot, skill)
 
 
@@ -1001,6 +1044,7 @@ func _start_attack(index: int) -> void:
 	var weapon := active_weapon
 	if weapon == null:
 		return
+	attack_weapon = weapon
 	attack_active = true
 	attack_index = index
 	attack_phase = CombatEnums.AttackPhase.WINDUP
@@ -1019,7 +1063,9 @@ func _update_attack(tick_delta: float) -> void:
 	if attack_timer > 0.0:
 		return
 
-	var weapon := active_weapon
+	var weapon := attack_weapon
+	if weapon == null:
+		weapon = active_weapon
 	match attack_phase:
 		CombatEnums.AttackPhase.WINDUP:
 			attack_phase = CombatEnums.AttackPhase.ACTIVE
@@ -1047,11 +1093,13 @@ func _update_attack(tick_delta: float) -> void:
 
 
 func _perform_hit() -> void:
-	if active_weapon.attack_mode == WeaponDef.AttackMode.PROJECTILE:
+	var weapon := attack_weapon if attack_weapon != null else active_weapon
+	if weapon == null:
+		return
+	if weapon.attack_mode == WeaponDef.AttackMode.PROJECTILE:
 		_fire_basic_arrow()
 		return
 
-	var weapon := active_weapon
 	var attack := HitZone.WeaponAttack.FINISHER if attack_index == 2 \
 		else HitZone.WeaponAttack.LIGHT
 	var report: Array[Dictionary] = body.query_weapon_attack(
@@ -1112,7 +1160,9 @@ func _on_landed_after_airtime() -> void:
 # --- Projectiles -----------------------------------------------------------
 
 func _fire_basic_arrow() -> void:
-	var weapon := active_weapon
+	var weapon := attack_weapon if attack_weapon != null else active_weapon
+	if weapon == null:
+		return
 	var heavy := attack_index == 2
 	var damage := weapon.finisher_damage if heavy else (
 		weapon.light1_damage if attack_index == 0 else weapon.light2_damage
@@ -1120,11 +1170,15 @@ func _fire_basic_arrow() -> void:
 	var kind := "arrow"
 	var knockback := weapon.finisher_knockback if heavy else weapon.light_knockback
 	var stun := weapon.finisher_stun if heavy else weapon.light_stun
-	_spawn_arrow(damage, stun, knockback, kind, false, weapon.id)
+	_spawn_arrow(weapon, damage, stun, knockback, kind, false, weapon.id)
 
 
 func fire_skill_arrow(skill: SkillDef) -> void:
+	var weapon := skill_weapon if skill_weapon != null else active_weapon
+	if weapon == null:
+		return
 	_spawn_arrow(
+		weapon,
 		skill.damage,
 		skill.stun_time,
 		skill.knockback_speed,
@@ -1135,6 +1189,7 @@ func fire_skill_arrow(skill: SkillDef) -> void:
 
 
 func _spawn_arrow(
+	weapon: WeaponDef,
 	damage: float,
 	stun_time: float,
 	knockback_speed: float,
@@ -1145,8 +1200,8 @@ func _spawn_arrow(
 	body.spawn_arrow({
 		"content_id": content_id,
 		"direction": _arrow_aim_direction(),
-		"speed": active_weapon.projectile_speed,
-		"lifetime": active_weapon.projectile_lifetime,
+		"speed": weapon.projectile_speed,
+		"lifetime": weapon.projectile_lifetime,
 		"damage": damage,
 		"stun_time": stun_time,
 		"knockback_speed": knockback_speed,

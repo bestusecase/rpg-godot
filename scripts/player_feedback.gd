@@ -63,9 +63,11 @@ func set_body_color(color: Color) -> void:
 
 
 func update_weapon_visuals() -> void:
-	var bow_equipped := active_weapon != null \
-		and active_weapon.visual_style == WeaponDef.VisualStyle.BOW
-	sword_pivot.visible = not bow_equipped
+	var style := active_weapon.visual_style if active_weapon != null \
+		else WeaponDef.VisualStyle.NONE
+	var bow_equipped := style == WeaponDef.VisualStyle.BOW
+	var armed := style != WeaponDef.VisualStyle.NONE
+	sword_pivot.visible = armed and not bow_equipped
 	if bow_pivot != null:
 		bow_pivot.visible = bow_equipped
 	reset_weapon_visual()
@@ -171,6 +173,11 @@ func _on_facing(dir: Vector3, delta: float, snap: bool) -> void:
 
 func _on_weapon_changed(weapon: WeaponDef) -> void:
 	set_weapon(weapon)
+	# An in-flight attack or skill keeps the mesh it started with. The actor
+	# applies the new appearance once that action settles.
+	if actor.has_method("should_defer_weapon_visuals") \
+		and actor.should_defer_weapon_visuals():
+		return
 	update_weapon_visuals()
 
 

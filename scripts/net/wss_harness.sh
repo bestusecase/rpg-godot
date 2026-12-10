@@ -317,7 +317,7 @@ for index in 1 2; do
   timeout 45 "$GODOT_BIN" --headless --path "$ROOT" \
     res://tests/net/wss_client_probe.tscn -- \
     --url="$URL" --tls-unsafe --probe=content \
-    --expect-content-version=1.9.0 --hold-seconds=10 \
+    --expect-content-version=1.10.0 --hold-seconds=10 \
     >"$content_log" 2>&1 &
   CONTENT_LOGS+=("$content_log")
   CONTENT_PIDS+=("$!")
@@ -340,13 +340,13 @@ else
   fail "content_two_clients_join (joined $CONTENT_JOINED of 2)"
 fi
 
-write_content_state "1.9.0" "$CONTENT_RELOAD_DIR/pack-valid"
+write_content_state "1.10.0" "$CONTENT_RELOAD_DIR/pack-valid"
 CONTENT_ACTIVE_DEADLINE=$((SECONDS + 25))
 CONTENT_ACTIVE=0
 while (( SECONDS < CONTENT_ACTIVE_DEADLINE )); do
   CONTENT_ACTIVE=0
   for content_log in "${CONTENT_LOGS[@]}"; do
-    grep -q '"version":"1.9.0"' "$content_log" 2>/dev/null \
+    grep -q '"version":"1.10.0"' "$content_log" 2>/dev/null \
       && grep -q '^CONTENT ACTIVE ' "$content_log" 2>/dev/null \
       && CONTENT_ACTIVE=$((CONTENT_ACTIVE + 1))
   done
@@ -358,12 +358,12 @@ if (( CONTENT_ACTIVE == 2 )); then
 else
   fail "content_version_agreement_and_reload (activated $CONTENT_ACTIVE of 2)"
 fi
-if grep -q '^SERVER CONTENT ACTIVE .*"version":"1.9.0"' "$SERVER_LOG"; then
+if grep -q '^SERVER CONTENT ACTIVE .*"version":"1.10.0"' "$SERVER_LOG"; then
   pass "server_activates_negotiated_content"
 else
   fail "server_activates_negotiated_content"
 fi
-if grep -q '^SERVER CONTENT OFFER .*"version":"1.9.0"' "$SERVER_LOG"; then
+if grep -q '^SERVER CONTENT OFFER .*"version":"1.10.0"' "$SERVER_LOG"; then
   pass "server_distributes_content_pack"
 else
   fail "server_distributes_content_pack"

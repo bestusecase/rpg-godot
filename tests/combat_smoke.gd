@@ -81,7 +81,7 @@ func _run() -> void:
 	await _test_air_slash_hit_zone()
 	await _test_overlapping_hit_zone_owner()
 	await _test_enemy_jump_over_swing()
-	await _test_weapon_data_and_swap()
+	await _test_weapon_data_and_equipment()
 	await _test_player_appearance()
 	await _test_arrow_projectile()
 	await _test_bow_combo()
@@ -2206,26 +2206,17 @@ func _test_enemy_jump_over_swing() -> void:
 	await _reset_all()
 
 
-func _test_weapon_data_and_swap() -> void:
+func _test_weapon_data_and_equipment() -> void:
 	await _reset_all()
-	_check(player.weapons.size() == 2, "player carries the greatsword and bow")
+	_check(player.weapons.size() == 2, "player owns the greatsword and bow")
 	for weapon in player.weapons:
 		_check(weapon != null, "weapon definition loads")
 		if weapon != null:
 			_check(weapon.skills != null and weapon.skills.skills.size() == 5, "%s owns five skills" % weapon.display_name)
 			for i in range(weapon.skills.skills.size()):
 				_check(weapon.skills.skills[i] != null, "%s slot %d is defined" % [weapon.display_name, i + 1])
-	_check(InputMap.has_action("swap_weapon"), "swap weapon action is registered")
-	var bound_to_backtick := false
-	var bound_to_x := false
-	for event in InputMap.action_get_events("swap_weapon"):
-		if event is InputEventKey:
-			if event.physical_keycode == KEY_QUOTELEFT:
-				bound_to_backtick = true
-			if event.physical_keycode == KEY_X:
-				bound_to_x = true
-	_check(bound_to_backtick, "swap weapon is bound to the backtick key")
-	_check(not bound_to_x, "swap weapon is not bound to X")
+	_check(not InputMap.has_action("swap_weapon"), "the instant swap input action is removed")
+	_check(not player.has_method("swap_weapon"), "the instant swap player API is removed")
 	_check(player.get_active_weapon().id == &"greatsword", "player starts on the greatsword")
 	_check(player.is_sword_visible() and not player.get_combat_snapshot().bow_visible, "sword visual starts visible")
 	var greatsword_skills: WeaponSkillSet = player.weapons[0].skills
@@ -2233,6 +2224,8 @@ func _test_weapon_data_and_swap() -> void:
 	_check(player.weapons[0].skills == greatsword_skills, "skill-set assignment does not mutate the weapon resource")
 	player.skill_set = greatsword_skills
 
+	# Equipping during an in-flight attack cannot change that attack's profile;
+	# the new weapon becomes visible once the action settles.
 	var target: Node = _enemy("Grunt2")
 	_park_all_except([target])
 	_stage_enemy(target, Vector3(0.75, 0.05, -10.0))
@@ -2241,58 +2234,41 @@ func _test_weapon_data_and_swap() -> void:
 	await _wait(0.1)
 
 	await _tap("attack")
-	_check(player.is_attacking(), "greatsword combo starts before the swap")
-	await _tap("swap_weapon")
-	_check(player.get_active_weapon().id == &"bow", "swap changes the active weapon to the bow")
-	_check(not player.is_attacking(), "swap cancels a greatsword windup")
-	_check(player.get_combat_snapshot().bow_visible and not player.is_sword_visible(), "bow visual replaces the sword")
+	_check(player.is_attacking(), "the greatsword combo starts before the equipment change")
+	var equipped: PlayerEquipment.Result = player.equip_item("bow")
+	_check(equipped.ok, "the bow equips during the in-flight attack")
+	_check(player.get_active_weapon().id == &"bow", "the active weapon changes immediately")
+	_check(player.is_attacking(), "the in-flight greatsword attack keeps running")
+	_check(player.is_sword_visible() and not player.get_combat_snapshot().bow_visible, "the old weapon visual remains during the attack")
+	await _wait_until_attack_idle()
+	_check(player.get_combat_snapshot().bow_visible and not player.is_sword_visible(), "the bow visual appears after the attack settles")
 	_check(hud.skill_slots[0].name_label.text == "Evasive", "hotbar rebuilds with Evasive")
 	_check(hud.skill_slots[1].name_label.text == "Triple", "hotbar rebuilds with Triple")
 	_check(hud.skill_slots[2].name_label.text == "Storm", "hotbar rebuilds with Storm")
 	_check(hud.skill_slots[3].name_label.text == "Concussive", "hotbar rebuilds with Concussive")
 	_check(hud.skill_slots[4].name_label.text == "Charged", "hotbar rebuilds with Charged")
 
-	await _tap("swap_weapon")
-	_check(player.get_active_weapon().id == &"greatsword", "swapping back restores the greatsword")
+	_check(player.equip_item("greatsword").ok, "the greatsword equips from the inventory")
+	_check(player.get_active_weapon().id == &"greatsword", "equipping restores the greatsword")
 	_check(player.is_sword_visible() and not player.get_combat_snapshot().bow_visible, "sword visual returns")
 	_check(hud.skill_slots[0].name_label.text == "Dash", "hotbar restores the greatsword names")
 	_check(hud.skill_slots[4].name_label.text == "Charge", "hotbar restores the charged slot")
 
-	# Swap is blocked during active damage frames.
-	await _reset_all()
-	await _tap("attack")
-	await _wait(0.10)
-	await _tap("swap_weapon")
-	_check(player.get_active_weapon().id == &"greatsword", "swap is blocked during active attack frames")
-	await _wait_until_attack_idle()
-
-	# Cooldowns keep running on the unequipped weapon.
+	# Cooldowns keep running on the weapon while it is in the inventory.
 	await _reset_all()
 	await _select_bow()
 	player.set_skill_cooldown(0, 4.0)
-	await _tap("swap_weapon")
+	_check(player.equip_item("greatsword").ok, "the greatsword equips while the bow cools down")
 	await _wait(0.25)
-	await _tap("swap_weapon")
-	_check(player.get_active_weapon().id == &"bow", "cooldown check returns to the bow")
+	_check(player.equip_item("bow").ok, "cooldown check returns to the bow")
 	_check(player.get_skill_remaining()[0] < 3.8, "bow cooldown ticks while the sword is equipped")
 
-	# Swapping clears a live bow combo chain.
-	await _reset_all()
-	await _select_bow()
-	target = _enemy("Grunt2")
-	_park_all_except([target])
-	_stage_enemy(target, Vector3(0.75, 0.05, -10.0))
-	await _aim_at_point(target.get_aim_point())
-	await _press("attack")
-	await _wait(0.25)
-	_check(target.health == 70.0, "the combo-reset check lands the first bow light (hp=%.1f)" % target.health)
-	await _wait_until_attack_idle()
-	await _tap("swap_weapon")
-	await _tap("swap_weapon")
-	await _aim_at_point(target.get_aim_point())
-	await _press("attack")
-	await _wait(0.4)
-	_check(target.health == 60.0, "swapping resets the bow combo to light 1 (hp=%.1f)" % target.health)
+	# Emptying the weapon slot enters the unarmed state.
+	_check(player.unequip_slot(EquipmentDef.Slot.WEAPON).ok, "the weapon slot can be emptied")
+	_check(String(player.get_active_weapon_id()).is_empty(), "an empty weapon slot reports no weapon ID")
+	_check(player.skill_set == null, "unarmed has no weapon skill set")
+	_check(not player.is_sword_visible() and not player.get_combat_snapshot().bow_visible, "unarmed shows no weapon visual")
+	_check(player.get_active_weapon().light1_damage == 6.0, "unarmed basic attacks deal half greatsword damage")
 	await _reset_all()
 
 
@@ -2701,13 +2677,13 @@ func _test_arrow_storm() -> void:
 	_check(get_tree().get_nodes_in_group("arrows").size() > arrows_before, "the player can fire during the storm")
 	await _wait_until_attack_idle()
 
-	# The zone keeps working through a weapon swap.
-	await _tap("swap_weapon")
-	_check(player.get_active_weapon().id == &"greatsword", "weapon swap succeeds during the storm")
-	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm persists after a weapon swap")
+	# The zone keeps working through an equipment change.
+	_check(player.equip_item("greatsword").ok, "the greatsword equips during the storm")
+	_check(String(player.get_active_weapon_id()) == "greatsword", "the equipment change succeeds during the storm")
+	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm persists after an equipment change")
 	await _wait(0.4)
-	_check(near.health < 306.0, "the storm keeps ticking after the swap (hp=%.1f)" % near.health)
-	await _tap("swap_weapon")
+	_check(near.health < 306.0, "the storm keeps ticking after the equipment change (hp=%.1f)" % near.health)
+	_check(player.equip_item("bow").ok, "the bow re-equips during the storm")
 
 	await _wait(4.9)
 	_check(near.health == 180.0, "all ten storm ticks deal 140 (hp=%.1f)" % near.health)
@@ -3448,8 +3424,8 @@ func _reset_all() -> void:
 		zone.queue_free()
 	for arrow in get_tree().get_nodes_in_group("arrows"):
 		arrow.queue_free()
-	if player.get_active_weapon() != null and player.get_active_weapon().id != &"greatsword":
-		await _tap("swap_weapon")
+	if String(player.get_active_weapon_id()) != "greatsword":
+		player.equip_item("greatsword")
 	player.camera_yaw.rotation.y = 0.0
 	player.set_aim(0.0, 0.0)
 	player.visual.rotation.y = 0.0
@@ -3519,10 +3495,11 @@ func _select_bow() -> void:
 
 
 func _select_weapon(weapon_id: StringName) -> void:
-	if player.get_active_weapon() != null and player.get_active_weapon().id == weapon_id:
+	if String(player.get_active_weapon_id()) == String(weapon_id):
 		await _wait(0.08)
 		return
-	await _tap("swap_weapon")
+	var result: PlayerEquipment.Result = player.equip_item(String(weapon_id))
+	_check(result.ok, "the equipment slot selects %s" % String(weapon_id))
 	await _wait(0.08)
 
 

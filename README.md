@@ -40,9 +40,9 @@ enemies holds it; clear them all to win:
 - `LMB` equipped weapon combo; air slash with the greatsword, continuing arrows with the bow
 - `Shift` dodge / hold to sprint
 - `1`–`5` equipped weapon skills
-- `` ` `` swap between the greatsword and bow
+- `I` open or close the local equipment screen
 - `R` restart after death or clear (the world keeps running until you do)
-- `Esc` cancel Arrow Storm aiming and toggle mouse capture
+- `Esc` close the equipment screen, cancel Arrow Storm aiming, or toggle mouse capture
 
 The original arena is still available directly:
 

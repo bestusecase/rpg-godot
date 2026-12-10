@@ -24,6 +24,7 @@ func _ready() -> void:
 		push_error("LocalPresentation must be a child of a LevelSimulation")
 		return
 	simulation.player_spawned.connect(_on_player_spawned)
+	simulation.player_removed.connect(_on_player_removed)
 	simulation.run_ended.connect(_on_run_ended)
 	simulation.run_reset.connect(_on_run_reset)
 	simulation.hit_landed.connect(_on_hit_landed)
@@ -33,7 +34,12 @@ func _ready() -> void:
 
 
 func _on_player_spawned(new_player: PlayerCharacter) -> void:
+	if player != null and player != new_player and is_instance_valid(player):
+		if player.died.is_connected(_on_local_player_died):
+			player.died.disconnect(_on_local_player_died)
 	player = new_player
+	if player != null and not player.died.is_connected(_on_local_player_died):
+		player.died.connect(_on_local_player_died)
 	if hud == null:
 		return
 	player.health_changed.connect(hud.set_health)
@@ -78,6 +84,7 @@ func _on_run_ended(_outcome: String, title: String, color: Color) -> void:
 	# running at normal speed while the end overlay is visible.
 	_hitstop_id += 1
 	Engine.time_scale = 1.0
+	_close_equipment(false)
 	if hud != null:
 		hud.show_end(title, color)
 	if DisplayServer.get_name() != "headless":
@@ -85,10 +92,101 @@ func _on_run_ended(_outcome: String, title: String, color: Color) -> void:
 
 
 func _on_run_reset() -> void:
+	_close_equipment(false)
 	if hud != null:
 		hud.hide_end()
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _on_local_player_died() -> void:
+	_close_equipment(false)
+	_show_cursor()
+
+
+func _on_player_removed(removed: PlayerCharacter) -> void:
+	# A lost local body (despawn, handoff, or death) must never leave a modal
+	# equipment screen behind.
+	if removed == player:
+		_close_equipment(false)
+		_show_cursor()
+
+
+func _show_cursor() -> void:
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+## Opens the local equipment screen. The world keeps running and the player
+## stays damageable; only camera look and combat input are suppressed.
+func open_equipment() -> bool:
+	if hud == null or player == null or not is_instance_valid(player):
+		return false
+	if simulation == null or simulation.ended or not player.is_alive():
+		return false
+	if hud.is_equipment_open():
+		return true
+	player.modal_input = true
+	hud.open_equipment(player)
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	return true
+
+
+func close_equipment() -> void:
+	_close_equipment(true)
+
+
+func is_equipment_open() -> bool:
+	return hud != null and hud.is_equipment_open()
+
+
+func _close_equipment(restore_cursor: bool) -> void:
+	if hud != null:
+		hud.close_equipment()
+	if player != null and is_instance_valid(player):
+		player.modal_input = false
+	if restore_cursor and DisplayServer.get_name() != "headless":
+		if simulation != null and simulation.ended:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		else:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if simulation == null:
+		return
+	if event is InputEventKey and event.is_echo():
+		return
+
+	if is_equipment_open():
+		if event.is_action_pressed("equipment") or _is_escape(event):
+			get_viewport().set_input_as_handled()
+			close_equipment()
+		return
+
+	if not simulation.ended and event.is_action_pressed("equipment"):
+		get_viewport().set_input_as_handled()
+		open_equipment()
+		return
+
+	if not simulation.ended:
+		return
+	if event.is_action_pressed("reload"):
+		get_viewport().set_input_as_handled()
+		Engine.time_scale = 1.0
+		_hitstop_id += 1
+		if DisplayServer.get_name() != "headless":
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		simulation.reset()
+
+
+func _is_escape(event: InputEvent) -> bool:
+	if event.is_action_pressed("ui_cancel"):
+		return true
+	if event is InputEventKey:
+		return event.physical_keycode == KEY_ESCAPE or event.keycode == KEY_ESCAPE
+	return false
 
 
 const HITSTOP_DURATIONS := {
@@ -125,17 +223,3 @@ func _hitstop(duration: float) -> void:
 	await get_tree().create_timer(duration, true, false, true).timeout
 	if id == _hitstop_id and not simulation.ended:
 		Engine.time_scale = 1.0
-
-
-func _unhandled_input(event: InputEvent) -> void:
-	if simulation == null or not simulation.ended:
-		return
-	if event is InputEventKey and event.is_echo():
-		return
-	if event.is_action_pressed("reload"):
-		get_viewport().set_input_as_handled()
-		Engine.time_scale = 1.0
-		_hitstop_id += 1
-		if DisplayServer.get_name() != "headless":
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-		simulation.reset()

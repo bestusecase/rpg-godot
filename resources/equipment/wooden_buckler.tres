@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"wooden_buckler"
+display_name = "Wooden Buckler"
+slot = 5
+visual_style = &"buckler"
+primary_color = Color(0.46, 0.32, 0.18, 1)
+secondary_color = Color(0.62, 0.60, 0.52, 1)

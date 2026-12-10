@@ -7,8 +7,9 @@ can use the same stable IDs to reach the same `.tres` data.
 
 The pack covers the existing weapons and skills, the player and enemy
 tunables that drive health, movement, combat stats, awareness, behaviour
-selection, ranged attacks, and archetype presentation, plus the town spawn
-layout and town timeline rules. Geometry, scenes, navigation, and the named
+selection, ranged attacks, and archetype presentation, the cosmetic starter
+wardrobe, plus the town spawn layout and town timeline rules. Equipment
+definitions carry no gameplay stats. Geometry, scenes, navigation, and the named
 spawn anchors themselves remain deploy-only and are intentionally not described
 by the manifest.
 
@@ -26,6 +27,8 @@ by the manifest.
 | `scripts/net/content_state_watcher.gd` | Follows the deploy worker's `state.json` active-pack pointer. |
 | `scripts/content/validate_content_cli.gd` | Headless pass/fail entry point for CI or a deploy worker. |
 | `scripts/player_loadout.gd` | Stable-ID-only save/load seam for equipped weapon references. |
+| `scripts/equipment_def.gd` | Pure-data cosmetic item definition and equipment-slot enum. |
+| `scripts/player_equipment.gd` | Owned/equipped slot state, derived inventory, and local equip rules. |
 | `scripts/player_tunables.gd` | Player health, movement, jump, camera, dodge, and combo fields. |
 | `scripts/enemy_tunables.gd` | Enemy stats, awareness timings, and archetype fields. |
 | `scripts/town_spawn_layout.gd` | Stable-ID player/enemy roster that references named posts. |
@@ -34,11 +37,13 @@ by the manifest.
 | `scripts/town_posts.gd` | Deploy-only named spawn anchors; content may only reference them. |
 | `resources/tunables/` | Checked-in player and enemy tuning resources. |
 | `resources/town/` | Checked-in town spawn layout and town rules. |
+| `resources/equipment/` | Checked-in cosmetic `EquipmentDef` resources. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
 | `tests/content_applier_smoke.gd` | Live update scenario: health ratio, cooldowns, HUD, new spawns, and quarantine. |
 | `tests/content_sync_smoke.gd` | Two-client negotiation, shared activation, prediction rebind, and incompatible staging. |
 | `tests/loadout_smoke.gd` | Runtime weapon loadout and saved-equipment reference suite. |
+| `tests/equipment_smoke.gd` | Local equipment screen, unarmed, cosmetics, and modal-input suite. |
 
 `ContentRegistry.load_and_validate(path)` returns a `Result` with an `errors`
 array and a `failure` classification. The `registry` field stays `null` unless
@@ -110,14 +115,14 @@ whole packs without exposing the live registry to candidates.
 | Field | Rule |
 | --- | --- |
 | `id` | Stable ID. Unique across the whole manifest. |
-| `type` | Exactly `weapon`, `skill`, `weapon_skill_set`, `player_tunables`, `enemy_tunables`, `town_spawn_layout`, or `town_rules`. Unknown types are rejected. |
+| `type` | Exactly `weapon`, `skill`, `weapon_skill_set`, `player_tunables`, `enemy_tunables`, `town_spawn_layout`, `town_rules`, or `equipment`. Unknown types are rejected. |
 | `path` | Existing `res://` path to the `.tres` resource. A client-installed pack rewrites received files to its own `user://` cache, so an installed manifest uses `user://` for the same entries. |
-| `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills, tunables, town spawn layouts, and town rules use an empty array. Every reference must resolve. |
+| `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills, tunables, town spawn layouts, town rules, and equipment use an empty array. Every reference must resolve. |
 | `skill_set` | Required for `weapon`; stable ID of the `weapon_skill_set` the weapon actually assigns. |
 
 The checked-in manifest groups weapons, weapon skill sets, skills, enemy
-tunables, player tunables, and the town content, and sorts IDs inside each
-group. It uses
+tunables, player tunables, the town content, and the cosmetic equipment, and
+sorts IDs inside each group. It uses
 `source_commit: "local"` because a committed file cannot name its own commit;
 the deploy worker replaces that field with the candidate commit before
 activation. Keep the order stable to make reviews and diffs predictable.
@@ -220,7 +225,7 @@ ticket stores one stable content ID:
 
 The serialized dictionary never contains `res://` paths, resource paths,
 `Resource` objects, engine instance IDs, display names, weapon lists, or derived
-skill-set IDs. The weapon list and its swap order stay content-defined:
+skill-set IDs. The owned weapon list and its order stay content-defined:
 `PlayerCharacter.capture_loadout()` records only the equipped ID, and
 `PlayerCharacter.restore_loadout(loadout, registry)` resolves it against the
 body's existing weapons or the default loadout for a fresh body.
@@ -234,7 +239,7 @@ and clear the resolved weapons. Restore is therefore all-or-nothing: a corrupt
 or dangling reference leaves the player's existing weapons, equipped selection,
 and skill set unchanged.
 
-The loadout smoke test captures a swapped bow loadout, proves the serialized
+The loadout smoke test captures an equipped bow loadout, proves the serialized
 form contains only the stable equipped ID, restores it onto fresh and live
 players, clears per-player skill-set overrides in favour of the validated set,
 rejects unknown/padded/wrong-type/corrupt references, and resolves the same ID
@@ -254,7 +259,11 @@ through two independently loaded registries.
   radii and distances must be strictly positive.
 - Weapon melee ranges plus `projectile_speed` and `projectile_lifetime` must be
   strictly positive; projectile timing is content, never a projectile-class
-  default.
+  default. `two_handed` is a data-driven boolean on every weapon.
+- Equipment entries must define a non-weapon cosmetic slot, a non-empty display
+  name and visual style, and unit-range primary/secondary colours. Invalid
+  slots, wrong resource types, duplicate stable IDs, and missing resources are
+  rejected before activation.
 - Player tunables require positive health, movement, jump, camera, dodge, and
   vertical-band values, unit-range `air_control`, at least one dodge charge,
   and ordered pitch limits inside `-90..90`.
@@ -604,8 +613,9 @@ them before exiting. Generated files are never committed.
 The checked-in pack contains 2 weapons, 2 weapon skill sets, 10 standalone
 `SkillDef` resources, 1 `PlayerTunables` resource, 5 `EnemyTunables` resources
 (`grunt`, `brute`, `dagger`, `archer`, `summoner`), 1 `TownSpawnLayout`
-(`coastal_town_spawns`), and 1 `TownRules` (`coastal_town_rules`) for 22
-manifest entries. The town layout posts all fifteen authored enemies and four
+(`coastal_town_spawns`), 1 `TownRules` (`coastal_town_rules`), and 14 cosmetic
+`EquipmentDef` resources for 36 manifest entries. The town layout posts all
+fifteen authored enemies and four
 co-op entry anchors; the rules hold a 60 s clear countdown, a 10 s respawn
 cooldown, and a 6 m respawn safe distance. The two other `.tres` files in
 `resources/skills/` are the weapon skill sets, not skills.

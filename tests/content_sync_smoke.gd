@@ -55,7 +55,7 @@ func _run() -> void:
 		return
 	await _wait(0.4)
 	_check(server.content_sync != null, "server exposes synchronized content")
-	_check(server.content_sync.active_version == "1.9.0", "server starts on the checked-in version")
+	_check(server.content_sync.active_version == "1.10.0", "server starts on the checked-in version")
 
 	await _test_compatible_reload(first, second)
 	await _test_late_join_catches_up()
@@ -88,7 +88,7 @@ func _prepare_candidates() -> void:
 	if data.is_empty():
 		return
 	var valid := data.duplicate(true)
-	valid["content_version"] = "1.10.0"
+	valid["content_version"] = "1.11.0"
 	for entry in valid["resources"]:
 		if String(entry.get("id", "")) == "player_default":
 			entry["path"] = resource_path
@@ -149,16 +149,16 @@ func _test_compatible_reload(first: NetworkClient, second: NetworkClient) -> voi
 	_check(String(result.get("outcome", "")) == "staged", "compatible candidate stages")
 	await _wait_until(
 		func() -> bool:
-			return first.content_version == "1.10.0" \
-				and second.content_version == "1.10.0" \
-				and server.content_sync.active_version == "1.10.0",
+			return first.content_version == "1.11.0" \
+				and second.content_version == "1.11.0" \
+				and server.content_sync.active_version == "1.11.0",
 		TIMEOUT
 	)
-	_check(first.content_version == "1.10.0", "first client activates 1.10.0")
-	_check(second.content_version == "1.10.0", "second client activates 1.10.0")
-	_check(server.content_sync.active_version == "1.10.0", "server activates 1.10.0")
-	_check(town.content != null and town.content.content_version == "1.10.0",
-		"town simulation publishes 1.10.0")
+	_check(first.content_version == "1.11.0", "first client activates 1.11.0")
+	_check(second.content_version == "1.11.0", "second client activates 1.11.0")
+	_check(server.content_sync.active_version == "1.11.0", "server activates 1.11.0")
+	_check(town.content != null and town.content.content_version == "1.11.0",
+		"town simulation publishes 1.11.0")
 	_check(first.content_offers_received >= 1, "first client receives the pack offer")
 	_check(second.content_offers_received >= 1, "second client receives the pack offer")
 	_check(first.content_manifest_bytes > 0, "first client receives manifest and resources")
@@ -188,10 +188,10 @@ func _test_late_join_catches_up() -> void:
 	if late == null:
 		return
 	await _wait_until(
-		func() -> bool: return late.content_version == "1.10.0",
+		func() -> bool: return late.content_version == "1.11.0",
 		TIMEOUT
 	)
-	_check(late.content_version == "1.10.0", "late join receives the active 1.10.0 pack")
+	_check(late.content_version == "1.11.0", "late join receives the active 1.11.0 pack")
 	_check(late.content_offers_received >= 1, "late join is offered the active pack")
 	_check(late.content_activations >= 1, "late join activates without a reconnect")
 	_check(
@@ -208,11 +208,11 @@ func _test_incompatible_stays_staged(first: NetworkClient, second: NetworkClient
 		String(result.get("outcome", "")) == "incompatible",
 		"protocol-2 candidate is classified incompatible"
 	)
-	_check(server.content_sync.active_version == "1.10.0", "server keeps the compatible version")
-	_check(town.content.content_version == "1.10.0", "town keeps the compatible pack")
+	_check(server.content_sync.active_version == "1.11.0", "server keeps the compatible version")
+	_check(town.content.content_version == "1.11.0", "town keeps the compatible pack")
 	await _wait(0.3)
-	_check(first.content_version == "1.10.0", "first client keeps the compatible version")
-	_check(second.content_version == "1.10.0", "second client keeps the compatible version")
+	_check(first.content_version == "1.11.0", "first client keeps the compatible version")
+	_check(second.content_version == "1.11.0", "second client keeps the compatible version")
 	_check(
 		first.state == NetworkClient.State.JOINED and second.state == NetworkClient.State.JOINED,
 		"mismatch handling does not drop either client"

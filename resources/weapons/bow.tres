@@ -11,6 +11,7 @@ visual_style = 1
 attack_mode = 1
 air_mode = 1
 skills = ExtResource("2_skills")
+two_handed = true
 light1_damage = 10.0
 light2_damage = 11.0
 finisher_damage = 30.0

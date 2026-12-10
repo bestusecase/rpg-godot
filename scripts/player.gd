@@ -8,10 +8,10 @@ extends CharacterBody3D
 ## input sampling. It applies locomotion and physics, but the private
 ## `PlayerMoveSet` runtime owns the combat state machines.
 ##
-## LMB: three-hit combo (greatsword arc or bow arrows)
+## LMB: three-hit combo (greatsword arc, bow arrows, or unarmed strikes)
 ## Shift: dodge with i-frames; hold through it to sprint
 ## 1-5: data-driven weapon skills from the equipped weapon
-## `: swap between the greatsword and the bow
+## I: open the local equipment screen (handled by LocalPresentation)
 
 signal health_changed(current: float, maximum: float)
 signal skill_state_changed(ratios: Array[float], remaining: Array[float])
@@ -32,6 +32,9 @@ signal projectile_spawned(projectile: Node)
 signal storm_spawned(storm: Node)
 signal hurt
 signal died
+## Emitted after a successful equipment change. The HUD listens while the
+## equipment screen is open so the preview and inventory stay current.
+signal equipment_changed
 
 ## Canonical values live in CombatEnums; these mirror them for existing call
 ## sites. `tests/moveset_smoke` asserts the orders stay identical.
@@ -41,17 +44,38 @@ enum SkillPhase { WINDUP, CHARGE, ACTIVE, RECOVERY, HOP_UP, DROP, DIVE, IMPACT, 
 
 const ENEMY_LAYER := 4
 const WORLD_LAYER := 1
+## Combat verbs suppressed while the equipment screen is open. Movement and the
+## held dodge/sprint modifier remain live.
+const COMBAT_INPUT_ACTIONS: Array[StringName] = [
+	&"attack", &"jump", &"dodge",
+	&"skill_1", &"skill_2", &"skill_3", &"skill_4", &"skill_5",
+]
 const CHEST_HEIGHT := 1.0
 const ARROW_START_HEIGHT := 1.1
 ## Fixed window over which an enemy shove decays to zero. Knockback is
 ## horizontal only and never changes the player's action state.
 const KNOCKBACK_WINDOW := 0.2
 
-## Standard starting loadout, resolved through the validated ContentRegistry by
-## LevelSimulation before each player's _ready. The order also defines the swap
-## order, so it matches the original greatsword-then-bow prototype.
+## Every character owns both starting weapons and all fourteen starter
+## cosmetics from the beginning. The weapon list order also defines the
+## per-weapon cooldown order. The equipped weapon is a slot selection, not a
+## list position: an empty weapon slot is the unarmed state.
 const DEFAULT_WEAPON_IDS: Array[StringName] = [&"greatsword", &"bow"]
 const DEFAULT_ACTIVE_WEAPON_ID := &"greatsword"
+
+## Starter wardrobe. Every cosmetic slot starts filled; the items not listed as
+## equipped begin in the derived inventory.
+const STARTING_EQUIPPED := {
+	EquipmentDef.Slot.WEAPON: &"greatsword",
+	EquipmentDef.Slot.HELMET: &"travellers_hood",
+	EquipmentDef.Slot.CHEST: &"leather_jerkin",
+	EquipmentDef.Slot.LEGGINGS: &"cloth_leggings",
+	EquipmentDef.Slot.BOOTS: &"worn_boots",
+	# Inactive at spawn because the greatsword is two-handed.
+	EquipmentDef.Slot.OFF_HAND: &"wooden_buckler",
+	EquipmentDef.Slot.ACCESSORY_1: &"copper_ring",
+	EquipmentDef.Slot.ACCESSORY_2: &"wolf_fang_charm",
+}
 
 const ArrowProjectileScript = preload("res://scripts/arrow.gd")
 const ArrowStormScript = preload("res://scripts/arrow_storm.gd")
@@ -67,11 +91,16 @@ var regen_delay: float
 ## Health restored per second once regeneration begins.
 var regen_per_second: float
 
-## Ordered weapon loadout. The active weapon supplies the combo profile, the
-## five weapon skills, the air-attack mode, and the placeholder visual.
-## apply_content_loadout fills it from stable IDs through the registry.
+## Owned weapon catalog. The active weapon supplies the combo profile, the five
+## weapon skills, the air-attack mode, and the placeholder visual.
+## `active_weapon_index == -1` is the unarmed state: the weapon slot is empty
+## and the code-built unarmed profile supplies the basic attacks.
 var weapons: Array[WeaponDef] = []
 var active_weapon_index := 0
+
+## Owned/equipped items for every slot. This is local-session state; online
+## equipment commands and cosmetic persistence are deferred.
+var equipment: PlayerEquipment = null
 
 ## Stable IDs recorded for the equipped weapons, in swap order. The simulation
 ## fills these from the validated registry before _ready.
@@ -137,6 +166,10 @@ var vertical_hit_band: float
 ## When false the body is a simulation-owned actor (a future server slot) and
 ## must not capture the mouse or consume local input.
 var local_control := true
+## True while the local equipment screen is open. Movement and sprint stay
+## live; camera look, attack, jump, dodge, and skills are suppressed before
+## they reach the move set.
+var modal_input := false
 ## False for a body that must never be selected by enemy targeting: an offline
 ## placeholder or a session that is already detaching. Authority still owns the
 ## body's movement and health.
@@ -291,7 +324,102 @@ func apply_content_loadout(
 		return false
 
 	apply_weapons(resolved.weapons, resolved.active_index)
+	_configure_equipment(registry, ids, equipped)
 	return true
+
+
+## Binds the owned/equipped item model and the code-built starter wardrobe.
+func _configure_equipment(
+	registry: ContentRegistry, weapon_ids: Array, equipped_weapon_id: String
+) -> void:
+	equipment = PlayerEquipment.new()
+	var starting := STARTING_EQUIPPED.duplicate()
+	if not equipped_weapon_id.is_empty():
+		starting[PlayerEquipment.WEAPON_SLOT] = StringName(equipped_weapon_id)
+	equipment.configure(
+		registry,
+		weapon_ids,
+		registry.get_ids_in_order("equipment"),
+		starting
+	)
+
+
+## Equips one owned inventory item by stable ID. A weapon change updates the
+## move-set selection; the visible weapon and hotbar follow after any in-flight
+## action settles. Failed changes leave the previous equipment untouched.
+func equip_item(item_id: String) -> PlayerEquipment.Result:
+	if equipment == null:
+		return PlayerEquipment.Result.new(false, "Equipment is not available.")
+	var previous_weapon := equipment.get_equipped_id(PlayerEquipment.WEAPON_SLOT)
+	var result := equipment.equip_item(item_id)
+	if not result.ok:
+		return result
+	if equipment.get_equipped_id(PlayerEquipment.WEAPON_SLOT) != previous_weapon:
+		_apply_equipped_weapon()
+	_after_equipment_change()
+	return result
+
+
+## Clears one equipment slot. Emptying the weapon slot enters the unarmed state.
+func unequip_slot(slot: int) -> PlayerEquipment.Result:
+	if equipment == null:
+		return PlayerEquipment.Result.new(false, "Equipment is not available.")
+	var previous_weapon := equipment.get_equipped_id(PlayerEquipment.WEAPON_SLOT)
+	var result := equipment.unequip_slot(slot)
+	if not result.ok:
+		return result
+	if equipment.get_equipped_id(PlayerEquipment.WEAPON_SLOT) != previous_weapon:
+		_apply_equipped_weapon()
+	_after_equipment_change()
+	return result
+
+
+func _apply_equipped_weapon() -> void:
+	var weapon_id := equipment.get_equipped_id(PlayerEquipment.WEAPON_SLOT)
+	active_weapon_index = -1
+	if not weapon_id.is_empty():
+		for index in weapons.size():
+			if weapons[index] != null and String(weapons[index].id) == weapon_id:
+				active_weapon_index = index
+				break
+	_sync_weapon_ids()
+	if _moveset != null:
+		_moveset.equip_weapon_index(active_weapon_index)
+
+
+func _after_equipment_change() -> void:
+	_sync_cosmetics()
+	equipment_changed.emit()
+
+
+## Applies every equipped cosmetic and the off-hand activity rule to the shared
+## appearance stack. The in-world model and the equipment preview both call the
+## same appearance methods.
+func _sync_cosmetics() -> void:
+	if appearance == null:
+		return
+	var cosmetics: Array[EquipmentDef] = []
+	if equipment != null:
+		cosmetics = equipment.get_equipped_cosmetics()
+	appearance.set_cosmetics(cosmetics)
+	appearance.set_off_hand_active(equipment == null or equipment.is_off_hand_active())
+
+
+func get_equipped_cosmetics() -> Array[EquipmentDef]:
+	return equipment.get_equipped_cosmetics() if equipment != null else []
+
+
+## The weapon currently in the equipment weapon slot (null while unarmed).
+func get_equipped_weapon() -> WeaponDef:
+	return equipment.get_equipped_weapon() if equipment != null else null
+
+
+func get_equipment() -> PlayerEquipment:
+	return equipment
+
+
+func is_off_hand_active() -> bool:
+	return equipment == null or equipment.is_off_hand_active()
 
 
 ## Replaces the equipped weapons and the active selection. Applying before the
@@ -299,7 +427,7 @@ func apply_content_loadout(
 ## live body cancels transient combat state and rebuilds the hotbar and visuals.
 func apply_weapons(new_weapons: Array[WeaponDef], equipped_index := 0) -> void:
 	weapons = new_weapons.duplicate()
-	active_weapon_index = clampi(equipped_index, 0, maxi(weapons.size() - 1, 0))
+	active_weapon_index = clampi(equipped_index, -1, maxi(weapons.size() - 1, -1))
 	# The new validated loadout owns every skill-set selection.
 	_pending_skill_set = null
 	_sync_weapon_ids()
@@ -326,7 +454,13 @@ func rebind_content(registry: ContentRegistry) -> bool:
 	var ids: Array = []
 	for id in get_weapon_ids():
 		ids.append(id)
-	var resolved := registry.resolve_weapon_loadout(ids, String(get_active_weapon_id()))
+	var active_weapon_id := String(get_active_weapon_id())
+	# An unarmed body still needs to resolve its owned catalog; re-apply the
+	# empty weapon slot after rebinding the resources.
+	var resolve_weapon_id := active_weapon_id
+	if resolve_weapon_id.is_empty() and not ids.is_empty():
+		resolve_weapon_id = String(ids[0])
+	var resolved := registry.resolve_weapon_loadout(ids, resolve_weapon_id)
 	if not resolved.is_valid():
 		return false
 
@@ -342,9 +476,15 @@ func rebind_content(registry: ContentRegistry) -> bool:
 	_moveset.rebind_weapons(
 		weapons, active_weapon_index, old_charge_time, old_dodge_cooldown_time
 	)
+	if active_weapon_id.is_empty():
+		_moveset.equip_weapon_index(-1)
+		active_weapon_index = -1
 	if _feedback != null:
 		_feedback.set_weapon(_moveset.get_active_weapon())
 		_feedback.update_weapon_visuals()
+	if equipment != null:
+		equipment.rebind_registry(registry)
+		_sync_cosmetics()
 	health_changed.emit(health, max_health)
 	skill_set_changed.emit(skill_set)
 	_moveset.emit_skill_state()
@@ -366,6 +506,7 @@ func _ready() -> void:
 		_pending_skill_set = null
 	_feedback.set_weapon(_moveset.get_active_weapon())
 	_feedback.update_weapon_visuals()
+	_sync_cosmetics()
 
 	camera_yaw.position = Vector3(0.0, camera_height, 0.0)
 	spring_arm.position = Vector3(shoulder_offset, 0.0, 0.0)
@@ -424,7 +565,7 @@ func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:
 
 
 func _sync_weapon_selection() -> void:
-	active_weapon_index = clampi(active_weapon_index, 0, maxi(weapons.size() - 1, 0))
+	active_weapon_index = clampi(active_weapon_index, -1, maxi(weapons.size() - 1, -1))
 	_sync_weapon_ids()
 
 
@@ -435,7 +576,7 @@ func _sync_weapon_ids() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not local_control:
+	if not local_control or modal_input:
 		return
 	if event.is_action_pressed("ui_cancel") and state != State.DEAD:
 		get_viewport().set_input_as_handled()
@@ -460,7 +601,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	# Zoom is presentation-only, so it reads the local device directly and never
 	# enters the replicated command stream. It is identical for every weapon.
-	var zooming := local_control and state != State.DEAD \
+	var zooming := local_control and not modal_input and state != State.DEAD \
 		and Input.is_action_pressed("zoom")
 	var target_fov := zoom_fov if zooming else _base_fov
 	camera.fov = move_toward(camera.fov, target_fov, zoom_speed * delta)
@@ -512,6 +653,13 @@ func _build_intent() -> ActorIntent:
 		intent.aim_pitch = camera_pitch.rotation.x
 	intent.has_aim = true
 	for action in ActorIntent.ACTIONS:
+		# While the equipment screen is open, movement and the sprint modifier
+		# stay live but combat verbs never reach the move set. Dodge is held for
+		# sprint but its press edge is suppressed, so no dodge starts.
+		if modal_input and action in COMBAT_INPUT_ACTIONS:
+			if action == &"dodge":
+				intent.hold_action(action, _action_pressed(action))
+			continue
 		if _action_just_pressed(action):
 			intent.press_action(action)
 		if _action_pressed(action):
@@ -670,6 +818,8 @@ func get_active_weapon() -> WeaponDef:
 func _fallback_weapon() -> WeaponDef:
 	if active_weapon_index >= 0 and active_weapon_index < weapons.size():
 		return weapons[active_weapon_index]
+	if _moveset != null:
+		return _moveset.unarmed_weapon
 	return null
 
 
@@ -711,6 +861,11 @@ func set_body_color(color: Color) -> void:
 	# applied before the body enters the tree.
 	var stack: PlayerAppearance = $Visual
 	stack.set_body_color(color)
+
+
+func get_body_color() -> Color:
+	var stack: PlayerAppearance = $Visual
+	return stack.get_body_color()
 
 
 func get_skill_ratios() -> Array[float]:
@@ -839,11 +994,6 @@ func set_aim(yaw: float, pitch: float) -> void:
 		pitch, deg_to_rad(min_pitch_deg), deg_to_rad(max_pitch_deg)
 	)
 	camera_pitch.rotation.x = _pitch
-
-
-## Swaps to the next equipped weapon through the move set's cancel matrix.
-func swap_weapon() -> bool:
-	return _moveset.try_swap_weapon() if _moveset != null else false
 
 
 ## Scenario staging: starts the real attack machine at a specific combo step.
@@ -1263,7 +1413,16 @@ func restore_loadout(loadout: PlayerLoadout, registry: ContentRegistry) -> bool:
 	var resolved := loadout.resolve(registry, candidate_weapon_ids)
 	if resolved == null:
 		return false
+	var saved_weapon_id := String(resolved.weapon_ids[resolved.active_index])
+	if equipment == null:
+		return apply_content_loadout(
+			registry, candidate_weapon_ids, StringName(saved_weapon_id)
+		)
+	if not equipment.equip_item(saved_weapon_id).ok:
+		return false
 	apply_weapons(resolved.weapons, resolved.active_index)
+	_sync_cosmetics()
+	equipment_changed.emit()
 	return true
 
 

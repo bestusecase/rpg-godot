@@ -35,6 +35,7 @@ func _run() -> void:
 	_test_actor_protocol()
 	_test_client_actor_registry()
 	_test_input_commands()
+	_test_reserved_swap_bit()
 	_test_prediction_reconciliation()
 	_test_presence_model()
 	_test_character_protocol()
@@ -605,6 +606,38 @@ func _test_input_commands() -> void:
 	_check(
 		not NetProtocol.extract_input_commands({"t": "input", "cmds": oversized_window})["ok"],
 		"a redundant window above the cap is rejected"
+	)
+
+
+func _test_reserved_swap_bit() -> void:
+	# The former swap button keeps its protocol value so the wire format does
+	# not renumber, but it no longer maps to a player intent or weapon change.
+	_check(NetProtocol.INPUT_BUTTON_SWAP == 16, "the former swap button keeps its reserved bit")
+	_check(
+		NetProtocol.button_bit(&"swap_weapon") == NetProtocol.INPUT_BUTTON_SWAP,
+		"the protocol still documents the reserved swap bit"
+	)
+	_check(
+		not ActorIntent.ACTIONS.has(&"swap_weapon"),
+		"the player intent stream no longer samples swap"
+	)
+	_check(
+		ActorIntent.bit_for(&"swap_weapon") == 0,
+		"the reserved protocol bit maps to no player intent"
+	)
+	var state := PlayerInputState.new()
+	state.apply_command({"buttons": NetProtocol.INPUT_BUTTON_SWAP})
+	state.begin_tick()
+	_check(
+		state.just_pressed(NetProtocol.INPUT_BUTTON_SWAP),
+		"the reserved bit still round-trips through the input state"
+	)
+	var intent := ActorIntent.new()
+	for action in ActorIntent.ACTIONS:
+		intent.press_action(action)
+	_check(
+		not intent.is_pressed(ActorIntent.SWAP_WEAPON),
+		"pressing every sampled intent action never sets the reserved swap bit"
 	)
 
 

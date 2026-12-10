@@ -74,7 +74,10 @@ The original **three-ring arena** remains available as a secondary scene. It
 tests the fast sword archetype (three-hit combo, dodge, full-3D dash attack),
 vertical traversal and combat (double jump, upward/diving dash, 3D air slash),
 and enemy awareness (navmesh chasing, line-of-sight aggro, and a three-second
-give-up rule with no hard post leash) ahead of the classless skill system. See
+give-up rule with no hard post leash) ahead of the classless skill system. Local
+play now uses a character sheet opened with `I` instead of the old backtick
+weapon swap; it supports empty slots, unarmed combat, cosmetic gear, and a
+derived inventory. See
 [`docs/COMBAT_PROTOTYPE.md`](docs/COMBAT_PROTOTYPE.md) for controls, stats, and
 architecture.
 

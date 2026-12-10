@@ -76,6 +76,7 @@ func TestRunOnlineCompatibilityMismatchOffersUpdateWithoutLeakingTokens(t *testi
 		"--godot", filepath.Join(t.TempDir(), "unused-godot"),
 		"--game=",
 		"--mode", "online",
+		"--connect", "wss://game.example.test",
 		"--session-file", sessionPath,
 	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 	if code != ExitError {

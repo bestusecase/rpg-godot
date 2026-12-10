@@ -222,6 +222,13 @@ jobs:
           grep -q "LOADOUT SMOKE: PASS" loadout-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" loadout-smoke.log
 
+      - name: Equipment smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/equipment_smoke.tscn 2>&1 | tee equipment-smoke.log
+          grep -q "EQUIPMENT SMOKE: PASS" equipment-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" equipment-smoke.log
+
       - name: Export Linux client and dedicated server
         run: scripts/export-builds.sh
         env:
@@ -288,6 +295,7 @@ jobs:
             bow-skills-smoke.log
             greatsword-skills-smoke.log
             loadout-smoke.log
+            equipment-smoke.log
             death-flow-smoke.log
             reconnect-grace-smoke.log
             character-persistence-smoke.log

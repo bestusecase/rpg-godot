@@ -19,7 +19,7 @@ authority, prediction, and channel contract live in
 | Arena rules | `scripts/arena.gd` | Tier geometry, spawn layout |
 | Local client | `scripts/client/local_presentation.gd` | HUD wiring, end overlay, client-local hitstop, mouse capture, `R` reset |
 | Player actor | `scripts/player.gd` | CharacterBody integration, health/regen, collision, camera and aim point, HitZone host, visual-node host, actor signals, intent sampling |
-| Player runtime | `scripts/player_move_set.gd` | Combo, finisher, air slash, jump/coyote/buffer, dodge, weapon swap and loadout, skill casting, storm aiming, cooldowns, cancel/priority matrix |
+| Player runtime | `scripts/player_move_set.gd` | Combo, finisher, air slash, jump/coyote/buffer, dodge, weapon-slot selection and unarmed profile, skill casting, storm aiming, cooldowns, cancel/priority matrix |
 | Skill cast | `scripts/skill_cast.gd` | Shared skill phase machine and the handler table covering every `SkillDef.Behavior` |
 | Storm aim | `scripts/storm_aim.gd` | Aiming mode, floor search, marker lifecycle, confirmation, cancellation, cooldown spending |
 | Target policy | `scripts/target_picker.gd` | Candidate enemies, alive filtering, aim assist, vertical band, line of sight (shape queries stay in `HitZone`) |

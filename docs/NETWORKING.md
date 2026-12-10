@@ -995,7 +995,7 @@ Movement is intent, never position. The client sends one `input` message at
 | `tick` | Client simulation tick. The server rejects commands too far ahead. |
 | `move` | Raw axes: `x` strafes right, `y` moves forward. Length is bounded to 1.0. |
 | `look` | Absolute camera yaw and pitch in radians. The server clamps pitch to the body's limits. |
-| `buttons` | Bit mask: attack 1, jump 2, dodge 4, sprint 8, swap 16, skills 1-5 32/64/128/256/512. |
+| `buttons` | Bit mask: attack 1, jump 2, dodge 4, sprint 8, reserved 16, skills 1-5 32/64/128/256/512. The reserved bit is the former swap button; it is intentionally not renumbered while online equipment commands are deferred. |
 | `cmds` | The newest `seq` plus up to five predecessors, newest first. Redundancy survives one or more lost messages without losing a jump, dodge, attack, or sprint transition. |
 
 The legacy single-command form (`seq`/`move`/`look`/`buttons` at the top level)

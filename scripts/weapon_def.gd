@@ -27,6 +27,10 @@ enum VisualStyle {
 @export var attack_mode: AttackMode = AttackMode.MELEE_ARC
 @export var air_mode: AirMode = AirMode.AIR_SLASH
 @export var skills: WeaponSkillSet
+## True when the weapon occupies both hands. A two-handed weapon keeps the
+## off-hand item in its slot but makes it inactive and hides it on the
+## character and the equipment preview.
+@export var two_handed: bool = false
 
 @export_group("Combo")
 @export var light1_damage: float = 12.0

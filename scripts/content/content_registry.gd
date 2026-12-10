@@ -375,6 +375,8 @@ func _validate_resources(errors: Array[String]) -> void:
 				_validate_town_spawn_layout(entry, errors)
 			"town_rules":
 				_validate_town_rules(entry, errors)
+			"equipment":
+				_validate_equipment(entry, errors)
 
 
 func _validate_weapon(entry: Dictionary, errors: Array[String]) -> void:
@@ -646,6 +648,34 @@ func _validate_town_spawn_layout(entry: Dictionary, errors: Array[String]) -> vo
 			seen_posts[post_id] = slot.slot
 
 
+func _validate_equipment(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var equipment: EquipmentDef = get_equipment(id)
+	var label := "equipment '%s'" % id
+	if equipment == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	if not EquipmentDef.is_valid_slot(int(equipment.slot)):
+		errors.append(
+			"%s: slot %d is outside valid range %d..%d"
+			% [
+				label,
+				int(equipment.slot),
+				int(EquipmentDef.Slot.WEAPON),
+				int(EquipmentDef.Slot.ACCESSORY_2),
+			]
+		)
+	elif equipment.slot == EquipmentDef.Slot.WEAPON:
+		errors.append("%s: cosmetic equipment cannot use the weapon slot" % label)
+	if equipment.display_name.strip_edges().is_empty():
+		errors.append("%s: display_name must not be empty" % label)
+	if String(equipment.visual_style).strip_edges().is_empty():
+		errors.append("%s: visual_style must not be empty" % label)
+	_validate_color(equipment.primary_color, "primary_color", label, errors)
+	_validate_color(equipment.secondary_color, "secondary_color", label, errors)
+
+
 func _validate_town_rules(entry: Dictionary, errors: Array[String]) -> void:
 	var id: String = entry["id"]
 	var rules: TownRules = get_town_rules(id)
@@ -801,6 +831,8 @@ func _resource_has_type(resource: Resource, type: String) -> bool:
 			return resource is TownSpawnLayout
 		"town_rules":
 			return resource is TownRules
+		"equipment":
+			return resource is EquipmentDef
 	return false
 
 
@@ -820,6 +852,8 @@ func _expected_class(type: String) -> String:
 			return "TownSpawnLayout"
 		"town_rules":
 			return "TownRules"
+		"equipment":
+			return "EquipmentDef"
 	return type
 
 
@@ -838,6 +872,8 @@ func _resource_stable_id(resource: Resource) -> String:
 		return String((resource as TownSpawnLayout).id)
 	if resource is TownRules:
 		return String((resource as TownRules).id)
+	if resource is EquipmentDef:
+		return String((resource as EquipmentDef).id)
 	return ""
 
 
@@ -877,6 +913,18 @@ func get_ids(type_filter: String = "") -> Array[String]:
 		for id in _ids_by_type.get(type_filter, []):
 			ids.append(String(id))
 	ids.sort()
+	return ids
+
+
+## Returns the stable IDs in manifest (content) order, optionally filtered by
+## manifest type. The equipment screen uses this ordering for its inventory so
+## content authors control the display order inside a slot.
+func get_ids_in_order(type_filter: String = "") -> Array[String]:
+	var ids: Array[String] = []
+	for entry in manifest.entries:
+		if not type_filter.is_empty() and String(entry["type"]) != type_filter:
+			continue
+		ids.append(String(entry["id"]))
 	return ids
 
 
@@ -991,9 +1039,13 @@ func get_town_rules(id: String) -> TownRules:
 	return _resources_by_id.get(id) as TownRules
 
 
+func get_equipment(id: String) -> EquipmentDef:
+	return _resources_by_id.get(id) as EquipmentDef
+
+
 func describe() -> String:
 	return (
-		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills, %d player tunables, %d enemy tunables, %d town layouts, %d town rule sets"
+		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills, %d player tunables, %d enemy tunables, %d town layouts, %d town rule sets, %d equipment"
 		% [
 			content_version,
 			content_schema_version,
@@ -1005,5 +1057,6 @@ func describe() -> String:
 			get_ids("enemy_tunables").size(),
 			get_ids("town_spawn_layout").size(),
 			get_ids("town_rules").size(),
+			get_ids("equipment").size(),
 		]
 	)

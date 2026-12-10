@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"copper_ring"
+display_name = "Copper Ring"
+slot = 6
+visual_style = &"ring"
+primary_color = Color(0.72, 0.45, 0.24, 1)
+secondary_color = Color(0.44, 0.26, 0.13, 1)

@@ -17,6 +17,9 @@ var owner: Object:
 
 var slot := -1
 var skill: SkillDef
+## Weapon profile snapshotted when the skill starts. Equipping something else
+## mid-cast cannot change its projectile profile or visible weapon.
+var weapon: WeaponDef
 var phase := CombatEnums.SkillPhase.WINDUP
 var timer := 0.0
 var dir := Vector3.FORWARD
@@ -114,6 +117,7 @@ func start(new_slot: int, new_skill: SkillDef) -> void:
 	owner.state = CombatEnums.State.SKILL
 	slot = new_slot
 	skill = new_skill
+	weapon = owner.active_weapon
 	match skill.behavior:
 		SkillDef.Behavior.DASH:
 			dir = owner.dash_aim_direction()
@@ -208,6 +212,7 @@ func cancel() -> void:
 func clear() -> void:
 	slot = -1
 	skill = null
+	weapon = null
 	target = null
 	hit_ids.clear()
 	phase = CombatEnums.SkillPhase.WINDUP
@@ -437,7 +442,7 @@ func _slam_hit() -> void:
 
 func _single_shot_start(vertical_velocity: float) -> void:
 	dir = owner.aim_forward_3d()
-	owner.fire_skill_arrow(skill)
+	owner.fire_skill_arrow(skill, weapon)
 	if skill.launch_distance > 0.0:
 		phase = CombatEnums.SkillPhase.LAUNCH
 		timer = skill.launch_duration
@@ -487,14 +492,14 @@ func _burst_start(_vertical_velocity: float) -> void:
 	timer = 0.0
 	shots_fired = 1
 	shot_timer = skill.shot_interval
-	owner.fire_skill_arrow(skill)
+	owner.fire_skill_arrow(skill, weapon)
 
 
 func _burst_tick(delta: float) -> void:
 	if phase == CombatEnums.SkillPhase.BURST:
 		shot_timer -= delta
 		while shot_timer <= 0.0 and shots_fired < skill.projectile_count:
-			owner.fire_skill_arrow(skill)
+			owner.fire_skill_arrow(skill, weapon)
 			shots_fired += 1
 			shot_timer += skill.shot_interval
 		if shots_fired >= skill.projectile_count:
@@ -552,7 +557,7 @@ func _charged_arc_hit() -> void:
 
 
 func _pierce_hit() -> void:
-	owner.fire_skill_arrow(skill)
+	owner.fire_skill_arrow(skill, weapon)
 
 
 func _storm_start(_vertical_velocity: float) -> void:

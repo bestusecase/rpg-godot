@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"iron_toed_boots"
+display_name = "Iron-Toed Boots"
+slot = 4
+visual_style = &"iron_boots"
+primary_color = Color(0.40, 0.38, 0.36, 1)
+secondary_color = Color(0.62, 0.64, 0.68, 1)

@@ -1,10 +1,10 @@
 class_name PlayerAppearance
 extends Node3D
 
-## Shared player appearance stack: the body capsule, facing marker, sword, and
-## bow. The world PlayerCharacter owns one instance of `player_appearance.tscn`;
-## presentation surfaces such as the equipment preview can instantiate the same
-## scene standalone at any transform. Movement, camera, and combat stay on the
+## Shared player appearance stack: the body capsule, facing marker, weapons, and
+## cosmetic gear. The world PlayerCharacter owns one instance of
+## `player_appearance.tscn`; the equipment preview instantiates the same scene
+## in a SubViewport at any transform. Movement, camera, and combat stay on the
 ## owning body, so this node only knows how to look like the player.
 
 const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
@@ -14,6 +14,7 @@ const FACING_COLOR := Color(0.92, 0.75, 0.30)
 const SWORD_COLOR := Color(0.78, 0.82, 0.9)
 const FLASH_COLOR := Color(1.0, 0.35, 0.3)
 const FLASH_TIME := 0.09
+const COSMETIC_PREFIX := "Cosmetic_"
 
 @onready var body_mesh: MeshInstance3D = $Body
 @onready var facing_mesh: MeshInstance3D = $Facing
@@ -26,10 +27,14 @@ var body_material: StandardMaterial3D
 var _base_body_color := BASE_BODY_COLOR
 var _flash_timer := 0.0
 var _swing_tween: Tween
+var _cosmetics_root: Node3D
+var _cosmetic_nodes: Dictionary = {}
+var _off_hand_active := true
 
 
 func _ready() -> void:
 	_setup_materials()
+	_ensure_cosmetics_root()
 
 
 func _process(delta: float) -> void:
@@ -61,11 +66,12 @@ func flash() -> void:
 
 
 ## Shows the sword or bow that matches the equipped weapon and returns the
-## pivots to rest. Call after a weapon swap.
+## pivots to rest. A null weapon is the unarmed state: both hands stay empty.
 func show_weapon(weapon: WeaponDef) -> void:
-	var bow_equipped := weapon != null \
+	var has_weapon := weapon != null and not String(weapon.id).is_empty()
+	var bow_equipped := has_weapon \
 		and weapon.visual_style == WeaponDef.VisualStyle.BOW
-	sword_pivot.visible = not bow_equipped
+	sword_pivot.visible = has_weapon and not bow_equipped
 	if bow_pivot != null:
 		bow_pivot.visible = bow_equipped
 	reset_weapon()
@@ -189,6 +195,177 @@ func play_bow_skill_swing(skill: SkillDef) -> void:
 	tween.tween_property(bow_pivot, "rotation", BOW_REST, maxf(recovery, 0.08))
 
 
+# --- Cosmetics -------------------------------------------------------------
+
+## Rebuilds the procedural cosmetic meshes from the equipped item list. Both
+## the in-world body and the equipment preview use this one builder, so the
+## preview can never disagree with the world model.
+func set_cosmetics(items: Array[EquipmentDef]) -> void:
+	_ensure_cosmetics_root()
+	for child in _cosmetics_root.get_children():
+		_cosmetics_root.remove_child(child)
+		child.queue_free()
+	_cosmetic_nodes.clear()
+
+	for item in items:
+		var node := _build_cosmetic(item)
+		if node == null:
+			continue
+		_cosmetics_root.add_child(node)
+		_cosmetic_nodes[String(item.id)] = node
+
+	_apply_off_hand_visibility()
+
+
+## Marks the off-hand item active or inactive. An inactive item stays in its
+## slot but is hidden on the character and preview (the HUD dims its label).
+func set_off_hand_active(active: bool) -> void:
+	_off_hand_active = active
+	_apply_off_hand_visibility()
+
+
+func is_off_hand_active() -> bool:
+	return _off_hand_active
+
+
+func get_cosmetic_ids() -> Array[String]:
+	var ids: Array[String] = []
+	for id in _cosmetic_nodes.keys():
+		ids.append(String(id))
+	ids.sort()
+	return ids
+
+
+func has_cosmetic(item_id: String) -> bool:
+	return _cosmetic_nodes.has(item_id)
+
+
+func get_cosmetic_node(item_id: String) -> Node3D:
+	return _cosmetic_nodes.get(item_id) as Node3D
+
+
+func _ensure_cosmetics_root() -> void:
+	if _cosmetics_root != null and is_instance_valid(_cosmetics_root):
+		return
+	_cosmetics_root = Node3D.new()
+	_cosmetics_root.name = "Cosmetics"
+	add_child(_cosmetics_root)
+
+
+func _build_cosmetic(item: EquipmentDef) -> Node3D:
+	var holder := Node3D.new()
+	holder.name = COSMETIC_PREFIX + String(item.id)
+	holder.set_meta("content_id", String(item.id))
+	holder.set_meta("slot", int(item.slot))
+
+	var material := _material(item.primary_color, 0.55, 0.5)
+	var accent := _material(item.secondary_color, 0.35, 0.7)
+
+	match item.slot:
+		EquipmentDef.Slot.HELMET:
+			var cap := CylinderMesh.new()
+			cap.top_radius = 0.20
+			cap.bottom_radius = 0.25
+			cap.height = 0.26
+			_add_mesh(holder, cap, Vector3(0.0, 1.62, 0.0), material)
+			var brim := CylinderMesh.new()
+			brim.top_radius = 0.30
+			brim.bottom_radius = 0.30
+			brim.height = 0.05
+			_add_mesh(holder, brim, Vector3(0.0, 1.51, 0.0), accent)
+		EquipmentDef.Slot.CHEST:
+			var torso := BoxMesh.new()
+			torso.size = Vector3(0.60, 0.52, 0.42)
+			_add_mesh(holder, torso, Vector3(0.0, 1.02, 0.0), material)
+			var belt := BoxMesh.new()
+			belt.size = Vector3(0.66, 0.08, 0.46)
+			_add_mesh(holder, belt, Vector3(0.0, 0.74, 0.0), accent)
+		EquipmentDef.Slot.LEGGINGS:
+			var leg := BoxMesh.new()
+			leg.size = Vector3(0.20, 0.52, 0.24)
+			_add_mesh(holder, leg, Vector3(-0.15, 0.52, 0.0), material)
+			_add_mesh(holder, leg, Vector3(0.15, 0.52, 0.0), material)
+		EquipmentDef.Slot.BOOTS:
+			var boot := BoxMesh.new()
+			boot.size = Vector3(0.22, 0.20, 0.34)
+			_add_mesh(holder, boot, Vector3(-0.15, 0.11, -0.05), material)
+			_add_mesh(holder, boot, Vector3(0.15, 0.11, -0.05), material)
+			var toe := BoxMesh.new()
+			toe.size = Vector3(0.22, 0.08, 0.12)
+			_add_mesh(holder, toe, Vector3(-0.15, 0.05, -0.20), accent)
+			_add_mesh(holder, toe, Vector3(0.15, 0.05, -0.20), accent)
+		EquipmentDef.Slot.OFF_HAND:
+			if item.visual_style == &"lantern":
+				var frame := BoxMesh.new()
+				frame.size = Vector3(0.16, 0.22, 0.16)
+				_add_mesh(holder, frame, Vector3(-0.56, 1.05, -0.08), material)
+				var glow := SphereMesh.new()
+				glow.radius = 0.10
+				glow.height = 0.18
+				_add_mesh(holder, glow, Vector3(-0.56, 1.05, -0.08), accent)
+			else:
+				var shield := CylinderMesh.new()
+				shield.top_radius = 0.30
+				shield.bottom_radius = 0.30
+				shield.height = 0.06
+				var shield_node := _add_mesh(
+					holder, shield, Vector3(-0.56, 1.02, -0.10), material
+				)
+				shield_node.rotation.x = PI * 0.5
+				var boss := SphereMesh.new()
+				boss.radius = 0.08
+				boss.height = 0.14
+				_add_mesh(holder, boss, Vector3(-0.56, 1.02, -0.14), accent)
+		EquipmentDef.Slot.ACCESSORY_1, EquipmentDef.Slot.ACCESSORY_2:
+			var trinket := TorusMesh.new()
+			trinket.inner_radius = 0.045
+			trinket.outer_radius = 0.10
+			trinket.rings = 20
+			trinket.ring_segments = 8
+			var trinket_node := _add_mesh(
+				holder, trinket, Vector3(0.52, 1.16, -0.06), material
+			)
+			trinket_node.rotation.x = PI * 0.5
+			var bead := SphereMesh.new()
+			bead.radius = 0.035
+			bead.height = 0.07
+			_add_mesh(holder, bead, Vector3(0.52, 1.16, -0.18), accent)
+		_:
+			holder.queue_free()
+			return null
+
+	return holder
+
+
+func _add_mesh(
+	parent: Node3D, mesh: Mesh, position: Vector3, material: Material
+) -> MeshInstance3D:
+	var instance := MeshInstance3D.new()
+	instance.mesh = mesh
+	instance.position = position
+	instance.material_override = material
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(instance)
+	return instance
+
+
+func _material(color: Color, metallic: float, roughness: float) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.metallic = metallic
+	material.roughness = roughness
+	return material
+
+
+func _apply_off_hand_visibility() -> void:
+	for id in _cosmetic_nodes.keys():
+		var node := _cosmetic_nodes[id] as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		if int(node.get_meta("slot", -1)) == int(EquipmentDef.Slot.OFF_HAND):
+			node.visible = _off_hand_active
+
+
 func _restore_body_color() -> void:
 	if body_material != null:
 		body_material.albedo_color = _base_body_color
@@ -211,4 +388,3 @@ func _setup_materials() -> void:
 	sword_mat.metallic = 0.85
 	sword_mat.roughness = 0.25
 	sword_mesh.material_override = sword_mat
-

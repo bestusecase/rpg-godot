@@ -158,19 +158,20 @@ func _test_spawned_loadout(player: PlayerCharacter, active_registry: ContentRegi
 func _test_capture_and_serialize(
 	player: PlayerCharacter, active_registry: ContentRegistry
 ) -> Dictionary:
-	_check(player.swap_weapon(), "the player can swap weapons")
-	_check(player.get_active_weapon_id() == &"bow", "swapping records the bow stable ID")
+	_check(not player.has_method("swap_weapon"), "the instant swap API is removed")
+	_check(player.equip_item("bow").ok, "the player can equip the bow from the inventory")
+	_check(player.get_active_weapon_id() == &"bow", "equipping records the bow stable ID")
 	_check(
 		player.get_active_skill_set_id() == &"bow_skills",
-		"swapping updates the active skill-set stable ID"
+		"equipping updates the active skill-set stable ID"
 	)
 	_check(
 		player.get_active_weapon() == active_registry.get_weapon("bow"),
-		"the swapped weapon is the validated registry resource"
+		"the equipped weapon is the validated registry resource"
 	)
 	_check(
 		_same_skill_set(player.skill_set, active_registry.get_weapon_skill_set("bow_skills")),
-		"the swapped skill set matches the validated registry skill set"
+		"the equipped skill set matches the validated registry skill set"
 	)
 
 	var loadout: PlayerLoadout = player.capture_loadout()

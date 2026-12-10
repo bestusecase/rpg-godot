@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="EquipmentDef" format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment_def.gd" id="1_equipment"]
+
+[resource]
+script = ExtResource("1_equipment")
+id = &"iron_helm"
+display_name = "Iron Helm"
+slot = 1
+visual_style = &"helm"
+primary_color = Color(0.58, 0.61, 0.66, 1)
+secondary_color = Color(0.30, 0.32, 0.36, 1)

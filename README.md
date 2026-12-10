@@ -9,6 +9,7 @@ An open-world, classless action RPG built in Godot.
 - [Coastal town level](docs/TOWN_LEVEL.md) — default level layout, districts, roster, and architecture.
 - [Combat prototype](docs/COMBAT_PROTOTYPE.md) — controls, kit stats, enemy rules, and arena architecture.
 - [Greatsword skill set spec](docs/specs/greatsword-skill-set.md) — design and acceptance criteria for the five-skill bar.
+- [Skill trees spec](docs/specs/skill-trees.md) — tree-based weapons, magic, traits, loadouts, and progression.
 - [Content manifest](docs/CONTENT_MANIFEST.md) — stable IDs, validation, compatibility, and the `.tres` content pack.
 - [Data deploy worker](services/data-deploy/README.md) — pull-only polling, staging, validation, atomic activation, status, and rollback.
 - [Systemd and Caddy deployment](docs/DEPLOYMENT.md) — unit topology, automatic TLS/WSS, operator runbook, and local deployment tests.

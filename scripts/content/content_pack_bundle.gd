@@ -36,6 +36,7 @@ static func read_pack(manifest_path: String) -> Dictionary:
 			"ok": false,
 			"error": "cannot read manifest %s" % manifest_path,
 		}
+	var source_root := _source_root(manifest_path)
 
 	var parsed: Variant = JSON.parse_string(manifest_text)
 	if typeof(parsed) != TYPE_DICTIONARY:
@@ -53,11 +54,12 @@ static func read_pack(manifest_path: String) -> Dictionary:
 		var path := String((entry as Dictionary).get("path", ""))
 		if path.is_empty() or seen.has(path):
 			continue
-		var text := _read_text(path)
-		if text.is_empty() and not FileAccess.file_exists(path):
+		var source_path := _source_path(path, source_root)
+		var text := _read_text(source_path)
+		if text.is_empty() and not FileAccess.file_exists(source_path):
 			return {
 				"ok": false,
-				"error": "missing_dependency: %s" % path,
+				"error": "missing_dependency: %s (looked in %s)" % [path, source_path],
 				"missing_path": path,
 			}
 		seen[path] = true
@@ -217,6 +219,27 @@ static func install(
 	}
 
 
+## A deployed pack mirrors the project root: its manifest lives at
+## `<root>/content/manifest.json` and its resources keep `res://` paths under
+## `<root>`. Deriving that root lets an exported server read the pack's files
+## instead of the remapped/binary copies embedded in its PCK. For the
+## checked-in pack the root is `res://` itself, so this is a no-op.
+static func _source_root(manifest_path: String) -> String:
+	var content_directory := manifest_path.get_base_dir()
+	if content_directory.get_file() != "content":
+		return ""
+	return content_directory.get_base_dir()
+
+
+static func _source_path(path: String, source_root: String) -> String:
+	if source_root.is_empty() or not path.begins_with("res://"):
+		return path
+	var relative := _safe_relative(path.trim_prefix("res://"))
+	if relative.is_empty():
+		return ""
+	return source_root.path_join(relative)
+
+
 static func _read_text(path: String) -> String:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
@@ -240,12 +263,25 @@ static func _write_text(path: String, text: String) -> Error:
 
 static func _relative_resource_path(path: String) -> String:
 	if path.begins_with("res://"):
-		return path.trim_prefix("res://")
+		return _safe_relative(path.trim_prefix("res://"))
 	if path.begins_with("user://"):
 		# A candidate staged by a local worker can live under user://; keep its
 		# relative shape inside the receiving client's own cache.
-		return "_user/%s" % path.trim_prefix("user://")
+		var relative := _safe_relative(path.trim_prefix("user://"))
+		return "" if relative.is_empty() else "_user/%s" % relative
 	return ""
+
+
+## A pack must never reach outside the tree it was installed from. Normalize
+## separators and reject absolute or escaping paths before a read or write.
+static func _safe_relative(path: String) -> String:
+	var normalized := path.replace("\\", "/")
+	if normalized.begins_with("/"):
+		return ""
+	var simplified := normalized.simplify_path()
+	if simplified.is_absolute_path() or simplified == ".." or simplified.begins_with("../"):
+		return ""
+	return simplified
 
 
 static func _safe_name(value: String) -> String:

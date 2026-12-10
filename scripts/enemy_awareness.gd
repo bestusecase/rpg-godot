@@ -361,7 +361,9 @@ func _tick_melee_chase(delta: float) -> void:
 ## The archer holds the 8-14 m band: retreats inside 8 m, closes beyond its
 ## 14 m range, and strafes between. The band only drives movement: it fires with
 ## line of sight at any distance inside its attack range, including inside 8 m.
-## Inside bash range it bashes instead of starting a draw.
+## Vertical separation never gates a shot, so a rooftop player inside the flat
+## range is still a target while the sight ray is clear. Inside bash range it
+## bashes instead of starting a draw, but the bash stays inside its hit band.
 func _tick_archer_chase(delta: float) -> void:
 	var flat_distance := flat_distance_to_target()
 	var vertical_gap := absf(target.global_position.y - body.global_position.y)
@@ -371,9 +373,9 @@ func _tick_archer_chase(delta: float) -> void:
 	var hold_outer: float = body.attack_range
 	body.presentation.face_dir(move_dir)
 
-	if visible and body.action.attack_cd <= 0.0 \
-		and vertical_gap <= body.vertical_hit_band:
-		if flat_distance <= body.bash_range:
+	if visible and body.action.attack_cd <= 0.0:
+		if flat_distance <= body.bash_range \
+			and vertical_gap <= body.vertical_hit_band:
 			body.action.start_bash()
 			return
 		if flat_distance <= hold_outer:

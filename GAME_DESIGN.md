@@ -60,28 +60,62 @@ architecture.
 
 ### Skills
 
-**Status:** The greatsword's basic five-skill weapon move set and the Sneaky
-Archer's bow kit are implemented in the combat prototype, including weapon
-swapping between the two. Skill acquisition, progression trees, stealth
-mechanics, and the classless character-skill system remain design notes.
+**Status:** The combat prototype still uses fixed five-skill weapon kits. The
+tree-based, classless system below is designed but not implemented; the
+equipment screen (#210–#216) lands first. See
+[`docs/specs/skill-trees.md`](docs/specs/skill-trees.md) for the full spec.
 
-Skills are divided into two categories: **Weapon Skills** and **Character
-Skills**.
+Skills are **classless**. Characters are defined by the nodes they have unlocked
+and the loadout they bring, not by a fixed class. The system has two layers:
+progression (a finite pool of skill points spent in trees) and a combat loadout
+(three weapon slots, three utility slots, and three trait slots).
 
-- **Weapon Skills** are determined by the weapons currently equipped. Swapping
-  weapons changes the available weapon skill set.
-- **Character Skills** are learned or earned from NPCs, quests, and stores.
-  They persist independently of equipment.
+#### Trees and loadout
 
-The system is **classless**. Characters are defined by the skills they have
-acquired and the weapons they wield, rather than by a fixed class. More
-powerful skills are gated behind progression trees that must be worked down to
-unlock them.
+For slot rules, there are two tree categories:
+
+- **Weapon trees** — one per weapon type (greatsword, bow, unarmed, staff, ...).
+  Their active skills fill the three weapon slots and require that weapon
+  equipped. Every weapon type auto-unlocks three free default skills on first
+  equip, so a character can always fill the weapon bar. Unarmed has its own
+  tree and is available from the start.
+- **Non-weapon trees** — magic schools (Fire, Water, Air, Earth, Summoning,
+  Illusion, Necromancy, ...) and other trees (Mobility, Survival, Stealth, ...).
+  Their active skills are **utility skills** and fill the three utility slots
+  regardless of equipped weapon. Some non-weapon nodes may require weapon-tree
+  nodes (for example, advanced magic requiring staff techniques), but casting
+  is never weapon-gated.
+
+**Traits** are passive nodes from any tree. They fill a separate three-slot
+Passive Loadout and remain active regardless of the equipped weapon. In the
+first version they are flat or simple conditional modifiers; triggered procs,
+summon traits, and ally effects come later.
+
+#### Progression
+
+Every node is single-rank. Advanced nodes require specific named prerequisite
+skills, and all listed prerequisites must be unlocked. Prerequisites may cross
+any tree boundary at any tier, creating hybrid builds. Each weapon type starts
+with its three defaults; everything else costs points, with higher tiers costing
+more.
+
+A character earns a finite pool of roughly 30 skill points from levels and major
+quests, so builds specialize rather than eventually unlocking everything.
+Weapon trees are discovered by equipping the weapon type; non-weapon trees are
+learned from trainers or quests. A full respec is available at trainers for a
+modest fee.
+
+Loadouts are reconfigured out of combat anywhere: three weapon skills from the
+equipped weapon's tree, three utility skills from non-weapon trees, and three
+traits. Each weapon type remembers its chosen three. Cooldowns follow the skill,
+not the slot, so swapping a skill out and back never skips a timer. Skills are
+cooldown-gated; a mana or energy system may be added later.
 
 This structure also leaves room for:
 
-- New weapons to be added with their own additional skills.
-- Special **legendary weapons** that grant unique skills unavailable anywhere
+- New weapons and weapon types with their own trees.
+- New magic schools and utility trees.
+- Special **legendary weapons** that grant unique nodes unavailable anywhere
   else.
 
 #### Initial Character Archetypes

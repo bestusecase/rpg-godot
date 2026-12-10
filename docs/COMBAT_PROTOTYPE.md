@@ -404,14 +404,16 @@ independent timers, and share the same state machine.
   skirmisher is fast and fragile: 40 HP, 5.8 m/s, and frequent 8-damage swings.
 - **Archer.** Uses the 8–14 m band only to choose movement: it retreats when the
   player is inside 8 m, closes when the player is beyond 14 m, and strafes
-  between. Distance does not gate its shot: with line of sight and a ready
-  attack it draws at any range inside 14 m, including inside 8 m. It plants and
-  faces the player while drawing, glows during the 0.65 s windup, then looses a
-  45 m/s arrow at the player's chest with no predictive lead. The windup, not
-  the projectile, is the dodge cue. It needs line of sight to aggro and to fire,
+  between. Distance and vertical separation do not gate its shot: with line of
+  sight and a ready attack it draws at any range inside 14 m, including inside
+  8 m and from the street at a player on a rooftop. It plants and faces the
+  player while drawing, glows during the 0.65 s windup, then looses a 45 m/s
+  arrow at the player's chest with no predictive lead. The windup, not the
+  projectile, is the dodge cue. It needs line of sight to aggro and to fire,
   and its arrows can only hurt the player.
-- **Bow bash.** Inside 3 m, a ready archer bashes instead of starting a new
-  draw; a draw already in progress still finishes and fires. The bash plants,
+- **Bow bash.** Inside 3 m and its vertical hit band, a ready archer bashes
+  instead of starting a new draw; a draw already in progress still finishes and
+  fires. A player above the band is shot at instead, not bashed. The bash plants,
   flashes yellow, and raises the bow for a 0.2 s windup, then deals 6 damage in
   the same short forward half-cylinder it draws and shoves the player 14 m/s
   away. It applies no stun, does not interrupt the player's current action, and

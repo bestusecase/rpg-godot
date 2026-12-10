@@ -374,14 +374,28 @@ func _test_archer_behavior() -> void:
 	await _wait(0.1)
 
 	player.set_physics_process(false)
-	player.global_position = Vector3(8.0, 3.05, 11.5)
+	player.global_position = Vector3(8.0, 4.05, 11.5)
 	player.health = 100.0
 	archer.force_state(EnemyScript.State.CHASE)
 	archer.attack_cd = 0.0
+	var rooftop_shots_before: int = archer.projectiles_fired
+	await _wait(0.2)
+	_check(
+		archer.state == EnemyScript.State.WINDUP and not archer.action.is_bashing(),
+		"archer draws on a rooftop player above its bash band"
+	)
+	for _i in range(60):
+		if archer.projectiles_fired > rooftop_shots_before:
+			break
+		await _wait(0.02)
+	_check(
+		archer.projectiles_fired > rooftop_shots_before,
+		"archer fires at a rooftop player with line of sight"
+	)
 	await _wait(0.4)
 	_check(
-		is_equal_approx(player.health, 100.0) and not archer.action.is_bashing(),
-		"bow bash respects the vertical hit band"
+		is_equal_approx(100.0 - player.health, archer.damage),
+		"rooftop shot damages the player (%.1f -> %.1f)" % [100.0, player.health]
 	)
 
 	player.health = 100.0

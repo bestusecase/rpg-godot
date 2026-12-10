@@ -235,6 +235,15 @@ SHA-256 hash, checked for expiry, consumed conditionally, and the account's
 `email_verified_at` is set in the same transaction. A second use, expired token,
 or unknown token returns HTTP 400 with the same generic message.
 
+When `AUTH_PUBLIC_URL` names the public portal base URL, the verification email
+also carries a `GET /verify?token=…` link. That browser route consumes the same
+single-use token and renders a small HTML result page, so a player can verify
+without copying the code. The page sends `Referrer-Policy: no-referrer`, loads
+no external resources, and the link is safe to open only once. Leave
+`AUTH_PUBLIC_URL` unset to keep the code-only message. An email client that
+prefetches links can consume the token; the player then requests a new email
+and uses the code line.
+
 ### Resend
 
 `POST /api/v1/resend`

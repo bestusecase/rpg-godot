@@ -659,3 +659,72 @@ func TestRegisterAndResendRejectInvalidEmail(t *testing.T) {
 		t.Fatalf("Resend(invalid email) error = %v, want ErrInvalidEmail", err)
 	}
 }
+
+func TestVerificationMessageIncludesClickableLink(t *testing.T) {
+	f := newFixture(t, func(options *account.Options) {
+		options.PublicURL = "https://portal.example.test/"
+	})
+
+	f.register(t, "player@example.com", "correct horse battery staple", "203.0.113.10")
+	if len(f.mail.Messages()) != 1 {
+		t.Fatalf("verification messages = %d, want 1", len(f.mail.Messages()))
+	}
+	message := f.mail.Messages()[0]
+	code := verificationCode(t, message)
+	want := "https://portal.example.test/verify?token=" + code
+	if !strings.Contains(message.Text, want) {
+		t.Fatalf("verification message has no link %q:\n%s", want, message.Text)
+	}
+}
+
+func TestVerificationMessageOmitsLinkWithoutPublicURL(t *testing.T) {
+	f := newFixture(t)
+
+	f.register(t, "player@example.com", "correct horse battery staple", "203.0.113.10")
+	message := f.mail.Messages()[0]
+	if strings.Contains(message.Text, "/verify?token=") {
+		t.Fatalf("verification message has an unexpected link:\n%s", message.Text)
+	}
+	if code := verificationCode(t, message); code == "" {
+		t.Fatalf("verification message has no code:\n%s", message.Text)
+	}
+}
+
+func TestNewRejectsInvalidPublicURL(t *testing.T) {
+	for _, value := range []string{
+		"portal.example.test",
+		"ftp://portal.example.test",
+		"https://portal.example.test/base",
+		"https://portal.example.test/?x=1",
+	} {
+		value := value
+		t.Run(value, func(t *testing.T) {
+			newFixtureRejectingOptions(t, func(options *account.Options) {
+				options.PublicURL = value
+			})
+		})
+	}
+}
+
+func newFixtureRejectingOptions(t *testing.T, mutate func(*account.Options)) {
+	t.Helper()
+
+	db, err := database.Open(context.Background(), filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatalf("database.Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	options := account.Options{
+		DB:       db,
+		Mail:     email.NewFake(),
+		Clock:    clock.NewFake(baseTime),
+		JoinCode: joinCode,
+	}
+	mutate(&options)
+	if _, err := account.New(options); err == nil {
+		t.Fatal("account.New() error = nil, want invalid public URL error")
+	}
+}

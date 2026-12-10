@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/mail"
+	"net/url"
 	"strings"
 	"time"
 
@@ -160,6 +161,9 @@ type Options struct {
 	// sets this; offline mode sets it only when an operator configured a code.
 	RequireJoinCode bool
 	Limits          Limits
+	// PublicURL is the externally reachable portal base URL. When set, every
+	// verification message carries a clickable link as well as the code.
+	PublicURL string
 }
 
 // Service implements the account operations. It is safe for concurrent use.
@@ -172,6 +176,7 @@ type Service struct {
 	logger          *slog.Logger
 	joinCode        string
 	requireJoinCode bool
+	publicURL       string
 
 	registerIP    *ratelimit.Limiter
 	registerEmail *ratelimit.Limiter
@@ -327,6 +332,17 @@ func New(options Options) (*Service, error) {
 		}
 	}
 
+	publicURL := strings.TrimRight(strings.TrimSpace(options.PublicURL), "/")
+	if publicURL != "" {
+		parsed, err := url.Parse(publicURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+			return nil, errors.New("public URL must be an absolute http(s) URL")
+		}
+		if parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != "" {
+			return nil, errors.New("public URL must have no path, query, or fragment")
+		}
+	}
+
 	return &Service{
 		db:              options.DB,
 		mail:            options.Mail,
@@ -336,6 +352,7 @@ func New(options Options) (*Service, error) {
 		logger:          logger,
 		joinCode:        joinCode,
 		requireJoinCode: options.RequireJoinCode,
+		publicURL:       publicURL,
 		registerIP:      ratelimit.New(options.Clock, limits.RegistrationPerIP, limits.RegistrationWindow),
 		registerEmail:   ratelimit.New(options.Clock, limits.RegistrationPerEmail, limits.RegistrationWindow),
 		verifyIP:        ratelimit.New(options.Clock, limits.VerificationPerIP, limits.VerificationWindow),
@@ -449,7 +466,7 @@ func (s *Service) Register(ctx context.Context, request RegisterRequest) (Regist
 		if err != nil {
 			return RegisterResult{}, err
 		}
-		message = verificationMessage(address, token)
+		message = verificationMessage(s.publicURL, address, token)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -605,7 +622,7 @@ func (s *Service) Resend(ctx context.Context, request ResendRequest) (ResendResu
 	}
 
 	return ResendResult{
-		Delivery: s.deliver(ctx, accountID, verificationMessage(address, token)),
+		Delivery: s.deliver(ctx, accountID, verificationMessage(s.publicURL, address, token)),
 	}, nil
 }
 
@@ -1204,13 +1221,18 @@ func (s *Service) deliver(ctx context.Context, accountID int64, message email.Me
 	return DeliverySent
 }
 
-func verificationMessage(address, token string) email.Message {
+func verificationMessage(publicURL, address, token string) email.Message {
+	text := "A registration was requested for this address.\n\n"
+	if publicURL != "" {
+		text += "Verify by opening this link:\n" +
+			publicURL + "/verify?token=" + url.QueryEscape(token) + "\n\n"
+	}
+	text += "Verification code: " + token + "\n\n"
 	return email.Message{
 		To:      address,
 		Subject: "Verify your RPG Godot account",
-		Text: "A registration was requested for this address.\n\n" +
-			"Verification code: " + token + "\n\n" +
-			"The code expires in 24 hours and can be used once. " +
+		Text: text +
+			"The link and code expire in 24 hours and can be used once. " +
 			"If you did not request it, ignore this message.\n",
 	}
 }

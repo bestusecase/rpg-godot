@@ -132,6 +132,13 @@ func (r *Repo) Extract(ctx context.Context, commit, dest string) error {
 		return fmt.Errorf("create temporary pack directory: %w", err)
 	}
 	defer os.RemoveAll(temporary)
+	// MkdirTemp creates 0700. The game server runs as a different user that
+	// only shares the pack group, so it could not traverse the published pack
+	// and content sync failed with content_unavailable. Make the pack
+	// group-readable and traversable before it is renamed into place.
+	if err := os.Chmod(temporary, 0o750); err != nil {
+		return fmt.Errorf("set pack directory mode: %w", err)
+	}
 
 	archiveFile, err := os.CreateTemp(parent, ".archive-*.tar")
 	if err != nil {

@@ -43,6 +43,9 @@ const ENEMY_LAYER := 4
 const WORLD_LAYER := 1
 const CHEST_HEIGHT := 1.0
 const ARROW_START_HEIGHT := 1.1
+## Fixed window over which an enemy shove decays to zero. Knockback is
+## horizontal only and never changes the player's action state.
+const KNOCKBACK_WINDOW := 0.2
 
 ## Standard starting loadout, resolved through the validated ContentRegistry by
 ## LevelSimulation before each player's _ready. The order also defines the swap
@@ -207,6 +210,10 @@ var health: float
 ## Time since the last hit dealt or received. Health regenerates once this
 ## exceeds regen_delay.
 var _combat_timer := 0.0
+
+## Pending horizontal shove from an enemy hit. It decays over KNOCKBACK_WINDOW.
+var _knockback_velocity := Vector3.ZERO
+var _knockback_timer := 0.0
 
 var _pitch := 0.0
 ## Starting FOV captured from the scene; zoom returns here when RMB is released.
@@ -562,6 +569,7 @@ func _physics_process(delta: float) -> void:
 	# so cancels, death, and overlapping attack windows cannot leave a stale
 	# volume. HitZone caches by the full shape, so repeated ticks are cheap.
 	_sync_hit_zone()
+	_tick_knockback(delta)
 
 
 ## Builds one tick of input for the move set. Local play samples the keyboard and
@@ -663,11 +671,40 @@ func _tick_regen(delta: float) -> void:
 	health_changed.emit(health, max_health)
 
 
+## The shared hit contract used by projectiles, swings, and storms. It delegates
+## health loss to take_damage so flash, shake, regen reset, death, and the health
+## signal stay in one place. Stun is ignored: a shove never takes control of the
+## player or cancels the current action.
+func apply_hit(
+	amount: float,
+	_stun_time: float,
+	knockback_velocity: Vector3,
+	_kind: String,
+	attacker: Node = null
+) -> void:
+	var from_position := Vector3.ZERO
+	if attacker is Node3D and is_instance_valid(attacker):
+		from_position = (attacker as Node3D).global_position
+	if not take_damage(amount, from_position, "combat"):
+		return
+	if not is_alive():
+		return
+
+	var flat := Vector3(knockback_velocity.x, 0.0, knockback_velocity.z)
+	if flat.length_squared() < 0.0001:
+		return
+	_knockback_velocity = flat
+	_knockback_timer = KNOCKBACK_WINDOW
+
+
+## Returns false when the hit was ignored (dead or invulnerable) and true when
+## health changed, so the shared hit contract never adds knockback to a hit that
+## did not land.
 func take_damage(
 	amount: float, _from_position: Vector3 = Vector3.ZERO, cause: String = "combat"
-) -> void:
+) -> bool:
 	if state == State.DEAD or _moveset.invuln_timer > 0.0 or invulnerable:
-		return
+		return false
 
 	death_cause = cause if not cause.is_empty() else "combat"
 	health = maxf(health - amount, 0.0)
@@ -678,6 +715,21 @@ func take_damage(
 
 	if health <= 0.0:
 		_die()
+	return true
+
+
+## Decays the pending shove over a fixed window and moves the body with the same
+## collide-and-slide trace as the dash, so walls and ledges resolve it. The shove
+## is a separate horizontal movement step: it never changes velocity, so it
+## cannot launch the player or cancel an attack, skill, dodge, or movement state.
+func _tick_knockback(delta: float) -> void:
+	if _knockback_timer <= 0.0:
+		return
+	var speed := _knockback_velocity.length()
+	if speed > 0.0001:
+		var ratio := _knockback_timer / KNOCKBACK_WINDOW
+		_dash_motion(_knockback_velocity / speed, speed * ratio * delta)
+	_knockback_timer = maxf(_knockback_timer - delta, 0.0)
 
 
 func is_alive() -> bool:
@@ -848,6 +900,8 @@ func reset_scenario(health_value := -1.0) -> void:
 	if health_value >= 0.0:
 		health = health_value
 	_combat_timer = 0.0
+	_knockback_velocity = Vector3.ZERO
+	_knockback_timer = 0.0
 	_moveset.reset_scenario()
 
 

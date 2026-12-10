@@ -7,14 +7,14 @@ extends SceneTree
 ##     -- --out-dir=/tmp/content-reload
 ##
 ## Pack A is a compatible scalar update: player_default max_health changes and
-## the manifest version becomes 1.9.0. Pack B is well formed but requires
+## the manifest version becomes 1.10.0. Pack B is well formed but requires
 ## protocol 2, so the server must keep it staged while every client stays on
 ## the previous compatible pack.
 
 const BASE_MANIFEST := "res://content/manifest.json"
 const PLAYER_SOURCE := "res://resources/tunables/player_default.tres"
 const SHARED_RESOURCE_DIR := "user://content_reload_harness"
-const VERSION_A := "1.9.0"
+const VERSION_A := "1.10.0"
 const VERSION_B := "2.0.0"
 
 var out_dir := ""

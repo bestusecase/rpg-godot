@@ -51,7 +51,7 @@ whole packs without exposing the live registry to candidates.
 ```json
 {
   "content_schema_version": 1,
-  "content_version": "1.8.0",
+  "content_version": "1.9.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,

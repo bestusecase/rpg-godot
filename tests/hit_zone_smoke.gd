@@ -219,6 +219,18 @@ func _test_shape_table() -> void:
 	)
 	_check(zone.visible and zone.mesh != null, "enemy swing draws its half-cylinder")
 
+	zone.show_enemy_swing(Vector3.FORWARD, 3.0)
+	_check_shape(
+		HitZone.ShapeKind.HALF_CYLINDER,
+		{
+			"radius": 3.45,
+			"band": 1.2,
+			"arc_degrees": 180.0,
+			"direction": Vector3.FORWARD,
+		},
+		"bow bash override"
+	)
+
 	zone.show_storm(StormSkill)
 	_check_shape(
 		HitZone.ShapeKind.CYLINDER,
@@ -426,6 +438,18 @@ func _test_enemy_swing() -> void:
 	await _settle()
 	report = zone.query_enemy_swing(Vector3.FORWARD, [far])
 	_check(not _has_collider(report, far), "enemy swing misses beyond its padded reach")
+
+	actor.attack_range = 14.0
+	report = zone.query_enemy_swing(Vector3.FORWARD, [far], 3.0)
+	_check(
+		_has_collider(report, far),
+		"bow bash range override hits at 3 m despite the 14 m shot range"
+	)
+	report = zone.query_enemy_swing(Vector3.FORWARD, [far])
+	_check(
+		_has_collider(report, far),
+		"enemy swing without a range override keeps using the host attack range"
+	)
 	actor.attack_range = 1.8
 
 

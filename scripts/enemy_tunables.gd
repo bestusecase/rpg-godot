@@ -42,6 +42,16 @@ const WEAPON_KINDS: Array[String] = ["sword", "club", "dagger", "bow", "staff"]
 @export_enum("melee", "archer", "summoner") var behavior: String = "melee"
 ## Hold distance used by the archer and summoner. Ignored by melee archetypes.
 @export var preferred_range: float = 10.0
+## Maximum flat distance at which an archer performs its close-range bow bash
+## instead of starting a draw. Ignored by non-archers.
+@export var bash_range: float = 3.0
+## Damage dealt by the archer's bow bash. Ignored by non-archers.
+@export var bash_damage: float = 6.0
+## Horizontal shove speed applied by the bow bash, in m/s. Ignored by
+## non-archers.
+@export var bash_knockback: float = 14.0
+## Telegraph time before the bow bash lands. Ignored by non-archers.
+@export var bash_windup_time: float = 0.2
 ## Seconds between summons while engaged. Ignored by non-summoners.
 @export var summon_interval: float = 5.0
 ## Most living minions one summoner may own at once. Ignored by non-summoners.

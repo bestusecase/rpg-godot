@@ -225,14 +225,16 @@ readable.
 | Jump slam | 2.4 × 5.0 × 3.0 m box, 0.4 m ahead, band-clipped, impact only |
 | Charged sweep | Level aim: chest sphere, 4.0 m, band-clipped, 180° arc. Pitched aim: 3D cone, same range/arc |
 | Enemy swing | Half-cylinder on the root, `attack_range + 0.45` m, ±1.2 m, 180° |
+| Archer bow bash | Half-cylinder on the root, `bash_range + 0.45` m, ±1.2 m, 180° |
 | Enemy arrow / orb | Zero-width swept path from the caster, targets the player and world only |
 | Arrow storm | Cylinder, 5 m radius, ±1.5 m height band |
 | Arrow path | Zero-width swept path from the chest, ends at the first wall |
 
 The light and finisher sector angles come from the same 0.1 / -0.1 dot
 thresholds as their hit tests. Skill shapes read the existing `SkillDef` shape
-fields, enemy shapes read `attack_range`, and the storm reads its `SkillDef`
-storm fields. The enemy zone reads `vertical_hit_band` from its owning actor;
+fields, enemy shapes read `attack_range` or an explicit shorter override such as
+the archer's `bash_range`, and the storm reads its `SkillDef` storm fields. The
+enemy zone reads `vertical_hit_band` from its owning actor;
 the player uses it only while aim is level. A pitched player volume is a true
 3D cone with no band clipping, so tuning the band cannot change where a pitched
 attack lands. The storm reads its `SkillDef`, and the arrow path is zero-width.
@@ -400,12 +402,21 @@ independent timers, and share the same state machine.
 
 - **Melee (grunt, brute, dagger).** Chases into reach and swings. The dagger
   skirmisher is fast and fragile: 40 HP, 5.8 m/s, and frequent 8-damage swings.
-- **Archer.** Holds the 8–12 m band: retreats when the player is inside 8 m,
-  closes when the player is beyond 14 m, and strafes between. It stops to draw,
-  glows during the 0.65 s windup, then looses a 45 m/s arrow aimed at the
-  player's chest with no predictive lead. The windup, not the projectile, is the
-  dodge cue. It needs line of sight to aggro and to fire, and its arrows can only
-  hurt the player.
+- **Archer.** Uses the 8–14 m band only to choose movement: it retreats when the
+  player is inside 8 m, closes when the player is beyond 14 m, and strafes
+  between. Distance does not gate its shot: with line of sight and a ready
+  attack it draws at any range inside 14 m, including inside 8 m. It plants and
+  faces the player while drawing, glows during the 0.65 s windup, then looses a
+  45 m/s arrow at the player's chest with no predictive lead. The windup, not
+  the projectile, is the dodge cue. It needs line of sight to aggro and to fire,
+  and its arrows can only hurt the player.
+- **Bow bash.** Inside 3 m, a ready archer bashes instead of starting a new
+  draw; a draw already in progress still finishes and fires. The bash plants,
+  flashes yellow, and raises the bow for a 0.2 s windup, then deals 6 damage in
+  the same short forward half-cylinder it draws and shoves the player 14 m/s
+  away. It applies no stun, does not interrupt the player's current action, and
+  never spawns an arrow. The bash and the shot share the archer's attack
+  interval, so an archer whose bash is cooling down keeps retreating.
 - **Summoner.** Never melees. It flees while engaged, summons a dagger
   skirmisher every 5 s up to four living minions, and lobs a visible 20 m/s orb
   every 1.5 s whenever it is waiting out the summon cooldown or at the cap. It
@@ -415,9 +426,10 @@ independent timers, and share the same state machine.
 - **Orbs** reuse the arrow projectile's fixed-step swept-path `HitZone` query,
   so they cannot tunnel through the player. They register under the existing
   arrow actor kind with a summoner-orb content ID; there is no new actor kind.
-- Enemy melee uses a `HitZone` half-cylinder derived from `attack_range`, and
-  ranged attacks use the projectile's swept-path query. Every drawn telegraph
-  matches its damage shape.
+- Enemy melee and the archer's bow bash use a `HitZone` half-cylinder; melee
+  derives it from `attack_range`, while the bash passes its shorter
+  `bash_range`. Ranged attacks use the projectile's swept-path query. Every
+  drawn telegraph matches its damage shape.
 - Enemies use a runtime-baked navmesh and a `NavigationAgent3D`, so they follow
   stairs and ramps between tiers. The navmesh agent radius accommodates the
   brute.

@@ -358,8 +358,10 @@ func _tick_melee_chase(delta: float) -> void:
 		body.velocity.z = move_toward(body.velocity.z, 0.0, 20.0 * delta)
 
 
-## The archer holds the 8-12 m band: retreats inside 8 m, closes beyond its
-## 14 m range, and strafes between the two. It only looses with line of sight.
+## The archer holds the 8-14 m band: retreats inside 8 m, closes beyond its
+## 14 m range, and strafes between. The band only drives movement: it fires with
+## line of sight at any distance inside its attack range, including inside 8 m.
+## Inside bash range it bashes instead of starting a draw.
 func _tick_archer_chase(delta: float) -> void:
 	var flat_distance := flat_distance_to_target()
 	var vertical_gap := absf(target.global_position.y - body.global_position.y)
@@ -370,10 +372,13 @@ func _tick_archer_chase(delta: float) -> void:
 	body.presentation.face_dir(move_dir)
 
 	if visible and body.action.attack_cd <= 0.0 \
-		and flat_distance >= hold_inner \
-		and flat_distance <= hold_outer and vertical_gap <= body.vertical_hit_band:
-		body.action.start_windup()
-		return
+		and vertical_gap <= body.vertical_hit_band:
+		if flat_distance <= body.bash_range:
+			body.action.start_bash()
+			return
+		if flat_distance <= hold_outer:
+			body.action.start_windup()
+			return
 
 	var desired := Vector3.ZERO
 	if not visible:

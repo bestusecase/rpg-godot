@@ -48,6 +48,11 @@ var return_tolerance: float
 var behavior: String
 ## Archer/summoner hold distance.
 var preferred_range: float
+## Archer close-range bow bash statistics.
+var bash_range: float
+var bash_damage: float
+var bash_knockback: float
+var bash_windup_time: float
 var summon_interval: float
 var max_summons: int
 ## Stable weapon prop name: sword, club, dagger, bow, or staff.
@@ -193,6 +198,10 @@ func apply_tunables(tunables: EnemyTunables) -> void:
 	return_tolerance = tunables.return_tolerance
 	behavior = tunables.behavior
 	preferred_range = tunables.preferred_range
+	bash_range = tunables.bash_range
+	bash_damage = tunables.bash_damage
+	bash_knockback = tunables.bash_knockback
+	bash_windup_time = tunables.bash_windup_time
 	summon_interval = tunables.summon_interval
 	max_summons = tunables.max_summons
 	weapon_kind = tunables.weapon_kind
@@ -462,6 +471,7 @@ func stage_at_post(
 	_action.attack_cd = attack_cooldown
 	_action.knockback = Vector3.ZERO
 	_action.carrier = null
+	_action.bashing = false
 	_awareness.reset()
 	_presentation.update_health_bar()
 	_presentation.set_weakness(0.0, _dead)
@@ -496,6 +506,7 @@ func force_state(new_state: int, timer := 0.0) -> void:
 			_action.state_timer = timer
 			_action.knockback = Vector3.ZERO
 			_action.carrier = null
+			_action.bashing = false
 			velocity.x = 0.0
 			velocity.z = 0.0
 			hit_zone.hide_zone()
@@ -657,10 +668,15 @@ func sync_hit_zone() -> void:
 ## The host owns visibility. It asks the live action state every tick, so
 ## cancels, death, and overlapping windows cannot leave a stale volume.
 func _sync_hit_zone() -> void:
-	if _dead or _action == null or _action.state != State.ACTIVE or behavior != "melee":
+	if _dead or _action == null or _action.state != State.ACTIVE:
 		hit_zone.hide_zone()
 		return
-	hit_zone.show_enemy_swing(facing_dir())
+	if behavior == "melee":
+		hit_zone.show_enemy_swing(facing_dir())
+	elif behavior == "archer" and _action.is_bashing():
+		hit_zone.show_enemy_swing(facing_dir(), bash_range)
+	else:
+		hit_zone.hide_zone()
 
 
 func notify_aggro(active: bool) -> void:

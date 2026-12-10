@@ -82,6 +82,7 @@ func _run() -> void:
 	await _test_overlapping_hit_zone_owner()
 	await _test_enemy_jump_over_swing()
 	await _test_weapon_data_and_swap()
+	await _test_player_appearance()
 	await _test_arrow_projectile()
 	await _test_bow_combo()
 	await _test_evasive_shot()
@@ -2247,7 +2248,7 @@ func _test_weapon_data_and_swap() -> void:
 	_check(bound_to_backtick, "swap weapon is bound to the backtick key")
 	_check(not bound_to_x, "swap weapon is not bound to X")
 	_check(player.get_active_weapon().id == &"greatsword", "player starts on the greatsword")
-	_check(player.sword_pivot.visible and not player._bow_pivot.visible, "sword visual starts visible")
+	_check(player.appearance.sword_pivot.visible and not player.appearance.bow_pivot.visible, "sword visual starts visible")
 	var greatsword_skills: WeaponSkillSet = player.weapons[0].skills
 	player.skill_set = player.weapons[1].skills
 	_check(player.weapons[0].skills == greatsword_skills, "skill-set assignment does not mutate the weapon resource")
@@ -2265,7 +2266,7 @@ func _test_weapon_data_and_swap() -> void:
 	await _tap("swap_weapon")
 	_check(player.get_active_weapon().id == &"bow", "swap changes the active weapon to the bow")
 	_check(not player.is_attacking(), "swap cancels a greatsword windup")
-	_check(player._bow_pivot.visible and not player.sword_pivot.visible, "bow visual replaces the sword")
+	_check(player.appearance.bow_pivot.visible and not player.appearance.sword_pivot.visible, "bow visual replaces the sword")
 	_check(hud.skill_slots[0].name_label.text == "Evasive", "hotbar rebuilds with Evasive")
 	_check(hud.skill_slots[1].name_label.text == "Triple", "hotbar rebuilds with Triple")
 	_check(hud.skill_slots[2].name_label.text == "Storm", "hotbar rebuilds with Storm")
@@ -2274,7 +2275,7 @@ func _test_weapon_data_and_swap() -> void:
 
 	await _tap("swap_weapon")
 	_check(player.get_active_weapon().id == &"greatsword", "swapping back restores the greatsword")
-	_check(player.sword_pivot.visible and not player._bow_pivot.visible, "sword visual returns")
+	_check(player.appearance.sword_pivot.visible and not player.appearance.bow_pivot.visible, "sword visual returns")
 	_check(hud.skill_slots[0].name_label.text == "Dash", "hotbar restores the greatsword names")
 	_check(hud.skill_slots[4].name_label.text == "Charge", "hotbar restores the charged slot")
 
@@ -2314,6 +2315,62 @@ func _test_weapon_data_and_swap() -> void:
 	await _wait(0.4)
 	_check(target.health == 60.0, "swapping resets the bow combo to light 1 (hp=%.1f)" % target.health)
 	await _reset_all()
+
+
+func _test_player_appearance() -> void:
+	await _reset_all()
+	var appearance_scene: PackedScene = load("res://scenes/player_appearance.tscn")
+	_check(appearance_scene != null, "player appearance is a reusable scene")
+	var world_appearance = player.get_node_or_null("Visual")
+	_check(world_appearance is PlayerAppearance, "world player uses the shared appearance stack")
+	if world_appearance == null:
+		return
+	_check(world_appearance.body_mesh != null, "appearance exposes the body mesh")
+	_check(world_appearance.facing_mesh != null, "appearance exposes the facing marker")
+	_check(world_appearance.sword_pivot != null, "appearance exposes the sword pivot")
+	_check(world_appearance.bow_pivot != null, "appearance exposes the bow pivot")
+	_check(
+		world_appearance.sword_pivot.get_node_or_null("Sword") != null,
+		"appearance owns the sword mesh"
+	)
+
+	if appearance_scene == null:
+		return
+	var standalone = appearance_scene.instantiate()
+	add_child(standalone)
+	standalone.transform = Transform3D(Basis.IDENTITY, Vector3(3.0, 0.05, 4.0))
+	await _wait(0.05)
+	_check(standalone is PlayerAppearance, "a second appearance instance is standalone")
+	_check(
+		standalone.body_mesh != null and standalone.body_mesh.is_visible_in_tree(),
+		"standalone appearance renders its body"
+	)
+	_check(
+		standalone.facing_mesh != null and standalone.facing_mesh.is_visible_in_tree(),
+		"standalone appearance renders its facing marker"
+	)
+	_check(standalone.sword_pivot.visible, "standalone appearance starts with the sword")
+	_check(
+		standalone.body_mesh != world_appearance.body_mesh,
+		"standalone appearance does not share nodes with the world player"
+	)
+	standalone.set_body_color(Color(0.2, 0.8, 0.4))
+	_check(
+		standalone.get_body_color() == Color(0.2, 0.8, 0.4),
+		"appearance applies a body colour"
+	)
+	var bow_weapon = player.weapons[1]
+	standalone.show_weapon(bow_weapon)
+	_check(
+		standalone.bow_pivot.visible and not standalone.sword_pivot.visible,
+		"appearance swaps to the bow visual"
+	)
+	standalone.show_weapon(player.weapons[0])
+	_check(
+		standalone.sword_pivot.visible and not standalone.bow_pivot.visible,
+		"appearance swaps back to the sword"
+	)
+	standalone.queue_free()
 
 
 func _test_arrow_projectile() -> void:

@@ -460,7 +460,8 @@ not put the camera through floors or cliffs.
 project.godot
 scenes/town.tscn          # default town simulation + HUD + local client
 scenes/arena.tscn         # secondary arena simulation + HUD + local client
-scenes/player.tscn        # over-the-shoulder camera rig + weapon placeholder visuals
+scenes/player.tscn        # over-the-shoulder camera rig + shared appearance stack
+scenes/player_appearance.tscn  # reusable body, facing marker, sword, and bow
 scenes/enemy.tscn         # shared grunt/brute scene + NavigationAgent3D
 scenes/hud.tscn
 scripts/simulation/level_simulation.gd  # authoritative world, slots, navmesh, run flow
@@ -470,6 +471,7 @@ scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
 scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
 scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
+scripts/player_appearance.gd  # body colour, flash, and weapon swing presentation
 scripts/player_loadout.gd # stable-ID saved equipment capture and restore
 scripts/enemy.gd          # navmesh chase, awareness, behaviour, telegraph/strike, stun/carry
 scripts/hit_zone.gd       # attack-shape module: derive, draw, and query volumes

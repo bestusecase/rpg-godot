@@ -1,0 +1,77 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://scripts/player_appearance.gd" id="1_appearance"]
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_body"]
+radius = 0.4
+height = 1.8
+
+[sub_resource type="BoxMesh" id="BoxMesh_facing"]
+size = Vector3(0.16, 0.12, 0.16)
+
+[sub_resource type="BoxMesh" id="BoxMesh_sword"]
+size = Vector3(0.09, 1.15, 0.09)
+
+[sub_resource type="BoxMesh" id="BoxMesh_bow_limb"]
+size = Vector3(0.055, 0.72, 0.055)
+
+[sub_resource type="BoxMesh" id="BoxMesh_bow_grip"]
+size = Vector3(0.09, 0.24, 0.1)
+
+[sub_resource type="BoxMesh" id="BoxMesh_bow_string"]
+size = Vector3(0.012, 0.92, 0.012)
+
+[sub_resource type="StandardMaterial3D" id="Material_bow_wood"]
+albedo_color = Color(0.38, 0.22, 0.12, 1)
+roughness = 0.65
+
+[sub_resource type="StandardMaterial3D" id="Material_bow_grip"]
+albedo_color = Color(0.2, 0.16, 0.14, 1)
+roughness = 0.85
+
+[sub_resource type="StandardMaterial3D" id="Material_bow_string"]
+albedo_color = Color(0.88, 0.86, 0.78, 1)
+roughness = 0.5
+
+[node name="Appearance" type="Node3D"]
+script = ExtResource("1_appearance")
+
+[node name="Body" type="MeshInstance3D" parent="."]
+position = Vector3(0, 0.9, 0)
+mesh = SubResource("CapsuleMesh_body")
+
+[node name="Facing" type="MeshInstance3D" parent="."]
+position = Vector3(0, 1.25, -0.38)
+mesh = SubResource("BoxMesh_facing")
+
+[node name="SwordPivot" type="Node3D" parent="."]
+position = Vector3(0.48, 1, 0)
+
+[node name="Sword" type="MeshInstance3D" parent="SwordPivot"]
+position = Vector3(0, 0.55, 0)
+mesh = SubResource("BoxMesh_sword")
+
+[node name="BowPivot" type="Node3D" parent="."]
+visible = false
+position = Vector3(-0.46, 1.02, 0)
+
+[node name="Upper" type="MeshInstance3D" parent="BowPivot"]
+position = Vector3(0, 0.36, 0)
+rotation = Vector3(0, 0, -0.26)
+mesh = SubResource("BoxMesh_bow_limb")
+material_override = SubResource("Material_bow_wood")
+
+[node name="Lower" type="MeshInstance3D" parent="BowPivot"]
+position = Vector3(0, -0.36, 0)
+rotation = Vector3(0, 0, 0.26)
+mesh = SubResource("BoxMesh_bow_limb")
+material_override = SubResource("Material_bow_wood")
+
+[node name="Grip" type="MeshInstance3D" parent="BowPivot"]
+mesh = SubResource("BoxMesh_bow_grip")
+material_override = SubResource("Material_bow_grip")
+
+[node name="String" type="MeshInstance3D" parent="BowPivot"]
+position = Vector3(0, 0, 0.12)
+mesh = SubResource("BoxMesh_bow_string")
+material_override = SubResource("Material_bow_string")

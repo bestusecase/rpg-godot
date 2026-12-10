@@ -33,8 +33,6 @@ const CARRY_GEOMETRY_LIFT := 0.02
 ## Covers every stair ramp slope; taller walls, pillars, and cliff faces hold
 ## the enemy back instead of popping it on top of them.
 const CARRY_RAISE_LIMIT := 1.25
-const SWORD_REST := Vector3(-0.1, 0.0, -0.12)
-const BOW_REST := Vector3(0.0, 0.0, 0.0)
 const CHEST_HEIGHT := 1.0
 const ARROW_START_HEIGHT := 1.1
 const ARROW_AIM_DISTANCE := 300.0
@@ -189,10 +187,7 @@ var skill_set: WeaponSkillSet:
 
 @onready var hit_zone: HitZone = $HitZone
 @onready var visual: Node3D = $Visual
-@onready var body_mesh: MeshInstance3D = $Visual/Body
-@onready var facing_mesh: MeshInstance3D = $Visual/Facing
-@onready var sword_pivot: Node3D = $Visual/SwordPivot
-@onready var sword_mesh: MeshInstance3D = $Visual/SwordPivot/Sword
+@onready var appearance: PlayerAppearance = $Visual
 @onready var camera_yaw: Node3D = $CameraYaw
 @onready var camera_pitch: Node3D = $CameraYaw/CameraPitch
 @onready var spring_arm: SpringArm3D = $CameraYaw/CameraPitch/SpringArm3D
@@ -266,11 +261,6 @@ var _storm_marker: Node3D
 var _combo_landing_reset := false
 var _was_airborne := false
 
-var _bow_pivot: Node3D
-var _swing_tween: Tween
-var _body_mat: StandardMaterial3D
-var _base_body_color := Color(0.30, 0.45, 0.72)
-var _flash_timer := 0.0
 var _shake_time := 0.0
 var _shake_duration := 0.18
 var _shake_amplitude := 0.0
@@ -380,7 +370,6 @@ func _ready() -> void:
 	_dodge_charges = dodge_max_charges
 	_dodge_recharge_timer = 0.0
 	_setup_weapons()
-	_setup_visuals()
 	_init_skill_cooldowns()
 	_update_weapon_visuals()
 	camera_yaw.position = Vector3(0.0, camera_height, 0.0)
@@ -433,94 +422,8 @@ func _init_skill_cooldowns() -> void:
 		_weapon_cooldowns[active_weapon_index] = cooldowns
 
 
-func _setup_visuals() -> void:
-	_body_mat = StandardMaterial3D.new()
-	_body_mat.albedo_color = _base_body_color
-	_body_mat.metallic = 0.25
-	_body_mat.roughness = 0.55
-	body_mesh.material_override = _body_mat
-
-	var facing_mat := StandardMaterial3D.new()
-	facing_mat.albedo_color = Color(0.92, 0.75, 0.30)
-	facing_mat.roughness = 0.4
-	facing_mesh.material_override = facing_mat
-
-	var sword_mat := StandardMaterial3D.new()
-	sword_mat.albedo_color = Color(0.78, 0.82, 0.9)
-	sword_mat.metallic = 0.85
-	sword_mat.roughness = 0.25
-	sword_mesh.material_override = sword_mat
-
-	_build_bow_visual()
-
-
-func _build_bow_visual() -> void:
-	_bow_pivot = Node3D.new()
-	_bow_pivot.name = "BowPivot"
-	_bow_pivot.position = Vector3(-0.46, 1.02, 0.0)
-	visual.add_child(_bow_pivot)
-
-	var wood := StandardMaterial3D.new()
-	wood.albedo_color = Color(0.38, 0.22, 0.12)
-	wood.roughness = 0.65
-
-	var upper := MeshInstance3D.new()
-	var upper_mesh := BoxMesh.new()
-	upper_mesh.size = Vector3(0.055, 0.72, 0.055)
-	upper.mesh = upper_mesh
-	upper.position = Vector3(0.0, 0.36, 0.0)
-	upper.rotation.z = -0.26
-	upper.material_override = wood
-	_bow_pivot.add_child(upper)
-
-	var lower := MeshInstance3D.new()
-	var lower_mesh := BoxMesh.new()
-	lower_mesh.size = Vector3(0.055, 0.72, 0.055)
-	lower.mesh = lower_mesh
-	lower.position = Vector3(0.0, -0.36, 0.0)
-	lower.rotation.z = 0.26
-	lower.material_override = wood
-	_bow_pivot.add_child(lower)
-
-	var grip := MeshInstance3D.new()
-	var grip_mesh := BoxMesh.new()
-	grip_mesh.size = Vector3(0.09, 0.24, 0.10)
-	grip.mesh = grip_mesh
-	var grip_mat := StandardMaterial3D.new()
-	grip_mat.albedo_color = Color(0.20, 0.16, 0.14)
-	grip_mat.roughness = 0.85
-	grip.material_override = grip_mat
-	_bow_pivot.add_child(grip)
-
-	var string := MeshInstance3D.new()
-	var string_mesh := BoxMesh.new()
-	string_mesh.size = Vector3(0.012, 0.92, 0.012)
-	string.mesh = string_mesh
-	string.position = Vector3(0.0, 0.0, 0.12)
-	var string_mat := StandardMaterial3D.new()
-	string_mat.albedo_color = Color(0.88, 0.86, 0.78)
-	string_mat.roughness = 0.5
-	string.material_override = string_mat
-	_bow_pivot.add_child(string)
-
-	_bow_pivot.visible = false
-
-
 func _update_weapon_visuals() -> void:
-	var bow_equipped := _active_weapon != null \
-		and _active_weapon.visual_style == WeaponDef.VisualStyle.BOW
-	sword_pivot.visible = not bow_equipped
-	if _bow_pivot != null:
-		_bow_pivot.visible = bow_equipped
-	_reset_weapon_visual()
-
-
-func _reset_weapon_visual() -> void:
-	if _swing_tween != null and _swing_tween.is_valid():
-		_swing_tween.kill()
-	sword_pivot.rotation = SWORD_REST
-	if _bow_pivot != null:
-		_bow_pivot.rotation = BOW_REST
+	appearance.show_weapon(_active_weapon)
 
 
 func _try_swap_weapon() -> bool:
@@ -594,11 +497,6 @@ func _process(delta: float) -> void:
 		and Input.is_action_pressed("zoom")
 	var target_fov := zoom_fov if zooming else _base_fov
 	camera.fov = move_toward(camera.fov, target_fov, zoom_speed * delta)
-
-	if _flash_timer > 0.0:
-		_flash_timer -= delta
-		if _flash_timer <= 0.0 and _body_mat != null:
-			_body_mat.albedo_color = _base_body_color
 
 	if _shake_time > 0.0:
 		_shake_time = maxf(_shake_time - delta, 0.0)
@@ -927,7 +825,7 @@ func _cancel_air_slash() -> void:
 	_air_slash_active = false
 	_air_slash_timer = 0.0
 	_sync_hit_zone()
-	_reset_weapon_visual()
+	appearance.reset_weapon()
 
 
 func _try_start_skill() -> bool:
@@ -1721,7 +1619,7 @@ func _fire_basic_arrow() -> void:
 	var knockback := weapon.finisher_knockback if heavy else weapon.light_knockback
 	var stun := weapon.finisher_stun if heavy else weapon.light_stun
 	_spawn_arrow(damage, stun, knockback, kind, false, weapon.id)
-	_play_bow_shot(heavy)
+	appearance.play_bow_shot(heavy)
 
 
 func _fire_skill_arrow(skill: SkillDef) -> void:
@@ -1902,7 +1800,7 @@ func _cancel_attack(preserve_combo: bool = false) -> void:
 		_combo_grace = 0.0
 		_combo_landing_reset = false
 	_sync_hit_zone()
-	_reset_weapon_visual()
+	appearance.reset_weapon()
 
 
 func _move(delta: float) -> void:
@@ -2134,106 +2032,11 @@ func _yaw_for_dir(dir: Vector3) -> float:
 
 
 func _play_swing(index: int) -> void:
-	if _active_weapon != null and _active_weapon.visual_style == WeaponDef.VisualStyle.BOW:
-		_play_bow_shot(index == 2)
-		return
-
-	if _swing_tween != null and _swing_tween.is_valid():
-		_swing_tween.kill()
-	_swing_tween = create_tween()
-
-	var weapon := _active_weapon
-	var strike_time := (
-		weapon.finisher_windup + weapon.finisher_active
-		if index == 2
-		else weapon.light_windup + weapon.light_active
-	)
-	var recovery := weapon.finisher_recovery if index == 2 else weapon.light_recovery
-
-	if index == 0:
-		sword_pivot.rotation = Vector3(-0.2, -1.1, -0.5)
-		_swing_tween.tween_property(sword_pivot, "rotation", Vector3(0.35, 1.05, 0.4), strike_time)
-	elif index == 1:
-		sword_pivot.rotation = Vector3(-0.2, 1.1, 0.4)
-		_swing_tween.tween_property(sword_pivot, "rotation", Vector3(0.35, -1.05, -0.4), strike_time)
-	else:
-		sword_pivot.rotation = Vector3(1.6, 0.0, -0.2)
-		_swing_tween.tween_property(sword_pivot, "rotation", Vector3(-1.25, 0.0, 0.1), strike_time)
-
-	_swing_tween.tween_property(sword_pivot, "rotation", SWORD_REST, recovery)
-
-
-func _play_bow_shot(heavy: bool) -> void:
-	if _bow_pivot == null:
-		return
-	if _swing_tween != null and _swing_tween.is_valid():
-		_swing_tween.kill()
-	_swing_tween = create_tween()
-	var windup := 0.20 if heavy else 0.09
-	var recovery := 0.24 if heavy else 0.14
-	_bow_pivot.rotation = Vector3(0.0, 0.0, 0.55)
-	_swing_tween.tween_property(_bow_pivot, "rotation", Vector3(0.0, 0.0, -0.22), windup)
-	_swing_tween.tween_property(_bow_pivot, "rotation", BOW_REST, recovery)
+	appearance.play_swing(_active_weapon, index)
 
 
 func _play_skill_swing(skill: SkillDef) -> void:
-	if _active_weapon != null and _active_weapon.visual_style == WeaponDef.VisualStyle.BOW:
-		_play_bow_skill_swing(skill)
-		return
-
-	if _swing_tween != null and _swing_tween.is_valid():
-		_swing_tween.kill()
-	_swing_tween = create_tween()
-
-	var strike_time := 0.2
-	var recovery := 0.25
-	match skill.behavior:
-		SkillDef.Behavior.RADIAL:
-			strike_time = skill.windup_time + skill.active_time
-			recovery = skill.recovery_time
-			sword_pivot.rotation = Vector3(0.1, -0.9, -0.6)
-			_swing_tween.tween_property(sword_pivot, "rotation", Vector3(0.1, PI + 0.9, -0.6), strike_time)
-		SkillDef.Behavior.OVERHEAD:
-			strike_time = skill.windup_time + skill.active_time
-			recovery = skill.recovery_time
-			sword_pivot.rotation = Vector3(1.7, 0.0, -0.15)
-			_swing_tween.tween_property(sword_pivot, "rotation", Vector3(-1.2, 0.0, 0.1), strike_time)
-		SkillDef.Behavior.JUMP_SLAM:
-			strike_time = skill.hop_up_time + skill.hop_down_time + skill.active_time
-			recovery = skill.recovery_time
-			sword_pivot.rotation = Vector3(1.9, 0.0, -0.1)
-			_swing_tween.tween_property(sword_pivot, "rotation", Vector3(-1.35, 0.0, 0.05), strike_time)
-		SkillDef.Behavior.CHARGED_ARC:
-			strike_time = skill.charge_time + skill.active_time
-			recovery = skill.recovery_time
-			sword_pivot.rotation = Vector3(0.25, 1.15, 0.35)
-			_swing_tween.tween_property(sword_pivot, "rotation", Vector3(0.1, -1.35, -0.35), strike_time)
-
-	_swing_tween.tween_property(sword_pivot, "rotation", SWORD_REST, recovery)
-
-
-func _play_bow_skill_swing(skill: SkillDef) -> void:
-	if _bow_pivot == null:
-		return
-	if _swing_tween != null and _swing_tween.is_valid():
-		_swing_tween.kill()
-	_swing_tween = create_tween()
-
-	var draw_time := 0.1
-	var recovery := skill.recovery_time
-	match skill.behavior:
-		SkillDef.Behavior.PIERCE_SHOT:
-			draw_time = skill.charge_time
-		SkillDef.Behavior.BURST_SHOT:
-			draw_time = maxf(skill.shot_interval * float(skill.projectile_count), 0.15)
-		SkillDef.Behavior.SINGLE_SHOT:
-			draw_time = 0.08
-		_:
-			draw_time = maxf(skill.windup_time + skill.active_time, 0.1)
-
-	_bow_pivot.rotation = Vector3(0.0, 0.0, 0.58)
-	_swing_tween.tween_property(_bow_pivot, "rotation", Vector3(0.0, 0.0, -0.24), draw_time)
-	_swing_tween.tween_property(_bow_pivot, "rotation", BOW_REST, maxf(recovery, 0.08))
+	appearance.play_skill_swing(_active_weapon, skill)
 
 
 func _register_hit(kind: String) -> void:
@@ -2271,9 +2074,7 @@ func take_damage(amount: float, _from_position: Vector3 = Vector3.ZERO) -> void:
 	health = maxf(health - amount, 0.0)
 	_combat_timer = 0.0
 	health_changed.emit(health, max_health)
-	_flash_timer = 0.09
-	if _body_mat != null:
-		_body_mat.albedo_color = Color(1.0, 0.35, 0.3)
+	appearance.flash()
 	_shake(0.035)
 	hurt.emit()
 
@@ -2333,9 +2134,10 @@ func get_active_skill_set_id() -> StringName:
 ## editor body keeps its default; the game server sets this from the validated
 ## character identity before the client sees the world.
 func set_body_color(color: Color) -> void:
-	_base_body_color = color
-	if _body_mat != null:
-		_body_mat.albedo_color = color
+	# $Visual exists as soon as the scene is instantiated, so a server may set
+	# identity before the body enters the tree.
+	var stack: PlayerAppearance = $Visual
+	stack.set_body_color(color)
 
 
 ## Captures only durable gameplay state for persistence. Combo counters,

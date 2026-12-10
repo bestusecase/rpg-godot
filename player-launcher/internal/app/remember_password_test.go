@@ -239,6 +239,7 @@ func TestRunOnlineSignsInWithARememberedPassword(t *testing.T) {
 		"--godot", filepath.Join(t.TempDir(), "missing-godot"),
 		"--game=",
 		"--mode", "online",
+		"--connect", "wss://game.example.test",
 		"--session-file", sessionPath,
 	)
 	if code != ExitError {
@@ -291,6 +292,7 @@ func TestRunOnlineClearsARejectedRememberedPasswordAndPromptsForLogin(t *testing
 		"--godot", filepath.Join(t.TempDir(), "missing-godot"),
 		"--game=",
 		"--mode", "online",
+		"--connect", "wss://game.example.test",
 		"--session-file", sessionPath,
 	)
 	if code != ExitError {
@@ -322,6 +324,7 @@ func TestRunOnlineWithoutARememberedPasswordPromptsForLogin(t *testing.T) {
 		"--godot", filepath.Join(t.TempDir(), "missing-godot"),
 		"--game=",
 		"--mode", "online",
+		"--connect", "wss://game.example.test",
 		"--session-file", sessionPath,
 	)
 	if code != ExitError {

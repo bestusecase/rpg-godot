@@ -197,6 +197,7 @@ func TestRunOnlineRequiresASavedSession(t *testing.T) {
 		"--godot", filepath.Join(t.TempDir(), "unused-godot"),
 		"--game=",
 		"--mode", "online",
+		"--connect", "wss://game.example.test",
 		"--session-file", sessionPath,
 	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 	if code != ExitError {
@@ -241,6 +242,7 @@ func TestRunOnlineClearsARejectedSavedSessionAndPromptsForLogin(t *testing.T) {
 				"--godot", filepath.Join(t.TempDir(), "unused-godot"),
 				"--game=",
 				"--mode", "online",
+				"--connect", "wss://game.example.test",
 				"--session-file", sessionPath,
 			}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 			if code != ExitError {
@@ -281,6 +283,7 @@ func TestRunOnlineClearsAnExpiredSavedSession(t *testing.T) {
 		"--godot", filepath.Join(t.TempDir(), "unused-godot"),
 		"--game=",
 		"--mode", "online",
+		"--connect", "wss://game.example.test",
 		"--session-file", sessionPath,
 	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)
 	if code != ExitError {
@@ -459,6 +462,7 @@ func TestRunOnlineDeliversAFreshGameTokenToTheDescriptor(t *testing.T) {
 		"--godot", os.Args[0],
 		"--game=",
 		"--mode", "online",
+		"--connect", "wss://game.example.test",
 		"--session-file", sessionPath,
 		"--", "-test.run=TestAppGodotHelperProcess",
 	}, Options{CredentialStore: credentialtest.New()}, &stdout, &stderr)

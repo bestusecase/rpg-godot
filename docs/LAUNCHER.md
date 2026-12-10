@@ -282,15 +282,20 @@ go build -o player-launcher ./cmd/player-launcher
   --mode offline \
   --offline-auth-binary ../services/auth/auth-portal
 
-# Online play requires a login. The launcher exchanges the saved session for a
-# fresh 60-second game token and places it only in the private descriptor.
-./player-launcher run --godot /path/to/godot --mode online
+# Online play requires a login and the public game URL. The launcher exchanges
+# the saved session for a fresh 60-second game token and places it only in the
+# private descriptor. --connect is passed to the game after the -- separator.
+./player-launcher run --godot /path/to/godot --mode online \
+  --connect wss://game.example.test
 
 # Fake or test executable; engine args go before the separator.
-./player-launcher run --godot /path/to/fake-godot --mode online -- --headless
+./player-launcher run --godot /path/to/fake-godot --mode online \
+  --connect wss://game.example.test -- --headless
 ```
 
 `run` uses `--godot godot` by default, so a Godot binary on `PATH` works too.
+`--connect` is required in online mode and rejected in offline mode, where the
+launcher chooses its own loopback URL.
 `run --mode online` fails with a clear `login required` message when there is no
 saved session, the local expiry has passed, or the service rejects the saved
 session; it never falls back to starting the game without authentication.

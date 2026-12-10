@@ -169,11 +169,12 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 	flags := flag.NewFlagSet("player-launcher run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [--offline-content-repo <url>] [-- <extra godot args>]")
+		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--connect <wss-url>] [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [--offline-content-repo <url>] [-- <extra engine args>]")
 	}
 	godot := flags.String("godot", "godot", "path to the Godot executable")
 	gameDir := flags.String("game", ".", "path to the Godot project")
 	mode := flags.String("mode", string(shell.ModeOffline), "online or offline")
+	connectURL := flags.String("connect", "", "online game WebSocket URL, for example wss://game.example.test (required with --mode online)")
 	sessionFile := flags.String("session-file", "", "override the per-user session file")
 	offlineDataDir := flags.String("offline-data-dir", "", "isolated offline data directory (env RPG_GODOT_OFFLINE_DATA_DIR)")
 	offlineAuthAddr := flags.String("offline-auth-addr", "", "loopback auth listen address (env RPG_GODOT_OFFLINE_AUTH_ADDR)")
@@ -191,6 +192,20 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 	}
 	if _, err := shell.ParseMode(*mode); err != nil {
 		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitUsage
+	}
+	*connectURL = strings.TrimSpace(*connectURL)
+	if *mode == string(shell.ModeOnline) {
+		if *connectURL == "" {
+			fmt.Fprintln(stderr, "player-launcher: --mode online requires --connect=wss://host (the public game URL)")
+			return ExitUsage
+		}
+		if !strings.HasPrefix(*connectURL, "ws://") && !strings.HasPrefix(*connectURL, "wss://") {
+			fmt.Fprintln(stderr, "player-launcher: --connect must start with ws:// or wss://")
+			return ExitUsage
+		}
+	} else if *connectURL != "" {
+		fmt.Fprintln(stderr, "player-launcher: --connect is only valid with --mode online; offline uses its own loopback URL")
 		return ExitUsage
 	}
 
@@ -245,6 +260,7 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 		GameDir:    *gameDir,
 		Mode:       *mode,
 		ExtraArgs:  flags.Args(),
+		UserArgs:   []string{"--connect=" + *connectURL},
 		Stdout:     monitor.Stdout(),
 		Stderr:     monitor.Stderr(),
 		Log:        stderr,
@@ -347,7 +363,7 @@ func printUsage(w io.Writer) {
   player-launcher [--screen <%s>] [--action <action> ...]
   player-launcher --self-test
   player-launcher --version
-  player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [--offline-content-repo <url>] [--offline-content-poll <duration>] [-- <extra godot args>]
+  player-launcher run --godot <path> --mode online|offline [--connect <wss-url>] [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [--offline-content-repo <url>] [--offline-content-poll <duration>] [-- <extra engine args>]
   player-launcher login --email <address> [--remember-password] [--auth-url <url>] [--session-file <path>]
   player-launcher logout [--session-file <path>]
   player-launcher credential forget

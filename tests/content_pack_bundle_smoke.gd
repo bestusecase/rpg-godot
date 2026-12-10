@@ -77,6 +77,7 @@ func _run() -> void:
 	_check(manifest_text.contains(CACHE), "the installed manifest names user:// files")
 
 	_check_escape_is_refused()
+	_check_partial_pack_falls_back()
 
 	var staged := Store.new().stage(installed_manifest)
 	_check(staged.is_staged(), "the installed pack validates through the store")
@@ -101,6 +102,30 @@ func _check_escape_is_refused() -> void:
 	)
 	var pack := Bundle.read_pack(path)
 	_check(not bool(pack.get("ok", false)), "a pack cannot read outside its source root")
+
+
+func _check_partial_pack_falls_back() -> void:
+	var shared := "res://resources/skills/dash_attack.tres"
+	var path := "%s/content/partial.json" % ROOT
+	_write_text(
+		path,
+		JSON.stringify({
+			"resources": [
+				{"path": RESOURCE_PATH},
+				{"path": shared},
+			],
+		})
+	)
+	var pack := Bundle.read_pack(path)
+	_check(bool(pack.get("ok", false)), "a partial pack can share resources from its build")
+	var files: Array = pack.get("files", [])
+	_check(files.size() == 2, "the partial pack carries both entries")
+	if files.size() == 2:
+		_check(
+			String((files[1] as Dictionary).get("path", "")) == shared
+				and not String((files[1] as Dictionary).get("text", "")).is_empty(),
+			"a missing mirror entry falls back to the build's res:// copy"
+		)
 
 
 func _write_pack() -> String:

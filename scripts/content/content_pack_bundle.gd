@@ -55,6 +55,12 @@ static func read_pack(manifest_path: String) -> Dictionary:
 		if path.is_empty() or seen.has(path):
 			continue
 		var source_path := _source_path(path, source_root)
+		# A partial pack may override one resource (usually under user://) while
+		# sharing the rest from its build. Prefer the pack root, then fall back.
+		if not source_path.is_empty() and source_path != path \
+				and not FileAccess.file_exists(source_path) \
+				and FileAccess.file_exists(path):
+			source_path = path
 		var text := _read_text(source_path)
 		if text.is_empty() and not FileAccess.file_exists(source_path):
 			return {

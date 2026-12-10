@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -153,6 +154,15 @@ func TestPollActivatesStagesRejectsAndRollsBack(t *testing.T) {
 	requireVersion(t, "active after first poll", report.Active, "1.6.0")
 	if report.Active.Commit != commit16 {
 		t.Fatalf("active commit = %s, want %s", report.Active.Commit, commit16)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(report.Active.Path)
+		if err != nil {
+			t.Fatalf("stat active pack: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o750 {
+			t.Fatalf("active pack mode = %04o, want 0750 so the game server can traverse it", got)
+		}
 	}
 	if report.Previous != nil {
 		t.Fatalf("previous after first activation = %+v, want nil", report.Previous)

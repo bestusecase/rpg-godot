@@ -12,20 +12,37 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/compat"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/offline"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/shell"
 )
 
-// Version is the shell version. Release signing and self-update are later work.
+// Version is the launcher version. A signed release tag must match it; the
+// updater also uses it to decide whether a release is newer.
 const Version = "0.1.0"
+
+// SupportedProtocol and SupportedContentSchema are the release compatibility
+// versions this launcher build understands.
+const (
+	SupportedProtocol      = 1
+	SupportedContentSchema = 1
+)
 
 // Exit codes used by the CLI and the CI smoke test.
 const (
 	ExitOK    = 0
 	ExitError = 1
 	ExitUsage = 2
+)
+
+// Test seams. Production uses the package defaults; tests replace these to
+// exercise the compatibility UX without a network or a real Godot process.
+var (
+	runClient              = launcher.Run
+	checkCompatibleRelease = compat.CheckRelease
 )
 
 // Main runs the CLI with a background context. It is the seam used by tests.
@@ -87,6 +104,12 @@ func MainWithOptions(ctx context.Context, args []string, options Options, stdout
 			return credentialCommand(ctx, args[1:], options, stdout, stderr)
 		case "character":
 			return characterCommand(ctx, args[1:], stdout, stderr)
+		case "release":
+			return releaseCommand(ctx, args[1:], stdout, stderr)
+		case "update":
+			return updateCommand(ctx, args[1:], stdout, stderr)
+		case "rollback":
+			return rollbackCommand(ctx, args[1:], stdout, stderr)
 		}
 	}
 
@@ -146,12 +169,20 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 	flags := flag.NewFlagSet("player-launcher run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [-- <extra godot args>]")
+		fmt.Fprintln(stderr, "Usage: player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [--offline-content-repo <url>] [-- <extra godot args>]")
 	}
 	godot := flags.String("godot", "godot", "path to the Godot executable")
 	gameDir := flags.String("game", ".", "path to the Godot project")
 	mode := flags.String("mode", string(shell.ModeOffline), "online or offline")
 	sessionFile := flags.String("session-file", "", "override the per-user session file")
+	offlineDataDir := flags.String("offline-data-dir", "", "isolated offline data directory (env RPG_GODOT_OFFLINE_DATA_DIR)")
+	offlineAuthAddr := flags.String("offline-auth-addr", "", "loopback auth listen address (env RPG_GODOT_OFFLINE_AUTH_ADDR)")
+	offlineAuthBinary := flags.String("offline-auth-binary", "", "auth/portal executable (env RPG_GODOT_AUTH_BINARY)")
+	offlineServerBinary := flags.String("offline-server-binary", "", "authoritative server executable (env RPG_GODOT_SERVER_BINARY)")
+	offlineContentRepo := flags.String("offline-content-repo", "", "Git repository the offline content worker polls (env RPG_GODOT_CONTENT_REPO; default: game checkout origin)")
+	offlineContentState := flags.String("offline-content-state", "", "worker state.json the local server follows (env RPG_GODOT_CONTENT_STATE)")
+	offlineContentPoll := flags.Duration("offline-content-poll", 0, "offline content poll interval (env RPG_GODOT_CONTENT_POLL)")
+	offlineStartupTimeout := flags.Duration("offline-startup-timeout", 0, "how long to wait for the offline auth and game servers")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
@@ -163,26 +194,67 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 		return ExitUsage
 	}
 
-	handoffOptions := handoff.Options{}
-	if *mode == string(shell.ModeOnline) {
-		var err error
-		handoffOptions, err = onlineHandoffOptions(ctx, *sessionFile, options.CredentialStore)
+	if *mode == string(shell.ModeOffline) {
+		err := offline.Run(ctx, offline.Config{
+			DataDir:             *offlineDataDir,
+			SessionFile:         *sessionFile,
+			AuthAddress:         *offlineAuthAddr,
+			AuthBinary:          *offlineAuthBinary,
+			ServerBinary:        *offlineServerBinary,
+			ContentRepo:         *offlineContentRepo,
+			ContentStatePath:    *offlineContentState,
+			ContentPollInterval: *offlineContentPoll,
+			GodotBinary:         *godot,
+			GameDir:             *gameDir,
+			ClientExtraArgs:     flags.Args(),
+			Stdout:              stdout,
+			Stderr:              stderr,
+			Log:                 stderr,
+			StartupTimeout:      *offlineStartupTimeout,
+		})
 		if err != nil {
+			var loginErr *offline.LoginRequiredError
+			if errors.As(err, &loginErr) {
+				fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+				return ExitError
+			}
+			if errors.Is(err, context.Canceled) {
+				return ExitOK
+			}
 			fmt.Fprintf(stderr, "player-launcher: %v\n", err)
 			return ExitError
 		}
+		return ExitOK
 	}
 
-	err := launcher.Run(ctx, launcher.Config{
+	handoffOptions := handoff.Options{}
+	var err error
+	handoffOptions, err = onlineHandoffOptions(ctx, *sessionFile, options.CredentialStore)
+	if err != nil {
+		fmt.Fprintf(stderr, "player-launcher: %v\n", err)
+		return ExitError
+	}
+
+	// The client prints one structured rejection line when the server's
+	// pre-entry compatibility gate refuses it. Forwarding through the monitor
+	// keeps the launcher output unchanged while capturing only the whitelisted
+	// version matrix.
+	monitor := compat.NewMonitor(stdout, stderr)
+	err = runClient(ctx, launcher.Config{
 		Executable: *godot,
 		GameDir:    *gameDir,
 		Mode:       *mode,
 		ExtraArgs:  flags.Args(),
-		Stdout:     stdout,
-		Stderr:     stderr,
+		Stdout:     monitor.Stdout(),
+		Stderr:     monitor.Stderr(),
 		Log:        stderr,
 		Handoff:    handoffOptions,
 	})
+	monitor.Flush()
+	if mismatch, ok := monitor.Rejection(); ok && mismatch.UpdateRequired {
+		reportCompatibilityMismatch(ctx, mismatch, stderr)
+		return ExitError
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return ExitOK
@@ -193,6 +265,54 @@ func runCommand(ctx context.Context, args []string, options Options, stdout, std
 	return ExitOK
 }
 
+// reportCompatibilityMismatch explains a pre-entry server rejection and offers
+// the signed self-update. It reports whether a compatible release exists, or
+// says so plainly when the release feed has none. Only version metadata from
+// the whitelisted rejection is printed: never a password, session token, game
+// token, or reconnect capability.
+func reportCompatibilityMismatch(ctx context.Context, mismatch compat.Mismatch, stderr io.Writer) {
+	command := compat.UpdateCommandFor(mismatch.RequiredProtocol, mismatch.RequiredContentSchema)
+	fmt.Fprintln(stderr, "player-launcher: update required")
+	for _, line := range strings.Split(strings.TrimRight(mismatch.Explain(), "\n"), "\n") {
+		fmt.Fprintf(stderr, "player-launcher: %s\n", line)
+	}
+	if mismatch.RequiredProtocol <= 0 && mismatch.RequiredContentSchema <= 0 {
+		fmt.Fprintf(stderr, "player-launcher: run %q for a compatible launcher and game client\n", command)
+		return
+	}
+	status := checkCompatibleRelease(ctx, compat.CheckConfig{
+		ReleaseBaseURL: os.Getenv(releaseURLEnv),
+		InstallDir:     os.Getenv(launcherDirEnv),
+		CurrentVersion: Version,
+		Protocol:       mismatch.RequiredProtocol,
+		ContentSchema:  mismatch.RequiredContentSchema,
+	})
+	switch status.Status {
+	case compat.StatusAvailable:
+		fmt.Fprintf(
+			stderr,
+			"player-launcher: compatible release %s is available; run %q to install it\n",
+			status.Version,
+			command,
+		)
+	case compat.StatusNoCompatible:
+		fmt.Fprintf(
+			stderr,
+			"player-launcher: no compatible release is available yet; the server requires protocol %d and content schema %d, so contact the server operator\n",
+			mismatch.RequiredProtocol,
+			mismatch.RequiredContentSchema,
+		)
+	case compat.StatusCheckFailed:
+		fmt.Fprintf(
+			stderr,
+			"player-launcher: could not check the signed release feed; when it is reachable run %q\n",
+			command,
+		)
+	default:
+		fmt.Fprintf(stderr, "player-launcher: run %q for a compatible launcher and game client\n", command)
+	}
+}
+
 func renderScreen(w io.Writer, state *shell.State) {
 	fmt.Fprintf(w, "Screen: %s\n", state.Screen())
 	switch state.Screen() {
@@ -200,9 +320,11 @@ func renderScreen(w io.Writer, state *shell.State) {
 		fmt.Fprintln(w, "Login or manage the account with: player-launcher login|logout|register|verify|resend|forgot-password|reset-password --help")
 		fmt.Fprintln(w, "Forgotten password: request a reset code, then set a new password.")
 		fmt.Fprintln(w, "Remember password is off by default: add --remember-password to login. Forget it with: player-launcher credential forget")
+		fmt.Fprintln(w, "Updates: check with 'player-launcher update --check', install with 'player-launcher update', restore the previous build with 'player-launcher rollback'")
 	case shell.ScreenCharacter:
 		fmt.Fprintln(w, "List, create, select, or delete living characters with: player-launcher character list|create|select|delete")
 		fmt.Fprintln(w, "An account owns at most three living characters. Deletion requires typing the character name.")
+		fmt.Fprintln(w, "See the public dead archive with: player-launcher character archive")
 	case shell.ScreenOnline:
 		fmt.Fprintln(w, "Online play uses the saved auth session and a short-lived game token in the local handoff.")
 	case shell.ScreenOffline:
@@ -211,6 +333,7 @@ func renderScreen(w io.Writer, state *shell.State) {
 		fmt.Fprintf(w, "Launcher: %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		fmt.Fprintln(w, "Handoff: loopback-only, single-use, 60-second token lifetime and handshake deadline")
 		fmt.Fprintln(w, "Credentials: passwords are read from stdin and sent only in auth request bodies; remembered passwords live only in the operating-system credential store")
+		fmt.Fprintln(w, "Updates: signed manifests, SHA-256-verified artifacts, atomic install, and a retained previous build (player-launcher update|rollback)")
 	}
 	if state.Started() {
 		fmt.Fprintf(w, "Selected mode: %s\n", state.Mode())
@@ -224,7 +347,7 @@ func printUsage(w io.Writer) {
   player-launcher [--screen <%s>] [--action <action> ...]
   player-launcher --self-test
   player-launcher --version
-  player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [-- <extra godot args>]
+  player-launcher run --godot <path> --mode online|offline [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [--offline-content-repo <url>] [--offline-content-poll <duration>] [-- <extra godot args>]
   player-launcher login --email <address> [--remember-password] [--auth-url <url>] [--session-file <path>]
   player-launcher logout [--session-file <path>]
   player-launcher credential forget
@@ -233,7 +356,10 @@ func printUsage(w io.Writer) {
   player-launcher resend --email <address> [--auth-url <url>]
   player-launcher forgot-password --email <address> [--auth-url <url>]
   player-launcher reset-password --token <reset-code> [--auth-url <url>]
-  player-launcher character list|create|select|delete --help
+  player-launcher character list|create|select|delete|archive --help
+  player-launcher update [--check] [--with-client] [--release-url <url>] [--install-dir <dir>]
+  player-launcher rollback [--install-dir <dir>]
+  player-launcher release verify --manifest <file> [--signature <file>] [--artifact-dir <dir>]
 
 register, login, and reset-password read the password from standard input. The default auth URL
 is the offline loopback service; online play expects the public HTTPS URL.

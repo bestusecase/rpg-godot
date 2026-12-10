@@ -93,6 +93,8 @@ func TestMigrateCreatesSchemaAndConnectionSettings(t *testing.T) {
 		"dead_characters",
 		"world_state",
 		"content_versions",
+		"admin_users",
+		"admin_audit_log",
 		"schema_migrations",
 	}
 	for _, table := range tables {

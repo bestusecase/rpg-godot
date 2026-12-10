@@ -2,14 +2,18 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using Launcher.Core;
 using Launcher.Core.Ports;
 
 namespace Launcher.Core.Tests
 {
-    // Fakes for the four narrow ports. Later tickets add operations to these
-    // interfaces; the fakes grow with them. The Git fake now also answers
-    // discovery, inspection, and clone so core scenarios can simulate a machine
-    // with or without Git and every folder/clone outcome without real IO.
+    // Fakes for the narrow ports. The filesystem fakes are one test double
+    // implementing every split seam (settings, rolling log, repository files,
+    // engine cache, game-log naming, shared primitives, storage diagnostics),
+    // so scenarios keep the familiar ports.FileSystem surface while the core
+    // depends on the narrow interfaces. The Git fake also answers discovery,
+    // inspection, and clone so scenarios can simulate a machine with or without
+    // Git and every folder/clone outcome without real IO.
     internal sealed class TestPorts
     {
         public readonly List<string> Operations = new List<string>();
@@ -17,6 +21,7 @@ namespace Launcher.Core.Tests
         public readonly FakeHttpPort Http = new FakeHttpPort();
         public readonly FakeFileSystemPort FileSystem = new FakeFileSystemPort();
         public readonly FakeProcessPort Processes = new FakeProcessPort();
+        public readonly FakeShellPort Shell = new FakeShellPort();
 
         public TestPorts()
         {
@@ -26,11 +31,25 @@ namespace Launcher.Core.Tests
             Http.Operations = Operations;
             FileSystem.Operations = Operations;
             Processes.Operations = Operations;
+            Shell.Operations = Operations;
         }
 
         public LauncherPorts ToPorts()
         {
-            return new LauncherPorts(Git, Http, FileSystem, Processes);
+            // The one filesystem double satisfies every split seam, so the
+            // aggregate wires the same instance into each narrow port.
+            return new LauncherPorts(
+                Git,
+                Http,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                FileSystem,
+                Processes,
+                Shell);
         }
     }
 
@@ -164,7 +183,14 @@ namespace Launcher.Core.Tests
         }
     }
 
-    internal sealed class FakeFileSystemPort : IFileSystemPort
+    internal sealed class FakeFileSystemPort :
+        IFileSystemPort,
+        ISettingsPort,
+        IRollingLogPort,
+        IRepositoryFilesPort,
+        IEngineCachePort,
+        IGameLogPort,
+        IStorageDiagnosticsPort
     {
         public int DescribeCalls { get; private set; }
         public string Description { get; set; } = "DIAG-FS: fake filesystem probe";
@@ -289,9 +315,11 @@ namespace Launcher.Core.Tests
             return GameLogPathValue;
         }
 
-        public string EngineInstallPath(string version)
+        public string EngineInstallPath(EngineVersion version)
         {
-            return System.IO.Path.Combine(@"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\engines", version);
+            return System.IO.Path.Combine(
+                @"C:\Users\friend\AppData\Local\RPG.Godot.Launcher\engines",
+                version.ToString());
         }
 
         public string EngineExecutablePath(string versionOrStagingPath, string executableName)
@@ -396,20 +424,6 @@ namespace Launcher.Core.Tests
         public int StatusChecks { get; private set; }
         public bool GameHasExited { get; set; }
         public int GameExitCode { get; set; }
-        public int OpenFolderCalls { get; private set; }
-        public string LastOpenedFolder { get; private set; }
-        public bool OpenFolderThrows { get; set; }
-
-        public void OpenFolder(string path)
-        {
-            Operations.Add("open-folder");
-            OpenFolderCalls++;
-            LastOpenedFolder = path;
-            if (OpenFolderThrows)
-            {
-                throw new InvalidOperationException("simulated explorer failure");
-            }
-        }
 
         public string ReadEngineVersion(string executablePath)
         {
@@ -438,6 +452,61 @@ namespace Launcher.Core.Tests
             return GameHasExited
                 ? GameProcessStatus.Exited(GameExitCode)
                 : GameProcessStatus.Running();
+        }
+
+        public string Describe()
+        {
+            DescribeCalls++;
+            return Description;
+        }
+    }
+
+    internal sealed class FakeShellPort : IShellPort
+    {
+        public List<string> Operations { get; set; } = new List<string>();
+        public int DescribeCalls { get; private set; }
+        public string Description { get; set; } = "DIAG-SHELL: fake shell probe";
+        public int OpenFolderCalls { get; private set; }
+        public string LastOpenedFolder { get; private set; }
+        public bool OpenFolderThrows { get; set; }
+        public int OpenUrlCalls { get; private set; }
+        public string LastOpenedUrl { get; private set; }
+        public bool OpenUrlThrows { get; set; }
+        public int OpenFileCalls { get; private set; }
+        public string LastOpenedFile { get; private set; }
+        public bool OpenFileThrows { get; set; }
+
+        public void OpenFolder(string path)
+        {
+            Operations.Add("open-folder");
+            OpenFolderCalls++;
+            LastOpenedFolder = path;
+            if (OpenFolderThrows)
+            {
+                throw new InvalidOperationException("simulated explorer failure");
+            }
+        }
+
+        public void OpenUrl(string url)
+        {
+            Operations.Add("open-url");
+            OpenUrlCalls++;
+            LastOpenedUrl = url;
+            if (OpenUrlThrows)
+            {
+                throw new InvalidOperationException("simulated browser failure");
+            }
+        }
+
+        public void OpenFile(string path)
+        {
+            Operations.Add("open-file");
+            OpenFileCalls++;
+            LastOpenedFile = path;
+            if (OpenFileThrows)
+            {
+                throw new InvalidOperationException("simulated file handler failure");
+            }
         }
 
         public string Describe()

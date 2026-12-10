@@ -2,8 +2,9 @@ extends "res://scripts/simulation/level_simulation.gd"
 
 ## A seeded coastal town blockout: plaza with an animated fountain, market
 ## street, two climbable towers, piers over the water, and a field strip.
-## The occupying force is fixed at fifteen enemies across four district
-## identities; clearing them all ends the run.
+## The occupying force comes from the live spawn layout; the checked-in pack
+## posts fifteen enemies across four district identities, and clearing them all
+## ends the run.
 
 const BuildingKit = preload("res://scripts/building_kit.gd")
 const FriendlyBlobScript = preload("res://scripts/friendly_blob.gd")
@@ -24,15 +25,6 @@ const TOWER_POSITIONS := [
 	Vector3(22.0, 0.0, -20.0),
 ]
 
-const PLAYER_SPAWN := Vector3(44.0, 0.05, 14.0)
-## Four safe co-op entries around the single-player spawn point.
-const PLAYER_SPAWN_OFFSETS := [
-	Vector3.ZERO,
-	Vector3(2.0, 0.0, 0.0),
-	Vector3(0.0, 0.0, 2.0),
-	Vector3(2.0, 0.0, 2.0),
-]
-
 ## A three-sided practice yard immediately north of the east-gate spawn. The
 ## south side is open to the spawn so the blob and dummies are the first things
 ## the player sees, and the yard never gates the route into town.
@@ -44,33 +36,6 @@ const TRAINING_DUMMY_POSITIONS := [
 	Vector3(49.5, 0.065, 9.5),
 	Vector3(47.0, 0.065, 10.5),
 ]
-
-const PLAZA_GRUNT_SPAWNS := [
-	Vector3(3.0, 0.05, -2.0),
-	Vector3(13.0, 0.05, -2.0),
-]
-const PLAZA_SUMMONER_SPAWN := Vector3(8.0, 0.05, 1.0)
-## The market mixes a fast pincer with a ranged threat and a forward grunt.
-## The forward dagger is the lone first fight on the east approach.
-const MARKET_GRUNT_SPAWN := Vector3(7.0, 0.05, 9.0)
-const MARKET_DAGGER_SPAWNS := [
-	Vector3(26.0, 0.05, 18.0),
-	Vector3(10.0, 0.05, 14.0),
-]
-const MARKET_ARCHER_SPAWN := Vector3(30.0, 0.05, 12.0)
-const DOCKS_GRUNT_SPAWNS := [
-	Vector3(-20.0, 0.25, 30.0),
-	Vector3(-4.0, 0.25, 30.0),
-]
-const DOCKS_BRUTE_SPAWN := Vector3(-12.0, 0.05, 23.0)
-## Ground level with a clear lane down the waterfront, so it can kite.
-const DOCKS_ARCHER_SPAWN := Vector3(-18.0, 0.05, 21.0)
-const FIELD_GRUNT_SPAWNS := [
-	Vector3(38.0, 0.05, -22.0),
-]
-const FIELD_BRUTE_SPAWN := Vector3(40.0, 0.05, -26.0)
-const FIELD_ARCHER_SPAWN := Vector3(33.0, 0.05, -18.0)
-const FIELD_DAGGER_SPAWN := Vector3(43.0, 0.05, -17.0)
 
 const HOUSE_LAYOUT := [
 	[Vector3(-30.0, 0.0, -30.0), 0.0, Vector2(6.0, 5.0)],
@@ -465,30 +430,61 @@ func _yard_rail(size: Vector3, pos: Vector3, mat: Material) -> void:
 	Blockout.visual_box(self, size, pos, mat)
 
 
+## Levels whose roster and timeline come from live content.
+func _requires_town_content() -> bool:
+	return true
+
+
+## Resolves a co-op entry post from the live spawn layout. The anchor itself is
+## deploy-time scene data, so a content pack can choose which entries are used
+## but can never move one into water or inside geometry.
 func get_player_spawn_position(slot_id: int) -> Vector3:
-	var index := posmod(slot_id, PLAYER_SPAWN_OFFSETS.size())
-	return PLAYER_SPAWN + PLAYER_SPAWN_OFFSETS[index]
+	var post_ids: Array[StringName] = []
+	if spawn_layout != null:
+		post_ids = spawn_layout.player_post_ids
+	if post_ids.is_empty():
+		return TownPosts.position("player_east_gate")
+	var index := posmod(slot_id, post_ids.size())
+	return TownPosts.position(String(post_ids[index]))
 
 
+## A reconnect may not resume inside the harbour kill plane or outside the
+## playable footprint. The generic ground probe then rejects water and mid-air
+## points, so an unsafe save falls back to the slot spawn instead.
+func _is_reconnect_position_allowed(position: Vector3, _slot_id: int) -> bool:
+	if position.y <= WATER_KILL_Y + 0.01:
+		return false
+	if position.y > CLIFF_HEIGHT * 4.0:
+		return false
+	return absf(position.x) <= WORLD_SIZE.x and absf(position.z) <= WORLD_SIZE.y
+
+
+## The occupying force and the co-op entry posts are authored in the live spawn
+## layout. Each slot keeps its stable slot index, names an enemy archetype, and
+## resolves a deploy-time named post. Validation rejects a bad layout before a
+## single body spawns.
 func _layout_spawns() -> void:
+	if spawn_layout == null:
+		push_error("Town spawn layout is missing from the validated content pack")
+		return
 	if spawn_local_player:
-		spawn_player_slot(0, PLAYER_SPAWN)
-	# Plaza: the summoner boss plus a grunt honour guard.
-	spawn_enemy("PlazaSummoner", PLAZA_SUMMONER_SPAWN, "summoner")
-	spawn_enemy_group("PlazaGrunt", PLAZA_GRUNT_SPAWNS, "grunt")
-	# Market: two dagger skirmishers, an archer, and one grunt.
-	spawn_enemy_group("MarketDagger", MARKET_DAGGER_SPAWNS, "dagger")
-	spawn_enemy("MarketArcher", MARKET_ARCHER_SPAWN, "archer")
-	spawn_enemy("MarketGrunt1", MARKET_GRUNT_SPAWN, "grunt")
-	# Docks: open-ground archer pressure behind grunts and a brute.
-	spawn_enemy("DocksArcher", DOCKS_ARCHER_SPAWN, "archer")
-	spawn_enemy_group("DocksGrunt", DOCKS_GRUNT_SPAWNS, "grunt")
-	spawn_enemy("DocksBrute", DOCKS_BRUTE_SPAWN, "brute")
-	# Fields: the mixed fight that teaches target priority.
-	spawn_enemy("FieldArcher", FIELD_ARCHER_SPAWN, "archer")
-	spawn_enemy("FieldDagger", FIELD_DAGGER_SPAWN, "dagger")
-	spawn_enemy_group("FieldGrunt", FIELD_GRUNT_SPAWNS, "grunt")
-	spawn_enemy("FieldBrute", FIELD_BRUTE_SPAWN, "brute")
+		spawn_player_slot(0, get_player_spawn_position(0))
+	for spec in spawn_layout.slots:
+		if spec == null:
+			continue
+		var post_id := String(spec.post_id)
+		if not TownPosts.has_post(post_id):
+			push_error(
+				"Town spawn slot %d references unknown post '%s'"
+				% [spec.slot, post_id]
+			)
+			continue
+		spawn_enemy(
+			"Enemy%d" % spec.slot,
+			TownPosts.position(post_id),
+			String(spec.enemy_id),
+			spec.slot
+		)
 
 
 func _process(delta: float) -> void:
@@ -502,7 +498,11 @@ func _process(delta: float) -> void:
 func _simulate(_delta: float) -> void:
 	for body in players:
 		if body.is_alive() and body.global_position.y < WATER_KILL_Y:
-			body.take_damage(body.max_health + 1.0, body.global_position + Vector3.UP)
+			body.take_damage(
+				body.max_health + 1.0,
+				body.global_position + Vector3.UP,
+				"harbour"
+			)
 	# A shove off a pier must still count toward the clear, otherwise a drowned
 	# enemy would leave the district permanently uncleared.
 	for enemy in enemies:

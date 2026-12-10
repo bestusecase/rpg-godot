@@ -7,6 +7,9 @@
 /build/
 export.cfg
 
+# Signed release staging output (CI and scripts/release)
+/release/
+
 # Imported translations (generated from CSV)
 *.translation
 
@@ -31,9 +34,15 @@ mono_crash.*.json
 /player-launcher/player-launcher
 /player-launcher/player-launcher.exe
 
+# Local launcher self-update state and retained builds
+.rpg-update/
+
 # Generated content-validation fixtures (the tests clean these up)
 /tests/.content_registry_tmp/
 /tests/.content_pack_store_tmp/
+
+# Data deploy worker runtime when launched from the repository root
+/data/data-deploy/
 
 # OS / editor noise
 .DS_Store

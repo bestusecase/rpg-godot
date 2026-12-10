@@ -29,6 +29,8 @@ var dodge_pips: Control
 var presence_panel: VBoxContainer
 var presence_rows: Dictionary = {}
 var local_name_label: Label
+## Shared online town countdown. Hidden in local play and while enemies live.
+var town_countdown_label: Label
 
 var _root: Control
 
@@ -310,6 +312,23 @@ func _build() -> void:
 	presence_panel.visible = false
 	_root.add_child(presence_panel)
 
+	town_countdown_label = Label.new()
+	town_countdown_label.text = ""
+	town_countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	town_countdown_label.anchor_left = 0.5
+	town_countdown_label.anchor_right = 0.5
+	town_countdown_label.offset_left = -310.0
+	town_countdown_label.offset_right = 310.0
+	town_countdown_label.offset_top = 24.0
+	town_countdown_label.offset_bottom = 58.0
+	town_countdown_label.add_theme_font_size_override("font_size", 22)
+	town_countdown_label.add_theme_color_override("font_color", Color(0.96, 0.78, 0.30))
+	town_countdown_label.add_theme_constant_override("outline_size", 5)
+	town_countdown_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
+	town_countdown_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	town_countdown_label.visible = false
+	_root.add_child(town_countdown_label)
+
 	aim_prompt = Label.new()
 	aim_prompt.text = "ARROW STORM — LMB place      Esc / 3 cancel"
 	aim_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -484,6 +503,34 @@ func setup_skills(skill_set: WeaponSkillSet) -> void:
 	overlay.move_to_front()
 
 
+## Rebinds the hotbar to a new skill set while carrying each slot's cooldown
+## progress across by stable skill ID, not by array position. A reordered or
+## renamed boundary keeps the same binding because the ID is the identity.
+func rebind_skills(
+	skill_set: WeaponSkillSet,
+	ratios: Array[float] = [],
+	remaining: Array[float] = []
+) -> void:
+	var previous: Dictionary = {}
+	for slot in skill_slots:
+		var definition: SkillDef = slot.skill
+		if definition == null:
+			continue
+		previous[String(definition.id)] = [slot.ratio, slot.remaining]
+
+	setup_skills(skill_set)
+	for i in range(skill_slots.size()):
+		var slot: SkillSlot = skill_slots[i]
+		var id := String(slot.skill.id) if slot.skill != null else ""
+		if previous.has(id):
+			var saved: Array = previous[id]
+			slot.set_state(float(saved[0]), float(saved[1]))
+		else:
+			var ratio := ratios[i] if i < ratios.size() else 1.0
+			var left := remaining[i] if i < remaining.size() else 0.0
+			slot.set_state(ratio, left)
+
+
 func set_skill_state(ratios: Array[float], remaining: Array[float]) -> void:
 	for i in range(skill_slots.size()):
 		var slot: SkillSlot = skill_slots[i]
@@ -615,6 +662,19 @@ func _update_presence_row(row: Dictionary, entry: Dictionary) -> void:
 		fill.bg_color = Color(0.86, 0.60, 0.18)
 	else:
 		fill.bg_color = Color(0.80, 0.18, 0.18)
+
+
+## Shared online clear countdown. The server owns the absolute deadline; this
+## label only renders the remaining milliseconds the client received.
+func set_town_countdown(remaining_ms: int, active: bool) -> void:
+	if town_countdown_label == null:
+		return
+	town_countdown_label.visible = active and remaining_ms > 0
+	if town_countdown_label.visible:
+		var seconds := maxi(1, int(ceil(float(remaining_ms) / 1000.0)))
+		town_countdown_label.text = (
+			"AREA CLEARED — REINFORCEMENTS IN %d" % seconds
+		)
 
 
 func show_end(title: String, color: Color) -> void:

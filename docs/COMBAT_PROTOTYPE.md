@@ -225,14 +225,16 @@ readable.
 | Jump slam | 2.4 × 5.0 × 3.0 m box, 0.4 m ahead, band-clipped, impact only |
 | Charged sweep | Level aim: chest sphere, 4.0 m, band-clipped, 180° arc. Pitched aim: 3D cone, same range/arc |
 | Enemy swing | Half-cylinder on the root, `attack_range + 0.45` m, ±1.2 m, 180° |
+| Archer bow bash | Half-cylinder on the root, `bash_range + 0.45` m, ±1.2 m, 180° |
 | Enemy arrow / orb | Zero-width swept path from the caster, targets the player and world only |
 | Arrow storm | Cylinder, 5 m radius, ±1.5 m height band |
 | Arrow path | Zero-width swept path from the chest, ends at the first wall |
 
 The light and finisher sector angles come from the same 0.1 / -0.1 dot
 thresholds as their hit tests. Skill shapes read the existing `SkillDef` shape
-fields, enemy shapes read `attack_range`, and the storm reads its `SkillDef`
-storm fields. The enemy zone reads `vertical_hit_band` from its owning actor;
+fields, enemy shapes read `attack_range` or an explicit shorter override such as
+the archer's `bash_range`, and the storm reads its `SkillDef` storm fields. The
+enemy zone reads `vertical_hit_band` from its owning actor;
 the player uses it only while aim is level. A pitched player volume is a true
 3D cone with no band clipping, so tuning the band cannot change where a pitched
 attack lands. The storm reads its `SkillDef`, and the arrow path is zero-width.
@@ -285,6 +287,13 @@ whiffed cast still costs it.
 | `3` | Overhead | `OVERHEAD` | 20 | one target, 2.8 m, 0.9 m assist | 0.6 s stun, 1.5 m/s push | 0.28 / 0.10 / 0.35 s |
 | `4` | Slam | `JUMP_SLAM` | 30 | 5.0 × 2.4 m line, 0.4 m ahead | 0.8 s stun, 7 m/s along line | 0.25 up / 0.25 down / 0.12 / 0.35 s |
 | `5` | Charge | `CHARGED_ARC` | 45 | 180° front arc, 4.0 m | 1.0 s stun, 10 m/s push | 0.75 charge / 0.12 / 0.45 s |
+
+In online co-op the dedicated server runs this whole kit. Clients send only the
+skill button edge, so damage, weakness, stun, knockback, cooldowns, and the dash
+carry are decided once on the authoritative body and replicated in the enemy
+actor's `status` plus the normal snapshots. `EnemyAction` owns stun and carry on
+the server. A player body can lift live enemies only; another player is rejected
+before any carry state changes, and a client cannot submit a carry target.
 
 ### Bow skills
 
@@ -393,12 +402,23 @@ independent timers, and share the same state machine.
 
 - **Melee (grunt, brute, dagger).** Chases into reach and swings. The dagger
   skirmisher is fast and fragile: 40 HP, 5.8 m/s, and frequent 8-damage swings.
-- **Archer.** Holds the 8–12 m band: retreats when the player is inside 8 m,
-  closes when the player is beyond 14 m, and strafes between. It stops to draw,
-  glows during the 0.65 s windup, then looses a 45 m/s arrow aimed at the
-  player's chest with no predictive lead. The windup, not the projectile, is the
-  dodge cue. It needs line of sight to aggro and to fire, and its arrows can only
-  hurt the player.
+- **Archer.** Uses the 8–14 m band only to choose movement: it retreats when the
+  player is inside 8 m, closes when the player is beyond 14 m, and strafes
+  between. Distance and vertical separation do not gate its shot: with line of
+  sight and a ready attack it draws at any range inside 14 m, including inside
+  8 m and from the street at a player on a rooftop. It plants and faces the
+  player while drawing, glows during the 0.65 s windup, then looses a 45 m/s
+  arrow at the player's chest with no predictive lead. The windup, not the
+  projectile, is the dodge cue. It needs line of sight to aggro and to fire,
+  and its arrows can only hurt the player.
+- **Bow bash.** Inside 3 m and its vertical hit band, a ready archer bashes
+  instead of starting a new draw; a draw already in progress still finishes and
+  fires. A player above the band is shot at instead, not bashed. The bash plants,
+  flashes yellow, and raises the bow for a 0.2 s windup, then deals 6 damage in
+  the same short forward half-cylinder it draws and shoves the player 14 m/s
+  away. It applies no stun, does not interrupt the player's current action, and
+  never spawns an arrow. The bash and the shot share the archer's attack
+  interval, so an archer whose bash is cooling down keeps retreating.
 - **Summoner.** Never melees. It flees while engaged, summons a dagger
   skirmisher every 5 s up to four living minions, and lobs a visible 20 m/s orb
   every 1.5 s whenever it is waiting out the summon cooldown or at the cap. It
@@ -408,9 +428,10 @@ independent timers, and share the same state machine.
 - **Orbs** reuse the arrow projectile's fixed-step swept-path `HitZone` query,
   so they cannot tunnel through the player. They register under the existing
   arrow actor kind with a summoner-orb content ID; there is no new actor kind.
-- Enemy melee uses a `HitZone` half-cylinder derived from `attack_range`, and
-  ranged attacks use the projectile's swept-path query. Every drawn telegraph
-  matches its damage shape.
+- Enemy melee and the archer's bow bash use a `HitZone` half-cylinder; melee
+  derives it from `attack_range`, while the bash passes its shorter
+  `bash_range`. Ranged attacks use the projectile's swept-path query. Every
+  drawn telegraph matches its damage shape.
 - Enemies use a runtime-baked navmesh and a `NavigationAgent3D`, so they follow
   stairs and ramps between tiers. The navmesh agent radius accommodates the
   brute.
@@ -470,10 +491,23 @@ scripts/town.gd           # coastal site, districts, water kill plane
 scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
 scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
-scripts/player.gd         # movement, jump, dodge, weapon-agnostic combo and skills
-scripts/player_appearance.gd  # body colour, flash, and weapon swing presentation
+scripts/player.gd         # actor body: collision, health/regen, camera, HitZone host
+scripts/player_appearance.gd  # reusable body, materials, flash, and weapon swing presentation
+scripts/player_move_set.gd # private combat runtime: combo, jump, dodge, swap, skills, storm
+scripts/actor_intent.gd   # one tick of sampled actor input (held + edge-pressed)
+scripts/actor_locomotion.gd # per-tick locomotion request applied by the actor body
+scripts/combat_snapshot.gd# read-only combat observation surface (fresh copy)
+scripts/combat_enums.gd   # canonical state/phase values shared by actor and runtime
+scripts/skill_cast.gd     # skill phase machine + behavior-handler table
+scripts/storm_aim.gd      # Arrow Storm aiming, marker, confirmation, cooldown
+scripts/target_picker.gd  # candidates, alive filter, aim assist, vertical band, LOS
+scripts/player_feedback.gd# camera shake, facing, and appearance event bridge
 scripts/player_loadout.gd # stable-ID saved equipment capture and restore
-scripts/enemy.gd          # navmesh chase, awareness, behaviour, telegraph/strike, stun/carry
+scripts/enemy.gd          # enemy body: collision, health, HitZone host, visuals, signals, staging
+scripts/enemy_action.gd   # windup/active/recovery timeline, stun/carry, strikes and projectiles
+scripts/enemy_awareness.gd# aggro, first-attacker claim, LOS give-up, return, archetype chase
+scripts/enemy_presentation.gd # health bar, weakness label, materials, telegraph glow, weapon tween
+scripts/enemy_snapshot.gd # read-only enemy awareness/action/presentation observation surface
 scripts/hit_zone.gd       # attack-shape module: derive, draw, and query volumes
 scripts/hud.gd            # health, five-slot hotbar, storm prompt, overlays
 scripts/skill_def.gd      # pure-data skill definition and behavior enum
@@ -487,6 +521,7 @@ resources/weapons/        # greatsword and bow WeaponDefs
 tests/town_smoke.tscn     # headless town layout, navmesh, and end-flow checks
 tests/combat_smoke.tscn   # headless combat and arena integration checks
 tests/hit_zone_smoke.tscn # headless shape table, target filtering, and path checks
+tests/moveset_smoke.tscn  # headless move-set runtime, intent, snapshot, and handler table
 tests/loadout_smoke.tscn  # headless runtime loadout and saved-equipment checks
 tests/flat_arena.tscn     # flat mechanics fixture derived from arena.tscn
 ```
@@ -501,10 +536,16 @@ are named constants in `scripts/arena.gd` and `scripts/town.gd`.
 
 ```sh
 godot --headless --path . res://tests/combat_smoke.tscn
+godot --headless --path . res://tests/private_access_smoke.tscn
 godot --headless --path . res://tests/hit_zone_smoke.tscn
+godot --headless --path . res://tests/moveset_smoke.tscn
 godot --headless --path . res://tests/town_smoke.tscn
 godot --headless --path . res://tests/loadout_smoke.tscn
 ```
+
+The private-access guard scans every test script for `owner._member` reads. It
+allows only world-fixture helpers (`town`, `arena`, `simulation`); actor state
+must go through intents, snapshots, or the enemy staging verbs.
 
 The dedicated shape test boots no player or arena: it stages collision bodies
 and world walls, then asserts the written shape table, target filtering,

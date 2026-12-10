@@ -47,15 +47,21 @@ observable output is `LauncherSnapshot`:
 - `State` — one of `PrerequisitesMissing`, `SetupNeeded`, `Cloning`,
   `InstallingEngine`, `Ready`, `CheckingForUpdates`, `EngineUpgradeRequired`,
   `Launching`, `Running`, `Failed`.
-- `EnabledActions` / `IsEnabled(action)` — `ChooseFolder`, `Setup`, `Play`,
-  `OpenEditor`, `Update`, `OpenFolder`, `Diagnostics`.
-- `Reason` / `WhyDisabled(action)` — user-facing explanation, including why
-  `Update` is blocked (branch, dirty tree, in-progress operation, running process).
-- `Status` — repository path, branch, clean/dirty, installed and required engine.
+- `Actions` — the state's `Reason`, `EnabledActions` / `IsEnabled(action)`
+  (`ChooseFolder`, `Setup`, `Play`, `OpenEditor`, `Update`, `OpenFolder`,
+  `Diagnostics`), and `WhyDisabled(action)` — user-facing explanation, including
+  why `Update` is blocked (branch, dirty tree, in-progress operation, running
+  process).
+- `Status` — grouped observations: `Checkout` (repository path, branch,
+  clean/dirty, ahead/behind), `Engine` (installed and required versions),
+  `Process` (running flag plus the last command, log, and exit code), and
+  `GitDiscovery`.
 - `Failure` — failed step and message (including the rolling log path) when `Failed`.
-- `RepositorySource` — `None`, `Cloned`, or `Reused`; `RepositoryFolderIsSuggested`
-  marks the un-chosen default so the window shows the one-time picker.
-- `ProgressMessage` / `LogPath` — latest clone update and the log failures point at.
+- `Setup` — `Source` (`None`, `Cloned`, or `Reused`), `FolderIsSuggested`
+  (marks the un-chosen default so the window shows the one-time picker),
+  `ProgressMessage` (latest clone update), and `LogPath` (the log failures point at).
+- `Prerequisite` — `DownloadLabel` / `DownloadUrl` for the optional prerequisite link.
+- `LauncherVersion` — the embedded launcher build version.
 
 Facts come in through `ApplyFacts(LauncherFacts)`. `Assess()` re-derives stable
 states from those facts; `BeginClone`, `BeginEngineInstall`, `BeginUpdateCheck`,
@@ -81,12 +87,21 @@ checkout, re-reads the committed manifest, and verifies the cached engine. A
 completed setup therefore reopens as `Ready`, not `SetupNeeded`, without
 downloading or installing anything again.
 
-The four ports — `IGitPort`, `IHttpPort`, `IFileSystemPort`, `IProcessPort` —
-all expose `Describe()` for diagnostics. `IGitPort` also exposes discovery,
-read-only repository inspection, clone, and the guarded fast-forward;
-`IFileSystemPort` also exposes the safe default folder, the saved choice, and
-the rolling log; `IProcessPort` launches and tracks game/editor processes. Those
-operations were added to the same interfaces without changing the facade's shape.
+The ports are `IGitPort`, `IHttpPort`, `IProcessPort`, and `IShellPort`, plus
+the former filesystem grab-bag split into one narrow seam per responsibility:
+`ISettingsPort` (safe default folder and saved choice), `IRollingLogPort` (the
+rolling launcher log), `IRepositoryFilesPort` (manifest and `project.godot`
+reads), `IEngineCachePort` (cache/executable paths, temporary and staging
+creation, checksum, extraction, and atomic publish), `IGameLogPort` (fresh
+per-launch log naming), and `IStorageDiagnosticsPort` (the storage-location
+summary). `IFileSystemPort` now holds only the genuinely shared existence and
+best-effort deletion primitives. `IGitPort`, `IHttpPort`, `IProcessPort`,
+`IShellPort`, and `IStorageDiagnosticsPort` expose `Describe()` for diagnostics.
+`IGitPort` also exposes discovery, read-only repository inspection, clone, and
+the guarded fast-forward; `IProcessPort` launches and tracks game/editor
+processes; `IShellPort` opens folders in Explorer and URLs/files with the OS
+default handler. Those operations were added without changing the facade's
+shape.
 
 ## Engine manifest and install (issue #56)
 
@@ -99,10 +114,15 @@ size were taken from the official Godot 4.7.2 win64 artifact published by
 `ReadEngineManifest()` validates the schema (a newer schema fails with an
 explicit "download a newer launcher" message), HTTPS URL and allowed host
 (`github.com`), version shape, checksum shape, byte size, and safe `.exe` file
-names. `InstallEngine(progress, token)` downloads to a temporary file, checks
-size and SHA-256 **before extracting anything**, extracts only the two declared
-entries into a staging folder, verifies the executable's `--version` output,
-and atomically publishes it into `%LOCALAPPDATA%\RPG.Godot.Launcher\engines\<version>`.
+names. The pinned version and the chosen checkout folder are validated value
+objects (`EngineVersion`, `RepositoryFolderPath`) once at the seam: the per-version
+cache folder is derived only from a parsed `EngineVersion`, so separators,
+traversal, and relative text can never become an install path. Manifest JSON and
+display strings are unchanged. `InstallEngine(progress, token)` downloads to a
+temporary file, checks size and SHA-256 **before extracting anything**, extracts
+only the two declared entries into a staging folder, verifies the executable's
+`--version` output, and atomically publishes it into
+`%LOCALAPPDATA%\RPG.Godot.Launcher\engines\<version>`.
 Existing versions are verified and reused rather than overwritten. A corrupt or
 partial cache at the expected version path is discarded and reinstalled, and
 temporary files, staging folders, and failed installs are discarded so retry
@@ -130,7 +150,7 @@ engine, or a checkout without a configured main scene.
 Engine stdout/stderr are redirected to a fresh per-launch log under
 `%LOCALAPPDATA%\RPG.Godot.Launcher\logs`. The exact command, process id, exit
 code, and log path are appended to the rolling launcher log and exposed through
-`LauncherStatus.GameCommand`, `GameLogPath`, and `GameExitCode`.
+`LauncherStatus.Process.Command`, `Process.LogPath`, and `Process.ExitCode`.
 `RefreshGameProcess()` polls the launcher-started process: while it runs the
 state is `Running` and both Play and Update are disabled; on exit the launcher
 returns to `Ready` with the code and log still recorded. The window polls once a
@@ -193,21 +213,21 @@ re-derives the prerequisite state from it. The window calls it on load; headless
 `--diagnose` calls it too, while `--self-test` keeps the offline initial state.
 The real adapter searches PATH, standard Git for Windows locations, then the
 versioned GitHub Desktop application directory, and reports the source, path,
-and version through `LauncherStatus.GitSummary`. It never bundles or installs
+and version through `LauncherStatus.GitDiscovery.Summary`. It never bundles or installs
 Git. If no usable Git is found, the snapshot stays in `PrerequisitesMissing`,
 setup is disabled (and setup steps refuse to start), and
-`PrerequisiteDownloadLabel` / `PrerequisiteDownloadUrl` carry the GitHub Desktop
+`Prerequisite.DownloadLabel` / `Prerequisite.DownloadUrl` carry the GitHub Desktop
 link so the window can offer it before any download begins.
 
 ## Live status and Open Folder (issue #61)
 
-`LauncherStatus` now carries `AheadBy` / `BehindBy` (both `null` when Git cannot
-report an upstream, with `HasAheadBehind` for a single check) alongside the
-branch, clean/dirty flag, repository path, installed/required engine versions,
-and `LauncherSnapshot.LauncherVersion`. Every disabled action has a sentence
-through `WhyDisabled(action)`: the state's general reason with the action name,
-or a specific reason such as the Update guard's branch/dirty/operation/running
-explanation.
+`LauncherStatus.Checkout` now carries `AheadBy` / `BehindBy` (both `null` when
+Git cannot report an upstream, with `HasAheadBehind` for a single check) alongside
+the branch, clean/dirty flag, and repository path; `Engine` carries the
+installed/required engine versions, and `LauncherSnapshot.LauncherVersion` stays
+top-level. Every disabled action has a sentence through `Actions.WhyDisabled(action)`:
+the state's general reason with the action name, or a specific reason such as the
+Update guard's branch/dirty/operation/running explanation.
 
 `RefreshStatus()` re-reads the checkout through `IGitPort.InspectRepository`
 (read-only) and updates branch, clean/dirty, tracking counts, in-progress
@@ -215,8 +235,10 @@ operation facts, and the committed engine manifest. The window calls it on
 `Activated`, so work done in GitHub Desktop appears without a restart and a
 changed engine pin surfaces `EngineUpgradeRequired`; an in-progress setup is
 left alone and a failure is never silently cleared. `OpenFolder()` asks
-`IProcessPort` to open `Status.RepositoryPath` in Explorer only while
+`IShellPort` to open `Status.Checkout.RepositoryPath` in Explorer only while
 `OpenFolder` is enabled; setup and failed states offer it whenever a checkout
-already exists, so a broken setup can still be inspected. Status, disabled
-reasons, and Open Folder are covered by `StatusScenarioTests` through the facade
-with fake ports.
+already exists, so a broken setup can still be inspected. The same shell port
+opens the prerequisite download link and the diagnostics log, so no UI code
+starts a shell directly. Status, disabled reasons, and Open Folder are covered
+by `StatusScenarioTests` through the facade with fake ports;
+`ShellScenarioTests` pins the download-link and log routes.

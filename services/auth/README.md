@@ -7,9 +7,10 @@ Windows CI need only the Go toolchain.
 
 It covers password reset and recovery (#93) on top of registration,
 verification, resend, login, logout, session validation, and short-lived game
-handoff tokens (#91 and #92), the living-character roster (#94), and
-authenticated character entry with durable gameplay state (#95). The `email`,
-`clock`, and `game session` seams drive the handlers and their tests.
+handoff tokens (#91 and #92), the living-character roster (#94),
+authenticated character entry with durable gameplay state (#95), and permanent
+death with the public dead archive (#97). The `email`, `clock`, and
+`game session` seams drive the handlers and their tests.
 
 ## Layout
 
@@ -17,6 +18,7 @@ authenticated character entry with durable gameplay state (#95). The `email`,
 services/auth/
 ├── cmd/portal/                 # entry point, env/flags, graceful shutdown
 ├── internal/account/           # accounts, sessions, login, game handoff tokens
+├── internal/alerts/            # auth error + panic email alerts
 ├── internal/api/               # public account/session HTTP handlers
 ├── internal/config/            # online/offline config and validation
 ├── internal/database/          # SQLite open, WAL, migrations, schema checks
@@ -25,8 +27,9 @@ services/auth/
 ├── internal/portal/            # HTTPS server lifecycle
 ├── internal/password/          # PBKDF2-HMAC-SHA256 encoded hashes
 ├── internal/ratelimit/         # fixed-window limits behind the clock seam
-├── internal/email/             # Provider interface + recording fake
+├── internal/email/             # shared Provider, SMTP transport, recording fake
 ├── internal/gamesession/       # Authenticated entry, online lease, durable state
+├── internal/releases/          # read-only signed release manifest/artifact handler
 └── internal/clock/             # Clock interface + fake/real
 ```
 
@@ -43,6 +46,7 @@ Flags override environment variables, which override defaults.
 | TLS certificate | `AUTH_TLS_CERT_FILE` | `-tls-cert` | unset |
 | TLS key | `AUTH_TLS_KEY_FILE` | `-tls-key` | unset |
 | Private join code | `AUTH_JOIN_CODE` | `-join-code` | required online, optional offline |
+| Release asset directory | `AUTH_RELEASE_DIR` | `-release-dir` | unset (release serving disabled) |
 | Shutdown grace period | `AUTH_SHUTDOWN_TIMEOUT` | | `10s` |
 
 `-version` prints the build version and exits.
@@ -71,6 +75,14 @@ they are deliberately separate worlds:
 - Setting `AUTH_DB_PATH` overrides the mode-specific path entirely. The operator
   then owns isolation; never point online and offline at the same file.
 - There is no synchronization or character transfer between the databases.
+- The player launcher starts offline mode as `-mode offline -db
+  <offline dir>/auth.db -addr 127.0.0.1:8091` and strips `AUTH_JOIN_CODE` from
+  the child environment. Offline registration therefore skips the join code,
+  but login and character entry still fail until email verification succeeds.
+  The launcher's offline account session is a separate file from the online
+  session. `./offline_parity_test.go` exercises the isolated databases and the
+  same roster, entry, persistence, permadeath, archive, and town outcomes in
+  both modes.
 
 Start the service from this directory:
 
@@ -104,14 +116,30 @@ When healthy it returns HTTP 200:
   },
   "schema": {
     "status": "ok",
-    "current_version": 6,
-    "latest_version": 6
+    "current_version": 9,
+    "latest_version": 9
   }
 }
 ```
 
-The handler pings SQLite and compares the applied version in
-`schema_migrations` with the newest embedded migration. It returns HTTP 503 and
+`GET /health` and `GET /health/ready` are readiness probes. They include an
+explicit `readiness` object with per-dependency `checks`:
+
+```json
+{
+  "status": "ok",
+  "liveness": "ok",
+  "readiness": {"status": "ok", "checks": {"service": "ok", "database": "ok", "schema": "ok"}},
+  "service": {"name": "auth-portal", "version": "dev", "status": "ok"},
+  "database": {"status": "ok"},
+  "schema": {"status": "ok", "current_version": 9, "latest_version": 9}
+}
+```
+
+`GET /health/live` returns 200 without touching the database, so a liveness
+probe cannot fail because SQLite is slow or locked. The handler pings SQLite
+and compares the applied version in `schema_migrations` with the newest
+embedded migration. The readiness endpoint returns HTTP 503 and
 `"status": "degraded"` when:
 
 - the database cannot be pinged (`database.status` is `"error"`), or
@@ -121,6 +149,37 @@ The handler pings SQLite and compares the applied version in
 
 The response deliberately contains no file paths or driver errors; diagnostics
 go to the structured server log.
+
+Readiness is fail-closed: ops treats any non-`ok` readiness, a degraded auth
+service, or an unreadable database as a non-zero health result.
+
+## Logs and alerts
+
+Auth writes JSON Lines to stderr with `time`, `level`, `service: "rpg-godot-auth"`,
+`event`, and optional diagnostics. The shared redacting logger removes
+passwords, verification/reset tokens, session/game/reconnect/run tokens, join
+codes, API keys, Authorization headers, cookies, URL credentials, and
+`password=`-style assignments. Request bodies are never logged.
+
+Unexpected API failures and recovered HTTP panics raise one deduplicated email
+through `internal/alerts`. Set `/etc/rpg-godot/alert.env`:
+
+```sh
+RPG_ALERT_EMAIL=ops@example.test
+RPG_ALERT_STATE_FILE=/var/lib/rpg-godot/alerts.json
+RPG_ALERT_DEDUPE_WINDOW=15m
+RPG_SMTP_ADDR=smtp.example.test:587
+RPG_SMTP_USERNAME=...
+RPG_SMTP_PASSWORD=...
+RPG_SMTP_FROM=alerts@example.test
+RPG_SMTP_TLS=starttls
+```
+
+The same SMTP transport serves verification/reset mail and operational alerts.
+Without `RPG_SMTP_ADDR`, transactional mail stays in the documented delayed
+state and operational alerts remain journald-only. The ops health timer owns
+recovery messages so a crash loop produces one alert and one recovery after the
+service is stable, not one pair per restart.
 
 ## Account API
 
@@ -160,8 +219,8 @@ every valid request, including duplicates, so the expensive work is comparable.
 
 `delivery` is `"sent"` or `"delayed"`. `"delayed"` means the account operation
 succeeded but the email provider failed; the account and token still exist and
-the player can retry with resend. Until a production email transport is wired,
-the portal uses `email.Unconfigured`, so all registrations report delayed email.
+the player can retry with resend. Without `RPG_SMTP_ADDR`, the portal uses
+`email.Unconfigured`, so all registrations report delayed email.
 
 ### Verify
 
@@ -501,8 +560,8 @@ the same transaction. Response:
 }
 ```
 
-Deletion **never** writes a `dead_characters` archive record. Death is a
-separate game event; a deliberate deletion only frees the slot.
+Deletion **never** writes a `dead_characters` archive record. Permanent death
+(#97) is the only archive path; a deliberate deletion only frees the slot.
 
 ### Character errors
 
@@ -522,14 +581,56 @@ Listing is not limited. The schema trigger and unique indexes remain the
 backstop for the three-character cap and case-insensitive names under races;
 the service maps those database errors to the same stable statuses.
 
+## Administration and account deletion
+
+There is **no self-service account-deletion endpoint**. A POST to any account
+deletion-looking route returns 404. Deletion and recovery are operator-only
+commands in the ops service (`ops admin`), run from an SSH shell and guarded by
+an explicit email grant and an audit row. The auth service has no admin HTTP
+route and no game RPC for them.
+
+Migration `009_admin.sql` adds:
+
+- `admin_users`: the explicit email allowlist. Registration never writes it and
+  no trigger grants privilege, so the first registrant is never an
+  administrator. The first grant is an explicit owner bootstrap by the local
+  operator; later grants require an active owner. Revocation keeps history and
+  at most one active row exists per address.
+- `admin_audit_log`: who, what, target, result, and timestamp for every admin
+  action. It has no foreign key to `accounts`, so deleting an account cannot
+  erase its own audit trail.
+
+**Account-deletion cascade policy.** One admin transaction deletes the account
+row and, through foreign-key cascades, its living characters, character
+selections, online leases, sessions, game handoff tokens, email/reset tokens,
+and per-account character-audit rows. The command verifies those tables are
+empty for the account before committing. Public `dead_characters` rows are
+**retained**: they contain only a display name and death time, with no email,
+account id, or other personally identifying field, and remain part of public
+history under the 50-record cap. Account deletion never creates archive rows;
+only permanent death does that.
+
+**Recovery.** An operator can revoke sessions and unused game tokens, mark the
+email verified, and/or force a password reset. A forced reset code is written
+only to a new `0600` file chosen by the operator; the raw code is never printed
+in command output, logs, or the audit row. Rate-limit/lockout windows are held
+in memory by the auth process, so there is no persistent lockout row to clear;
+restarting auth clears those windows.
+
 ## Game session API
 
 The dedicated Godot server is the gameplay authority, but this service is the
-only writer of the auth database. It reaches these endpoints over loopback with
+only writer of the auth database. The operator-only `ops admin` CLI is the one
+deliberate exception: it writes only the admin/account changes documented
+above, inside `BEGIN IMMEDIATE` transactions, and never from a network
+listener. It reaches these endpoints over loopback with
 `--auth-url=`. The game server never opens SQLite.
 
-All four endpoints are `POST`, return `Cache-Control: no-store`, and use the same
-generic JSON envelope as the account API.
+All game endpoints are `POST`, return `Cache-Control: no-store`, and use the
+same generic JSON envelope as the account API. Character entry, save, switch,
+leave, and death authenticate with the per-character run token. The town
+timeline endpoints are service-internal and rely on the listener being
+loopback-only; they carry no account credential because the town is global.
 
 ### Enter
 
@@ -617,6 +718,115 @@ HTTP 200 `{"status":"switched","character":{...}}`.
 final state and deletes the online lease in one transaction. Success is HTTP 200
 `{"status":"left","character":{...}}`.
 
+### Death
+
+`POST /api/v1/game/death` with a run token and
+`{"character_id": 7}`. One transaction deletes the living character, releases
+its online lease through the foreign-key cascade, and inserts exactly one
+`dead_characters` row containing only the display name and death time. Success
+is HTTP 200:
+
+```json
+{"status":"dead","name":"Ayla","died_at":"2026-03-01T10:00:00Z","archived":true}
+```
+
+Death is the only path that writes the archive. A retried request is idempotent:
+the internal row keeps the character id, so a lost response returns the existing
+record instead of inserting a duplicate. The run token is still required for
+the first call; a retry with an already-consumed token succeeds only when the
+supplied character id already has an archive row. An unknown token without a
+receipt returns HTTP 401 `{"status":"invalid_game_token"}`.
+
+### Town timeline
+
+`POST /api/v1/game/town/load` and `POST /api/v1/game/town/save` persist the
+durable shared town timeline. They are service-internal: the auth listener is
+loopback-only, and only the dedicated game server calls them. No account token
+is involved because the town is global rather than owned by a character.
+
+```json
+// load request
+{"server_id": "vps-1"}
+// load response (found)
+{"status":"ok","found":true,
+ "town":{"version":1,"phase":"countdown","respawn_at_ms":1796114833307,
+         "enemies":[{"slot":0,"content_id":"summoner",
+                     "post":[8.0,0.05,1.0],"alive":false,"health":0.0}]}}
+// save request
+{"server_id":"vps-1",
+ "town":{"version":1,"phase":"countdown","respawn_at_ms":1796114833307,
+         "enemies":[...]}}
+// save response
+{"status":"saved"}
+```
+
+The whole document is one `world_state` row under the key `town_timeline`.
+`Save` validates the version, phase, absolute deadline, and every roster slot,
+then upserts the row in one transaction: the deadline and roster cannot commit
+separately. `Load` returns `found:false` when the row does not exist yet (a
+first run). Actor IDs and live positions are runtime state and are rejected by
+omission: unknown JSON fields are ignored and never stored. Malformed state
+returns 400 `invalid_town_state`; a newer snapshot version returns 409
+`unsupported_town_state_version`. This adds no new table or migration: the
+versioned document reuses the `world_state` table created by migration `003`.
+
+### Public dead archive
+
+`POST /api/v1/archive/list` (also `/api/v1/archive`) requires no session. It
+returns only public archive material, newest death first:
+
+```json
+{
+  "status": "ok",
+  "limit": 50,
+  "characters": [
+    {"name": "Ayla", "died_at": "2026-03-01T10:00:00Z"}
+  ]
+}
+```
+
+Each entry has exactly two fields: `name` and `died_at`. There is no account,
+character id, cause, killer, or location. The schema trigger keeps at most fifty
+rows; inserting the fifty-first deletes the oldest in the same transaction.
+
+## Release assets
+
+Set `AUTH_RELEASE_DIR` (or `-release-dir`) to an operator-owned directory of
+published release files. The service mounts it read-only at `/releases/` on the
+same loopback listener, so Caddy or another public proxy can expose
+`/releases/*` without a second process.
+
+```sh
+go run ./cmd/portal -mode online -release-dir /srv/rpg-godot/releases
+```
+
+```sh
+# Signed manifest and its detached signature.
+curl -fsS https://auth.example.com/releases/release-manifest.json
+curl -fsS https://auth.example.com/releases/release-manifest.json.sig
+
+# Client, server, and launcher artifacts named by the manifest.
+curl -fLO https://auth.example.com/releases/RpgGodot-linux-x86_64
+```
+
+The handler:
+
+- serves only `GET` and `HEAD`, and only regular files (no directory listing),
+- rejects empty paths, directory paths, and `..` traversal segments,
+- sets `Content-Type: application/json` for `.json` and `.sig`,
+  `application/vnd.microsoft.portable-executable` for `.exe`,
+  `text/plain; charset=utf-8` for `.sha256`/`.txt`, and
+  `application/octet-stream` otherwise,
+- sets `Cache-Control: no-cache, max-age=0, must-revalidate` for the mutable
+  manifest, signature, and checksum files, and
+  `Cache-Control: public, max-age=3600` for artifacts, and
+- adds `X-Content-Type-Options: nosniff`.
+
+Release signing and verification are documented in
+[`docs/RELEASES.md`](../../docs/RELEASES.md). The handler does not verify
+signatures; it only serves the already-signed files. Verification happens in
+the launcher and in the release workflow.
+
 ## Migrations and cross-process rules
 
 **The auth service is the only migration authority.** The Godot dedicated
@@ -664,9 +874,11 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 | `character_selections` | One saved character per account, removed with the character |
 | `active_game_characters` | One online lease per account: hashed run token, server, protocol, expiry |
 | `character_audit_log` | Immutable deletion records; never written to the dead archive |
-| `dead_characters` | Public archive of name and death time, capped at 50 |
+| `dead_characters` | Public archive of name and death time, internal character id for idempotency, capped at 50 |
 | `world_state` | Transactional key/value state such as the town respawn deadline |
 | `content_versions` | Immutable content packs with at most one active version |
+| `admin_users` | Explicit administrator allowlist and role grants, with revocation history |
+| `admin_audit_log` | Immutable operator action trail; no foreign key to accounts so deletion cannot erase it |
 | `schema_migrations` | Applied version, name, checksum, and timestamp |
 
 Uniqueness, foreign keys, character limits, session limits, and the 50-record
@@ -683,8 +895,12 @@ go vet ./...
 go test ./...
 ```
 
-The suite uses real temporary SQLite files, an `httptest` server, a fake clock,
-and `email.Fake`. It covers migration apply/reapply/checksum and concurrent-start
+The suite uses real temporary SQLite files, real `httptest` HTTP and TLS
+listeners, a fake clock, and `email.Fake`. The HTTPS integration journey in
+`internal/api/https_integration_test.go` drives one account through
+registration, email verification, login, session validation, password reset,
+character creation, permanent death, and the public archive cap over TLS. It
+covers migration apply/reapply/checksum and concurrent-start
 behavior, table and WAL/foreign-key setup, case-insensitive email and
 character-name uniqueness, the three-character limit, one-active-session
 enforcement, transactional rollback, the dead-archive cap, content-version
@@ -709,8 +925,12 @@ Unicode), the three-character cap, body-colour validation, list order, saved
 selection, automatic selection of the first character, typed-name deletion
 (including case-insensitive matching and rejection), slot reuse after deletion,
 per-account deletion audit rows, the absence of a dead-archive row, ownership
-isolation between accounts, and the per-account mutation limit. HTTP coverage
-adds stable status strings and 401 responses for every roster endpoint.
+isolation between accounts, and the per-account mutation limit. Permanent-death
+coverage proves the living row and lease disappear, exactly one archive record
+with the name and death time is written, a retried death is idempotent, the
+public archive exposes only two fields, the 51st record evicts the oldest, and
+manual deletion still never archives. HTTP coverage adds stable status strings,
+the public archive response, and 401 responses for every roster endpoint.
 
 Login coverage includes generic 401 responses for unknown, wrong-password, and
 unverified accounts (with an observed password-verification call on the unknown
@@ -724,5 +944,27 @@ Game-session coverage proves protocol rejection before token consumption, one
 online character per account, lease expiry and replacement, durable save/reload
 across a second service instance (a restart), atomic switch that saves the
 outgoing row, untouched rows after rejected state, ownership isolation, and the
-absence of transient columns. HTTP coverage adds the enter/save/switch/leave
-statuses, unknown-key dropping, invalid-state rejection, and invalid run tokens.
+absence of transient columns. Permanent-death coverage adds the atomic roster
+removal, lease release, one-record archive write, retried-request idempotency,
+cap eviction, public show/list, and the deletion/archiving distinction. HTTP
+coverage adds the enter/save/switch/leave/death statuses, unknown-key dropping,
+invalid-state rejection, and invalid run tokens.
+
+Town-timeline coverage opens a real SQLite file, saves a cleared roster and
+absolute deadline, closes and reopens the database (a simulated restart), and
+proves the same deadline and every roster slot's alive/health state come back
+unchanged. It also proves the stored deadline stays absolute rather than being
+reset, a later save replaces the whole document atomically, malformed states are
+rejected, and the HTTP load/save endpoints round-trip the versioned document.
+
+Release-handler coverage writes a fake signed release directory (manifest,
+detached ed25519 signature, and artifact), serves it through
+`/releases/`, verifies the downloaded signature with the test key, and asserts
+the JSON/octet-stream content types, mutable-manifest versus cacheable-artifact
+headers, `nosniff`, `HEAD` behavior, method rejection, missing files,
+directories, and path traversal rejection. Configuration coverage proves
+`AUTH_RELEASE_DIR` is optional but must point at an existing directory.
+
+The admin schema test proves migration `009_admin.sql` creates the allowlist and
+audit tables, and the HTTP coverage asserts that account-deletion-looking routes
+return 404, so self-service deletion cannot be added accidentally.

@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily RPG Godot encrypted off-site backup
+Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15min
+AccuracySec=5min
+Persistent=true
+Unit=rpg-godot-backup.service
+
+[Install]
+WantedBy=timers.target

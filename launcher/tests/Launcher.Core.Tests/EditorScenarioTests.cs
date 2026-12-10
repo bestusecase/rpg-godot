@@ -19,7 +19,7 @@ namespace Launcher.Core.Tests
 
             // A verified cached engine keeps these scenarios offline: setup
             // reuses it instead of downloading a second time.
-            string enginePath = ports.FileSystem.EngineInstallPath("4.7.2");
+            string enginePath = ports.FileSystem.EngineInstallPath(PinnedEngine);
             ports.FileSystem.ExistingDirectories.Add(enginePath);
             ports.FileSystem.ExistingFiles.Add(
                 ports.FileSystem.EngineExecutablePath("4.7.2", EditorExe));
@@ -39,12 +39,12 @@ namespace Launcher.Core.Tests
             LauncherSnapshot opened = core.OpenEditor();
 
             Assert.Equal(LauncherState.Running, opened.State);
-            Assert.True(opened.Status.IsGameOrEditorRunning);
+            Assert.True(opened.Status.Process.IsRunning);
             Assert.Equal(1, ports.Processes.LaunchCalls);
 
             GameLaunchRequest request = ports.Processes.LastLaunchRequest;
             string editor = ports.FileSystem.EngineExecutablePath(
-                ports.FileSystem.EngineInstallPath("4.7.2"), EditorExe);
+                ports.FileSystem.EngineInstallPath(PinnedEngine), EditorExe);
             Assert.Equal(editor, request.ExecutablePath);
             Assert.Equal("--path \"" + RepositoryPath + "\" --editor", request.Arguments);
             Assert.Equal(RepositoryPath, request.WorkingDirectory);
@@ -58,8 +58,8 @@ namespace Launcher.Core.Tests
             Assert.DoesNotContain(MainScene, request.Command);
             Assert.DoesNotContain("download", string.Join("|", ports.Operations));
             Assert.Equal(0, ports.Git.CloneCalls);
-            Assert.Equal(request.Command, opened.Status.GameCommand);
-            Assert.Equal(EditorLogPath, opened.Status.GameLogPath);
+            Assert.Equal(request.Command, opened.Status.Process.Command);
+            Assert.Equal(EditorLogPath, opened.Status.Process.LogPath);
             Assert.Contains(request.Command, LogText(ports));
         }
 
@@ -78,12 +78,12 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Running, duplicateEditor.State);
             Assert.Equal(LauncherState.Running, duplicatePlay.State);
             Assert.Equal(1, ports.Processes.LaunchCalls);
-            Assert.False(duplicateEditor.IsEnabled(LauncherAction.Play));
-            Assert.False(duplicateEditor.IsEnabled(LauncherAction.OpenEditor));
-            Assert.False(duplicateEditor.IsEnabled(LauncherAction.Update));
-            Assert.Contains("running", duplicateEditor.WhyDisabled(LauncherAction.Play).ToLowerInvariant());
-            Assert.Contains("running", duplicateEditor.WhyDisabled(LauncherAction.OpenEditor).ToLowerInvariant());
-            Assert.Contains("running", duplicateEditor.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
+            Assert.False(duplicateEditor.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(duplicateEditor.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.False(duplicateEditor.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("running", duplicateEditor.Actions.WhyDisabled(LauncherAction.Play).ToLowerInvariant());
+            Assert.Contains("running", duplicateEditor.Actions.WhyDisabled(LauncherAction.OpenEditor).ToLowerInvariant());
+            Assert.Contains("running", duplicateEditor.Actions.WhyDisabled(LauncherAction.Update).ToLowerInvariant());
         }
 
         [Fact]
@@ -100,9 +100,9 @@ namespace Launcher.Core.Tests
             Assert.Equal(1, ports.Processes.LaunchCalls);
             Assert.Contains(ConsoleExe, ports.Processes.LastLaunchRequest.ExecutablePath);
             Assert.DoesNotContain(EditorExe, ports.Processes.LastLaunchRequest.ExecutablePath);
-            Assert.False(editorPress.IsEnabled(LauncherAction.OpenEditor));
-            Assert.False(editorPress.IsEnabled(LauncherAction.Play));
-            Assert.Contains("running", editorPress.WhyDisabled(LauncherAction.OpenEditor).ToLowerInvariant());
+            Assert.False(editorPress.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.False(editorPress.Actions.IsEnabled(LauncherAction.Play));
+            Assert.Contains("running", editorPress.Actions.WhyDisabled(LauncherAction.OpenEditor).ToLowerInvariant());
         }
 
         [Fact]
@@ -116,10 +116,10 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.ApplyFacts(facts);
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
-            Assert.False(snapshot.IsEnabled(LauncherAction.Play));
-            Assert.False(snapshot.IsEnabled(LauncherAction.OpenEditor));
-            Assert.Contains("running", snapshot.WhyDisabled(LauncherAction.Play).ToLowerInvariant());
-            Assert.Contains("running", snapshot.WhyDisabled(LauncherAction.OpenEditor).ToLowerInvariant());
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.Contains("running", snapshot.Actions.WhyDisabled(LauncherAction.Play).ToLowerInvariant());
+            Assert.Contains("running", snapshot.Actions.WhyDisabled(LauncherAction.OpenEditor).ToLowerInvariant());
             Assert.Equal(0, ports.Processes.LaunchCalls);
         }
 
@@ -140,15 +140,15 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.Running, opened.State);
             Assert.Equal(LauncherState.Ready, activated.State);
-            Assert.False(activated.Status.IsGameOrEditorRunning);
-            Assert.Equal((int?)7, activated.Status.GameExitCode);
-            Assert.Equal(command, activated.Status.GameCommand);
-            Assert.Equal(EditorLogPath, activated.Status.GameLogPath);
+            Assert.False(activated.Status.Process.IsRunning);
+            Assert.Equal((int?)7, activated.Status.Process.ExitCode);
+            Assert.Equal(command, activated.Status.Process.Command);
+            Assert.Equal(EditorLogPath, activated.Status.Process.LogPath);
             Assert.Equal(1, ports.Processes.StatusChecks);
-            Assert.Contains("7", activated.ProgressMessage);
-            Assert.True(activated.IsEnabled(LauncherAction.Play));
-            Assert.True(activated.IsEnabled(LauncherAction.OpenEditor));
-            Assert.True(activated.IsEnabled(LauncherAction.Update));
+            Assert.Contains("7", activated.Setup.ProgressMessage);
+            Assert.True(activated.Actions.IsEnabled(LauncherAction.Play));
+            Assert.True(activated.Actions.IsEnabled(LauncherAction.OpenEditor));
+            Assert.True(activated.Actions.IsEnabled(LauncherAction.Update));
             Assert.Contains("7", LogText(ports));
         }
 
@@ -162,11 +162,11 @@ namespace Launcher.Core.Tests
             LauncherSnapshot activated = core.RefreshStatus();
 
             Assert.Equal(LauncherState.Running, activated.State);
-            Assert.True(activated.Status.IsGameOrEditorRunning);
+            Assert.True(activated.Status.Process.IsRunning);
             Assert.Equal(1, ports.Processes.StatusChecks);
             Assert.Equal(1, ports.Processes.LaunchCalls);
-            Assert.False(activated.IsEnabled(LauncherAction.Play));
-            Assert.False(activated.IsEnabled(LauncherAction.OpenEditor));
+            Assert.False(activated.Actions.IsEnabled(LauncherAction.Play));
+            Assert.False(activated.Actions.IsEnabled(LauncherAction.OpenEditor));
         }
 
         [Fact]

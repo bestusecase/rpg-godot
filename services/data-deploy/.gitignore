@@ -1,0 +1,7 @@
+# Worker runtime data: mirror clone, pack trees, state, and lock file.
+/data/
+
+# Local build output.
+/dist/
+/data-deploy
+/data-deploy.exe

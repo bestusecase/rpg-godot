@@ -26,6 +26,8 @@ import (
 const (
 	// MaxCharacters is the number of living characters one account may own.
 	MaxCharacters = 3
+	// ArchiveLimit is the global number of dead-archive records retained.
+	ArchiveLimit = 50
 	// MinNameLength is the shortest allowed name, counted in characters.
 	MinNameLength = 3
 	// MaxNameLength is the longest allowed name, counted in characters.
@@ -83,6 +85,14 @@ type Roster struct {
 	Characters []Character
 	SelectedID int64
 	Limit      int
+}
+
+// DeadCharacter is one public dead-archive record. The archive deliberately
+// carries no account, character id, cause, killer, or location, so every player
+// can read it.
+type DeadCharacter struct {
+	Name   string
+	DiedAt time.Time
 }
 
 // Options constructs a Service.
@@ -169,6 +179,45 @@ func (s *Service) List(ctx context.Context, accountID int64) (Roster, error) {
 		return Roster{}, fmt.Errorf("list living characters: %w", err)
 	}
 	return roster, nil
+}
+
+// Archive returns the public dead archive, newest death first. It exposes only
+// the display name and death time. The schema trigger keeps the table at
+// ArchiveLimit rows, so the query needs no account filter or extra retention
+// logic.
+func (s *Service) Archive(ctx context.Context) ([]DeadCharacter, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT name, died_at
+		FROM dead_characters
+		ORDER BY died_at DESC, id DESC
+		LIMIT ?`,
+		ArchiveLimit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list dead characters: %w", err)
+	}
+	defer rows.Close()
+
+	archive := make([]DeadCharacter, 0, ArchiveLimit)
+	for rows.Next() {
+		var (
+			entry  DeadCharacter
+			diedAt string
+		)
+		if err := rows.Scan(&entry.Name, &diedAt); err != nil {
+			return nil, fmt.Errorf("read dead character: %w", err)
+		}
+		parsed, err := parseTimestamp(diedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse character death time: %w", err)
+		}
+		entry.DiedAt = parsed
+		archive = append(archive, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list dead characters: %w", err)
+	}
+	return archive, nil
 }
 
 // Create validates and adds a living character. The first character for an

@@ -9,6 +9,11 @@ var client: NetworkClient
 var connect_url := ""
 var rejected := false
 var hud: Hud
+var projectile_presentation: ClientProjectilePresentation
+var storm_presentation: ClientStormPresentation
+## One automatic resume attempt per process, using the ephemeral token from the
+## last welcome. A second drop ends the process instead of looping.
+var reconnect_attempted := false
 
 
 func _ready() -> void:
@@ -37,11 +42,25 @@ func _ready() -> void:
 	client = NetworkClient.new()
 	client.client_name = _name_from_args()
 	add_child(client)
+	# Draw smooth server-owned arrow tracers. The node never resolves hits; it
+	# only samples the authoritative interpolation and predicted launch model.
+	projectile_presentation = ClientProjectilePresentation.new()
+	projectile_presentation.client = client
+	add_child(projectile_presentation)
+	# Draw server-owned Arrow Storm zones plus client-side cosmetic falling
+	# arrows and the local aiming marker.
+	storm_presentation = ClientStormPresentation.new()
+	storm_presentation.client = client
+	add_child(storm_presentation)
 	client.joined.connect(_on_joined)
 	client.rejected.connect(_on_rejected)
 	client.disconnected.connect(_on_disconnected)
 	client.presence_changed.connect(_on_presence_changed)
 	client.prediction_updated.connect(_on_prediction_updated)
+	client.player_death_received.connect(_on_player_death)
+	client.player_respawned.connect(_on_player_respawned)
+	client.content_applied.connect(_on_content_applied)
+	client.content_status_received.connect(_on_content_status)
 
 	var game_token := ""
 	var character_id := 0
@@ -59,6 +78,21 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 	print("CLIENT READY ", JSON.stringify({"url": connect_url}))
+
+
+func _process(_delta: float) -> void:
+	if client == null or hud == null:
+		return
+	hud.set_town_countdown(
+		client.get_town_countdown_ms(), client.is_town_countdown()
+	)
+
+
+## Escape cancels the local storm marker immediately. The client also asks the
+## server-side aim to cancel, so the two can never disagree about the next cast.
+func _unhandled_input(event: InputEvent) -> void:
+	if client != null and event.is_action_pressed("ui_cancel"):
+		client.cancel_storm_aim()
 
 
 func _on_joined(welcome: Dictionary) -> void:
@@ -94,18 +128,78 @@ func _on_presence_changed(_teammates: Array) -> void:
 	_refresh_presence()
 
 
+## The server published the same validated pack this client staged. The next
+## snapshots carry the rebounded actor records; presence and skills rebase from
+## them, so the HUD and prediction stay on the server's version.
+func _on_content_applied(version: String, fingerprint: String) -> void:
+	print("CLIENT CONTENT ACTIVE ", JSON.stringify({
+		"version": version,
+		"fingerprint": fingerprint,
+	}))
+	_refresh_presence()
+
+
+func _on_content_status(notice: Dictionary) -> void:
+	if String(notice.get("state", "")) == "active":
+		return
+	print("CLIENT CONTENT STAGED ", JSON.stringify({
+		"version": notice.get("version", ""),
+		"state": notice.get("state", ""),
+		"code": notice.get("code", ""),
+	}))
+
+
 func _on_prediction_updated(_state: Dictionary) -> void:
 	# A real client draws its local avatar at the predicted render position here.
 	# The headless client proves the data path without a 3D presentation.
 	pass
 
 
+## Only the dying client receives this. A playable client returns to its
+## character menu here; the headless shell prints the event and keeps the
+## connection alive so the town and teammates continue without interruption.
+func _on_player_death(event: Dictionary) -> void:
+	print(
+		"CLIENT PLAYER DEATH ",
+		JSON.stringify({
+			"death_id": event.get("death_id", 0),
+			"cause": event.get("cause", ""),
+			"can_respawn": event.get("can_respawn", false),
+			"archived": event.get("archived", false),
+		})
+	)
+
+
+func _on_player_respawned(event: Dictionary) -> void:
+	if not bool(event.get("ok", false)):
+		printerr(
+			"CLIENT RESPAWN FAIL ",
+			JSON.stringify({"code": event.get("code", ""), "message": event.get("message", "")})
+		)
+		return
+	print(
+		"CLIENT PLAYER RESPAWNED ",
+		JSON.stringify({
+			"actor_id": event.get("actor_id", -1),
+			"slot": event.get("slot", -1),
+			"position": event.get("position", []),
+		})
+	)
+	_refresh_presence()
+
+
 func _on_rejected(code: String, message: String) -> void:
 	rejected = true
-	printerr(
-		"CLIENT REJECTED ",
-		JSON.stringify({"code": code, "message": message})
-	)
+	# The launcher parses this one structured line to explain an update-required
+	# mismatch and offer the signed self-update. `client.rejection` is already
+	# whitelisted to version metadata, so no token or password can reach it.
+	var details: Dictionary = {"code": code, "message": message}
+	if client != null:
+		for key in client.rejection:
+			if key == "code":
+				continue
+			details[key] = client.rejection[key]
+	printerr("CLIENT REJECTED ", JSON.stringify(details))
 	get_tree().quit(1)
 
 
@@ -114,6 +208,22 @@ func _on_disconnected(code: int, reason: String) -> void:
 		"CLIENT DISCONNECTED ",
 		JSON.stringify({"code": code, "reason": reason})
 	)
+	# A dropped connection can use the single-use reconnect token from the last
+	# welcome while the server's ten-second grace window is open. The token is
+	# never printed; a successful welcome rotates it.
+	if (
+		not rejected
+		and not reconnect_attempted
+		and client != null
+		and client.can_reconnect()
+	):
+		reconnect_attempted = true
+		print(
+			"CLIENT RECONNECTING ",
+			JSON.stringify({"grace_ms": client.reconnect_grace_ms})
+		)
+		if client.reconnect() == OK:
+			return
 	get_tree().quit(1 if rejected else 0)
 
 

@@ -18,6 +18,7 @@ extends RefCounted
 ## (INCOMPATIBLE).
 
 const ManifestReader = preload("res://scripts/content/content_manifest.gd")
+const TownPostsScript = preload("res://scripts/town_posts.gd")
 
 ## Why a load failed. Structural, identifier, reference, resource, and range
 ## problems are INVALID: the pack itself is broken. A well-formed pack whose
@@ -81,6 +82,7 @@ const ENEMY_POSITIVE_FIELDS: Array[String] = [
 	"body_height",
 	"body_radius",
 	"preferred_range",
+	"bash_range",
 	"summon_interval",
 	"projectile_speed",
 	"orb_speed",
@@ -96,6 +98,9 @@ const ENEMY_NON_NEGATIVE_FIELDS: Array[String] = [
 	"return_tolerance",
 	"weapon_length",
 	"carried_release_stun",
+	"bash_damage",
+	"bash_knockback",
+	"bash_windup_time",
 	"max_summons",
 ]
 
@@ -115,7 +120,12 @@ const WEAPON_NON_NEGATIVE_FIELDS: Array[String] = [
 	"finisher_knockback",
 	"light_knockback",
 ]
-const WEAPON_POSITIVE_FIELDS: Array[String] = ["light_range", "finisher_range"]
+const WEAPON_POSITIVE_FIELDS: Array[String] = [
+	"light_range",
+	"finisher_range",
+	"projectile_speed",
+	"projectile_lifetime",
+]
 
 const SKILL_NON_NEGATIVE_FIELDS: Array[String] = [
 	"cooldown",
@@ -361,6 +371,10 @@ func _validate_resources(errors: Array[String]) -> void:
 				_validate_player_tunables(entry, errors)
 			"enemy_tunables":
 				_validate_enemy_tunables(entry, errors)
+			"town_spawn_layout":
+				_validate_town_spawn_layout(entry, errors)
+			"town_rules":
+				_validate_town_rules(entry, errors)
 
 
 func _validate_weapon(entry: Dictionary, errors: Array[String]) -> void:
@@ -553,6 +567,110 @@ func _validate_enemy_tunables(entry: Dictionary, errors: Array[String]) -> void:
 
 	_validate_color(tunables.body_color, "body_color", label, errors)
 
+	if tunables.behavior == "summoner":
+		var summon_id := String(tunables.summon_enemy_id)
+		if not ManifestReader.is_valid_stable_id(summon_id):
+			errors.append(
+				"%s: summon_enemy_id '%s' must be a valid stable ID"
+				% [label, summon_id]
+			)
+		elif get_enemy_tunables(summon_id) == null:
+			errors.append(
+				"%s: summon_enemy_id references unknown enemy content ID '%s'"
+				% [label, summon_id]
+			)
+
+
+func _validate_town_spawn_layout(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var layout: TownSpawnLayout = get_town_spawn_layout(id)
+	var label := "town_spawn_layout '%s'" % id
+	if layout == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	if layout.player_post_ids.is_empty():
+		errors.append("%s: player_post_ids must not be empty" % label)
+	var seen_player_posts: Dictionary = {}
+	for index in layout.player_post_ids.size():
+		var post_id := String(layout.player_post_ids[index])
+		if not TownPostsScript.has_post(post_id):
+			errors.append(
+				"%s: player_post_ids[%d] references unknown post '%s'"
+				% [label, index, post_id]
+			)
+			continue
+		if seen_player_posts.has(post_id):
+			errors.append(
+				"%s: player_post_ids has duplicate post '%s'" % [label, post_id]
+			)
+			continue
+		seen_player_posts[post_id] = true
+
+	if layout.slots.is_empty():
+		errors.append("%s: slots must not be empty" % label)
+	var seen_slots: Dictionary = {}
+	var seen_posts: Dictionary = {}
+	for index in layout.slots.size():
+		var slot: TownSpawnSlot = layout.slots[index]
+		var slot_label := "%s slots[%d]" % [label, index]
+		if slot == null:
+			errors.append("%s: entry must be a TownSpawnSlot" % slot_label)
+			continue
+		if slot.slot < 0:
+			errors.append("%s: slot must be >= 0 (got %d)" % [slot_label, slot.slot])
+		elif seen_slots.has(slot.slot):
+			errors.append("%s: duplicate spawn slot %d" % [slot_label, slot.slot])
+		else:
+			seen_slots[slot.slot] = true
+
+		var enemy_id := String(slot.enemy_id)
+		if not ManifestReader.is_valid_stable_id(enemy_id):
+			errors.append(
+				"%s: enemy_id '%s' is not a valid stable ID" % [slot_label, enemy_id]
+			)
+		elif get_enemy_tunables(enemy_id) == null:
+			errors.append(
+				"%s: references unknown enemy content ID '%s'" % [slot_label, enemy_id]
+			)
+
+		var post_id := String(slot.post_id)
+		if not TownPostsScript.has_post(post_id):
+			errors.append("%s: references unknown post '%s'" % [slot_label, post_id])
+		elif seen_posts.has(post_id):
+			errors.append(
+				"%s: post '%s' is already used by slot %d"
+				% [slot_label, post_id, int(seen_posts[post_id])]
+			)
+		else:
+			seen_posts[post_id] = slot.slot
+
+
+func _validate_town_rules(entry: Dictionary, errors: Array[String]) -> void:
+	var id: String = entry["id"]
+	var rules: TownRules = get_town_rules(id)
+	var label := "town_rules '%s'" % id
+	if rules == null:
+		errors.append("%s: resource was not loaded" % label)
+		return
+
+	if rules.clear_countdown_ms < 0:
+		errors.append(
+			"%s: clear_countdown_ms must be >= 0 (got %d)"
+			% [label, rules.clear_countdown_ms]
+		)
+	if rules.respawn_cooldown_ms < 0:
+		errors.append(
+			"%s: respawn_cooldown_ms must be >= 0 (got %d)"
+			% [label, rules.respawn_cooldown_ms]
+		)
+	_validate_positive(
+		rules.respawn_min_player_distance_m,
+		"respawn_min_player_distance_m",
+		label,
+		errors
+	)
+
 
 func _skill_ids(
 	skill_set: WeaponSkillSet, label: String, errors: Array[String]
@@ -679,6 +797,10 @@ func _resource_has_type(resource: Resource, type: String) -> bool:
 			return resource is PlayerTunables
 		"enemy_tunables":
 			return resource is EnemyTunables
+		"town_spawn_layout":
+			return resource is TownSpawnLayout
+		"town_rules":
+			return resource is TownRules
 	return false
 
 
@@ -694,6 +816,10 @@ func _expected_class(type: String) -> String:
 			return "PlayerTunables"
 		"enemy_tunables":
 			return "EnemyTunables"
+		"town_spawn_layout":
+			return "TownSpawnLayout"
+		"town_rules":
+			return "TownRules"
 	return type
 
 
@@ -708,6 +834,10 @@ func _resource_stable_id(resource: Resource) -> String:
 		return String((resource as PlayerTunables).id)
 	if resource is EnemyTunables:
 		return String((resource as EnemyTunables).id)
+	if resource is TownSpawnLayout:
+		return String((resource as TownSpawnLayout).id)
+	if resource is TownRules:
+		return String((resource as TownRules).id)
 	return ""
 
 
@@ -853,9 +983,17 @@ func get_enemy_tunables(id: String) -> EnemyTunables:
 	return _resources_by_id.get(id) as EnemyTunables
 
 
+func get_town_spawn_layout(id: String) -> TownSpawnLayout:
+	return _resources_by_id.get(id) as TownSpawnLayout
+
+
+func get_town_rules(id: String) -> TownRules:
+	return _resources_by_id.get(id) as TownRules
+
+
 func describe() -> String:
 	return (
-		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills, %d player tunables, %d enemy tunables"
+		"content %s (schema %d, source %s): %d weapons, %d skill sets, %d skills, %d player tunables, %d enemy tunables, %d town layouts, %d town rule sets"
 		% [
 			content_version,
 			content_schema_version,
@@ -865,5 +1003,7 @@ func describe() -> String:
 			get_ids("skill").size(),
 			get_ids("player_tunables").size(),
 			get_ids("enemy_tunables").size(),
+			get_ids("town_spawn_layout").size(),
+			get_ids("town_rules").size(),
 		]
 	)

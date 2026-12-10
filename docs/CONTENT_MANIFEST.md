@@ -5,11 +5,12 @@ gameplay resource. The registry loads that manifest into an isolated, validated
 lookup table so a headless server, a connected client, or the deployment worker
 can use the same stable IDs to reach the same `.tres` data.
 
-The pack covers the existing weapons and skills plus the player and enemy
+The pack covers the existing weapons and skills, the player and enemy
 tunables that drive health, movement, combat stats, awareness, behaviour
-selection, ranged attacks, and archetype presentation. Geometry, scenes,
-navigation, and code remain deploy-only and are intentionally not described by
-the manifest.
+selection, ranged attacks, and archetype presentation, plus the town spawn
+layout and town timeline rules. Geometry, scenes, navigation, and the named
+spawn anchors themselves remain deploy-only and are intentionally not described
+by the manifest.
 
 ## Files
 
@@ -19,13 +20,24 @@ the manifest.
 | `scripts/content/content_manifest.gd` | JSON reader and structural validator. |
 | `scripts/content/content_registry.gd` | Resource loader, range/reference validator, stable-ID lookup, and saved-loadout resolver. |
 | `scripts/content/content_pack_store.gd` | Isolated candidate staging, atomic activation, and rollback. |
+| `scripts/content/runtime_content_applier.gd` | Stable-ID live bindings and the safe-tick-boundary update applier. |
+| `scripts/content/content_pack_bundle.gd` | Fingerprinted manifest/resource bundle that installs a received pack under the client's `user://` cache. |
+| `scripts/net/content_sync_server.gd` | Server negotiation: stage, offer, collect ready acks, expire, and publish at the shared boundary. |
+| `scripts/net/content_state_watcher.gd` | Follows the deploy worker's `state.json` active-pack pointer. |
 | `scripts/content/validate_content_cli.gd` | Headless pass/fail entry point for CI or a deploy worker. |
 | `scripts/player_loadout.gd` | Stable-ID-only save/load seam for equipped weapon references. |
 | `scripts/player_tunables.gd` | Player health, movement, jump, camera, dodge, and combo fields. |
 | `scripts/enemy_tunables.gd` | Enemy stats, awareness timings, and archetype fields. |
+| `scripts/town_spawn_layout.gd` | Stable-ID player/enemy roster that references named posts. |
+| `scripts/town_spawn_slot.gd` | One enemy posting: stable slot index, enemy ID, and post ID. |
+| `scripts/town_rules.gd` | Town clear countdown, respawn cooldown, and respawn safe distance. |
+| `scripts/town_posts.gd` | Deploy-only named spawn anchors; content may only reference them. |
 | `resources/tunables/` | Checked-in player and enemy tuning resources. |
+| `resources/town/` | Checked-in town spawn layout and town rules. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
+| `tests/content_applier_smoke.gd` | Live update scenario: health ratio, cooldowns, HUD, new spawns, and quarantine. |
+| `tests/content_sync_smoke.gd` | Two-client negotiation, shared activation, prediction rebind, and incompatible staging. |
 | `tests/loadout_smoke.gd` | Runtime weapon loadout and saved-equipment reference suite. |
 
 `ContentRegistry.load_and_validate(path)` returns a `Result` with an `errors`
@@ -39,7 +51,7 @@ whole packs without exposing the live registry to candidates.
 ```json
 {
   "content_schema_version": 1,
-  "content_version": "1.6.0",
+  "content_version": "1.9.0",
   "source_commit": "local",
   "compatibility": {
     "min_protocol_version": 1,
@@ -98,13 +110,14 @@ whole packs without exposing the live registry to candidates.
 | Field | Rule |
 | --- | --- |
 | `id` | Stable ID. Unique across the whole manifest. |
-| `type` | Exactly `weapon`, `skill`, `weapon_skill_set`, `player_tunables`, or `enemy_tunables`. Unknown types are rejected. |
-| `path` | Existing `res://` path to the `.tres` resource. |
-| `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills and tunables use an empty array. Every reference must resolve. |
+| `type` | Exactly `weapon`, `skill`, `weapon_skill_set`, `player_tunables`, `enemy_tunables`, `town_spawn_layout`, or `town_rules`. Unknown types are rejected. |
+| `path` | Existing `res://` path to the `.tres` resource. A client-installed pack rewrites received files to its own `user://` cache, so an installed manifest uses `user://` for the same entries. |
+| `references` | Array of stable IDs. Weapons list their five hotbar skills; weapon skill sets list their five slot skills; skills, tunables, town spawn layouts, and town rules use an empty array. Every reference must resolve. |
 | `skill_set` | Required for `weapon`; stable ID of the `weapon_skill_set` the weapon actually assigns. |
 
 The checked-in manifest groups weapons, weapon skill sets, skills, enemy
-tunables, and player tunables, and sorts IDs inside each group. It uses
+tunables, player tunables, and the town content, and sorts IDs inside each
+group. It uses
 `source_commit: "local"` because a committed file cannot name its own commit;
 the deploy worker replaces that field with the candidate commit before
 activation. Keep the order stable to make reviews and diffs predictable.
@@ -112,7 +125,59 @@ activation. Keep the order stable to make reviews and diffs predictable.
 The simulation resolves the player body from the `player_default` stable ID and
 each enemy from its archetype stable ID (`grunt`, `brute`, `dagger`, `archer`,
 or `summoner`). Both the server and a client loading the same pack therefore
-apply the same values; no actor scene carries its own stat overrides.
+apply the same values; no content-spawned actor carries its own stat overrides
+in a scene or a code literal. The runtime fields on a content-spawned actor are
+populated only by `apply_tunables`, so a pack that omits a required ID cannot
+silently fall back to prototype values.
+
+## Town spawn and rule content
+
+The coastal town resolves two stable IDs at startup:
+
+| ID | Type | Purpose |
+| --- | --- | --- |
+| `coastal_town_spawns` | `town_spawn_layout` | Co-op entry posts plus the fifteen authored enemy postings. |
+| `coastal_town_rules` | `town_rules` | Clear countdown, post-respawn cooldown, and the respawn safe distance. |
+
+A `town_spawn_layout` resource carries:
+
+| Field | Rule |
+| --- | --- |
+| `id` | Stable ID that must equal the manifest ID. |
+| `player_post_ids` | Non-empty ordered list of named deploy-time anchors. Slot N uses entry N modulo the list length. No duplicate anchors. |
+| `slots` | Non-empty ordered list of `TownSpawnSlot` postings. |
+
+A `town_spawn_slot` carries:
+
+| Field | Rule |
+| --- | --- |
+| `slot` | Stable wire and persistence identity, `>= 0`, unique within the layout. |
+| `enemy_id` | Registered `enemy_tunables` stable ID. |
+| `post_id` | Named anchor in `TownPosts`. |
+
+A `town_rules` resource carries:
+
+| Field | Rule |
+| --- | --- |
+| `clear_countdown_ms` | `>= 0`. Milliseconds the town stays cleared before the roster respawns. The checked-in value is `60000`. |
+| `respawn_cooldown_ms` | `>= 0`. Milliseconds after a completed respawn before a fresh clear countdown may start. |
+| `respawn_min_player_distance_m` | `> 0`. Minimum horizontal distance a respawning enemy keeps from a living player. |
+
+The named anchors themselves are deploy-only scene data in
+`scripts/town_posts.gd`. A content pack can re-post the occupying force and
+choose which co-op entry anchors are used, but it can never supply or move a
+coordinate, reshape collision, or change the navmesh. Validation resolves every
+`player_post_ids` and `slot.post_id` against that anchor table, so a dangling
+post ID rejects the whole pack before activation.
+
+The slot index is also the identity used by the versioned #90 town snapshot and
+the durable #98 `town_timeline` document. Renumbering or removing a slot is a
+structural change: existing saved timelines key enemy state by that index.
+Changing an enemy ID, a post, or a timing is a compatible content update.
+
+The summoned minion archetype is content too: a `summoner` names it through
+`summon_enemy_id` (checked-in value `dagger`), and validation rejects a dangling
+reference just like a roster slot.
 
 ## Runtime weapon loadout
 
@@ -126,15 +191,17 @@ and can be activated, but this `LevelSimulation` refuses to spawn actors from it
 
 The spawned body records the stable weapon IDs in `weapon_ids` and reads every
 weapon and skill value from those resources: the combo profile, air mode, five
-`SkillDef` slots, cooldowns, damage, shapes, and timings all come from the
-registry-owned `WeaponDef`, `WeaponSkillSet`, and `SkillDef` instances.
-`get_active_weapon_id()`, `get_weapon_ids()`, and
+`SkillDef` slots, cooldowns, damage, shapes, timings, and the projectile
+speed/lifetime all come from the registry-owned `WeaponDef`, `WeaponSkillSet`,
+and `SkillDef` instances. `get_active_weapon_id()`, `get_weapon_ids()`, and
 `get_active_skill_set_id()` expose the current selection as stable IDs.
 
-`PlayerCharacter` keeps a preload fallback for standalone editor or isolated
-test bodies that are not spawned through `LevelSimulation`. It is a
-compatibility shim only: the gameplay spawn path never uses it. Issue #104
-retires that fallback once every call site resolves through the registry.
+`PlayerCharacter` carries no preload fallback and no exported or literal
+tuning default. A body that is not armed through `apply_content_loadout` has no
+weapons, and a body that is not populated through `apply_tunables` has no
+stats; both are required content seams. Standalone editor or fixture bodies
+resolve their values through a validated `ContentRegistry` the same way the
+gameplay spawn path does.
 
 ## Saved equipment references
 
@@ -185,12 +252,21 @@ through two independently loaded registries.
   property.
 - Skill `arc_degrees` values must be within `(0, 360]`; dash and projectile
   radii and distances must be strictly positive.
+- Weapon melee ranges plus `projectile_speed` and `projectile_lifetime` must be
+  strictly positive; projectile timing is content, never a projectile-class
+  default.
 - Player tunables require positive health, movement, jump, camera, dodge, and
   vertical-band values, unit-range `air_control`, at least one dodge charge,
   and ordered pitch limits inside `-90..90`.
 - Enemy tunables require positive health, movement, attack, awareness, ranged,
   and body values, non-negative damage/timings/summon-cap, a unit-range body
-  colour, and a valid `behavior` / `weapon_kind` value.
+  colour, a valid `behavior` / `weapon_kind` value, and a summoner's
+  `summon_enemy_id` must resolve to an existing enemy archetype.
+- Town spawn layouts require at least one player entry post and one enemy slot,
+  unique non-negative slot indexes, unique post anchors, and every enemy ID and
+  post ID must resolve. Unknown posts and dangling enemy IDs are rejected.
+- Town rules require a non-negative clear countdown and respawn cooldown plus a
+  positive respawn safe distance. Negative timings are rejected.
 - References always use IDs, never object paths, resource instance IDs, or
   display names.
 - Saved equipment references use the shared stable-ID grammar. IDs are checked
@@ -207,14 +283,15 @@ The manifest reader rejects:
 - an invalid `source_commit`;
 - a protocol or schema compatibility range whose minimum is not positive or
   exceeds its maximum;
-- missing, empty, wrongly typed, or non-`res://` resource paths;
+- missing, empty, wrongly typed, or non-`res://`/`user://` resource paths;
 - paths that do not exist;
 - missing required fields on a resource entry;
 - unknown resource types;
 - malformed, empty, or duplicate stable IDs;
 - duplicate resource paths;
 - malformed or duplicate reference lists;
-- references on a skill, player-tunables, or enemy-tunables entry;
+- references on a skill, player-tunables, enemy-tunables, town-spawn-layout, or
+  town-rules entry;
 - references that do not resolve, or that point at the wrong type;
 - weapon entries without a resolvable `weapon_skill_set`.
 
@@ -235,7 +312,8 @@ After the manifest structure passes, the registry:
    `SkillDef.behavior`.
 6. Checks non-negative cooldowns, damage values, timings, stun/knockback, and
    projectile counts.
-7. Checks positive ranges, radii, line sizes, speeds, arcs, and storm values.
+7. Checks positive ranges, radii, line sizes, speeds, projectile lifetimes,
+   arcs, and storm values.
 8. Checks every weapon has its declared `WeaponSkillSet`.
 9. Checks each skill set has exactly five non-null `SkillDef` slots and that
    each slot's ID, path, and data match the independently registered skill.
@@ -244,7 +322,13 @@ After the manifest structure passes, the registry:
     air control, a valid dodge charge count, and ordered pitch limits.
 12. Checks enemy tunables for positive stats, attack, awareness, ranged, and
     body values, non-negative damage, timing, and summon-cap fields, valid
-    `behavior` and `weapon_kind` names, and a unit-range body colour.
+    `behavior` and `weapon_kind` names, a unit-range body colour, and a
+    resolvable summoner `summon_enemy_id`.
+13. Checks a town spawn layout for non-empty player entries and slots, unique
+    slot indexes and post anchors, known post IDs in `TownPosts`, and enemy IDs
+    that resolve to registered `enemy_tunables`.
+14. Checks town rules for non-negative timings and a positive respawn safe
+    distance.
 
 `LevelSimulation` additionally requires the default starting loadout to resolve
 before it spawns actors. This is a simulation spawn requirement, not a registry
@@ -338,28 +422,129 @@ rollback can itself be rolled forward. `can_rollback()` is false before the
 first activation. Each rollback records a fresh `rolled_back` result whose
 `registry` is the pack it just restored.
 
-The deploy worker and synchronized hot reload arrive in later issues
-(#106–#108). Connected clients receive the same `content_version` and manifest,
-validate them locally through the same entry point, and hot-reload at their own
-safe boundary. Incompatible packs are never activated; a deploy worker keeps
-the candidate commit staged until a compatible client release exists, while
-the previous compatible pack stays active.
+The deploy worker (`services/data-deploy`, issue #106) polls `main`, validates
+candidates through the same Godot CLI, activates newer packs under a file lock,
+and stages feature branches without activating them. The dedicated server can
+follow the worker's `state.json` active pointer with
+`--content-state=<path>`; it validates that pointer's
+`<active.path>/content/manifest.json`, negotiates it with connected clients, and
+publishes it at a shared safe boundary. Incompatible packs are never activated;
+the worker/server keep the candidate staged while the previous compatible pack
+stays active.
+
+Offline polling (#108) runs the same worker in-process from the player
+launcher, pointed at `<offline data dir>/content` and the same Git stream. The
+offline game server receives `--content-state=<offline data dir>/content/
+state.json` and follows that pointer through the same staging and safe-boundary
+reload. Online and offline therefore derive the same `content_version` and
+fingerprint for the same commit; an invalid pack leaves the offline active
+version unchanged, exactly as it does online. The worker is best-effort, so an
+unreachable mirror never blocks local play.
+
+See [`services/data-deploy/README.md`](../services/data-deploy/README.md) for
+the worker CLI, status contract, data-directory layout, and rollback rules. The
+worker is pull-only and never exposes a deployment webhook.
+
+## Runtime updates and the safe-boundary applier
+
+`RuntimeContentApplier` is the live half of the seam. It owns stable runtime
+bindings for player and enemy bodies, HUD hotbars, and world effects. A binding
+key is a content identity such as `player_slot:0`, `enemy_slot:3`,
+`hud:player_slot:0`, or `effect:arrow_storm:7`; node paths, node names, and
+engine instance IDs are never binding identity. The applier resolves every
+resource through the active `ContentRegistry` by stable ID.
+
+The update lifecycle is:
+
+```gdscript
+# Validate into an isolated candidate; live actors and HUD stay untouched.
+var staged := simulation.stage_content_update(candidate_manifest)
+
+# A tick boundary inside LevelSimulation applies it when every affected body
+# is between actions. Tests/tools can disable auto-apply and call this.
+var result := simulation.apply_content_update()
+if result.is_deferred():
+    # An attack, skill cast, storm aim, or enemy action is in flight.
+    pass
+```
+
+`LevelSimulation` calls `apply_at_tick_boundary()` at the start of its physics
+step, before this tick's actor callbacks. The registry swap and every rebind
+happen synchronously inside one function with no engine callback between them,
+so a tick observes either the whole old pack or the whole new pack.
+
+| Change class | Runtime behaviour |
+| --- | --- |
+| Compatible scalar change (health, damage, timing, cooldown, movement) | Existing actors and HUDs rebind to the same stable IDs. Health keeps its ratio, a skill cooldown keeps its progress fraction, dodge recharge/gate keep their progress fractions, and the current state machine phase is untouched. |
+| Structural addition (new stable ID) | Existing bindings are unchanged. Only a new spawn or a new effect can resolve the added ID. |
+| Removal | Live bindings that use the removed ID are quarantined: they keep the previous validated resource and the rest of the candidate applies atomically. New spawns cannot resolve the removed ID. `commit_quarantine()` releases the retained resource only after every dependent body is gone. |
+| Type change or incompatible archetype change | Handled like a removal: the affected binding is quarantined instead of being half-mutated. A player loadout or HUD skill set that no longer resolves is also quarantined. |
+
+An in-flight attack, skill cast, storm aim, or enemy action **defers the whole
+update** to a later tick boundary; the action therefore finishes with the
+values it started with. Arrows and Arrow Storm zones copy their damage, timing,
+and geometry when they spawn, so an already-live effect finishes on the old
+pack while an effect spawned after the boundary uses the candidate pack. This
+is the single defined outcome for effects: finish with old values, never split.
+
+The scenario test drives a real town through two live updates, including an
+in-flight attack deferral, a HUD rebind, a new-spawn archetype, an in-flight
+projectile, and a staged `dagger` removal:
+
+```sh
+godot --headless --path . res://tests/content_applier_smoke.tscn
+```
+
+The two-client negotiation scenario starts the real server and two real
+clients, offers a compatible scalar pack, proves both publish it only after the
+server's activation (and that prediction rebases to the new tunables), then
+offers a protocol-2 pack and proves it stays staged:
+
+```sh
+godot --headless --path . res://tests/content_sync_smoke.tscn
+```
 
 ### How server and client agree on a version
 
 The server is the authority for the active pack. It advertises
-`content_version` plus the schema and protocol versions carried by the manifest.
-A client accepts the pack only if:
+`content_version` plus a SHA-256 `fingerprint` of the exact manifest and
+resource bytes, and the schema/protocol versions carried by the manifest. The
+advertisement rides in `welcome` and in reliable `content_state` notices, so it
+is additive within protocol 1.
 
-- its own protocol lies inside the manifest compatibility range;
-- the manifest validates;
-- the resulting `content_version` exactly matches the version the server
-  advertised.
+The negotiation is:
 
-Both sides then resolve IDs through their own validated registry. Stable IDs
-and resource paths must match; the test suite loads two independent registries
-and compares every ID's path and representative gameplay data. Clients never
-receive raw object paths as authoritative references.
+1. **Stage.** `GameServer.offer_content_update(path)` validates a candidate
+   through `RuntimeContentApplier`. The live pack and every actor keep running.
+   An invalid or incompatible candidate is recorded as staged and never
+   distributed.
+2. **Offer.** The server builds one `ContentPackBundle` containing the manifest
+   and every `.tres` it names, verifies the SHA-256 fingerprint covers the raw
+   bytes, and sends reliable `content_offer` + `content_chunk` messages. Chunks
+   stay inside the 16 KiB message cap.
+3. **Ready.** The client checks the fingerprint, installs the files in its own
+   `user://content_sync/client_<id>` cache (rewriting manifest and
+   `ext_resource` paths, never code or scene paths), validates through the same
+   `ContentPackStore.stage()` entry point, and replies `content_ready`. A
+   missing dependency, schema/protocol mismatch, bad fingerprint, or invalid
+   resource replies `ok:false` and keeps the previous pack.
+4. **Activate.** When every still-connected client acknowledged the same
+   version, the server applies it at its tick boundary with
+   `apply_content_update()` (deferring while an actor is mid-action) and sends
+   `content_activate`. Clients publish their staged registry on receipt, then
+   reply `content_ack`. The reliable activation precedes the next snapshot, so
+   a client never renders a snapshot from the new pack with old local rules.
+5. **Agreement.** Client prediction reuses the reloaded `player_default`
+   walk/sprint/acceleration tunables, and HUD health/cooldowns continue to
+   rebase from the same authoritative actor records. A client that never
+   acknowledged is not disconnected; the offer expires after five seconds and
+   the next offer must negotiate with it again.
+
+A late join advertises its local version/fingerprint in `hello`. When they
+differ from the server's active pack, the server sends the active bundle; the
+client stages it and receives `content_activate`. Stable IDs remain the only
+gameplay references; paths are transport details rewritten into each client's
+own cache.
 
 ## Source commit
 
@@ -378,11 +563,12 @@ the same content version only if their resource data and schema are identical.
 
 1. Add or edit the `.tres` resource and give it a permanent `id`.
 2. Add the matching manifest entry. For a weapon, also add its skill set entry
-   and list the five skills in slot order under both `references` arrays.
+   and list the five skills in slot order under both `references` arrays. For
+   the town layout, keep every slot index and post anchor stable.
 3. Keep all IDs and existing paths unchanged unless the change is intentionally
    structural.
-4. Run the content registry, content pack store, and loadout smoke tests plus
-   the gameplay smoke tests.
+4. Run the content registry, content pack store, runtime applier, and loadout
+   smoke tests plus the gameplay smoke tests.
 5. Let the deploy worker set `source_commit` and publish the validated pack.
 
 ## Running validation
@@ -392,6 +578,7 @@ Full acceptance suites:
 ```sh
 godot --headless --path . res://tests/content_registry_smoke.tscn
 godot --headless --path . res://tests/content_pack_store_smoke.tscn
+godot --headless --path . res://tests/content_sync_smoke.tscn
 godot --headless --path . res://tests/loadout_smoke.tscn
 ```
 
@@ -415,6 +602,10 @@ them before exiting. Generated files are never committed.
 ## Current inventory
 
 The checked-in pack contains 2 weapons, 2 weapon skill sets, 10 standalone
-`SkillDef` resources, 1 `PlayerTunables` resource, and 5 `EnemyTunables`
-resources (`grunt`, `brute`, `dagger`, `archer`, `summoner`). The two other
-`.tres` files in `resources/skills/` are the weapon skill sets, not skills.
+`SkillDef` resources, 1 `PlayerTunables` resource, 5 `EnemyTunables` resources
+(`grunt`, `brute`, `dagger`, `archer`, `summoner`), 1 `TownSpawnLayout`
+(`coastal_town_spawns`), and 1 `TownRules` (`coastal_town_rules`) for 22
+manifest entries. The town layout posts all fifteen authored enemies and four
+co-op entry anchors; the rules hold a 60 s clear countdown, a 10 s respawn
+cooldown, and a 6 m respawn safe distance. The two other `.tres` files in
+`resources/skills/` are the weapon skill sets, not skills.

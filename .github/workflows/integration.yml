@@ -1,0 +1,104 @@
+name: Full-stack integration
+
+# One gate for the cross-service contract: real WSS, HTTPS, SQLite, filesystem,
+# Git, process restarts, signed releases, launcher handoff, and the code-deploy
+# state machine. Each category runs the same scripted runner used locally:
+#
+#   ./scripts/integration/run.sh --category <category>
+#
+# Categories run as separate matrix jobs so a failure names the slice that broke
+# and the slow Godot slices do not serialize behind the fast Go slices. The
+# final `integration-suite` job is the single required status check.
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_RELEASE: "4.7.2-stable"
+  GODOT_LINUX_SHA256: "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4"
+
+jobs:
+  integration:
+    name: Integration (${{ matrix.category }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        category:
+          - net
+          - auth
+          - persistence
+          - content
+          - launcher
+          - deployment
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+
+      - name: Cache pinned Godot toolchain
+        uses: actions/cache@v4
+        with:
+          path: /tmp/godot-${{ env.GODOT_VERSION }}
+          key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_LINUX_SHA256 }}
+
+      - name: Install pinned Godot editor
+        run: |
+          set -euo pipefail
+          install_dir="/tmp/godot-${GODOT_VERSION}"
+          mkdir -p "$install_dir"
+          if [[ ! -x "$install_dir/godot" ]]; then
+            curl -fsSL -o /tmp/godot.zip \
+              "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+            echo "${GODOT_LINUX_SHA256}  /tmp/godot.zip" | sha256sum -c -
+            unzip -q -o /tmp/godot.zip -d "$install_dir"
+            binary="$(find "$install_dir" -maxdepth 1 -name 'Godot_v*_linux.x86_64' | head -1)"
+            chmod +x "$binary"
+            ln -sf "$binary" "$install_dir/godot"
+          fi
+          echo "$install_dir" >> "$GITHUB_PATH"
+
+      - name: Import Godot resources
+        run: godot --headless --path . --import
+
+      - name: Run ${{ matrix.category }} integration scenarios
+        env:
+          GODOT_BIN: /tmp/godot-${{ env.GODOT_VERSION }}/godot
+        run: ./scripts/integration/run.sh --category "${{ matrix.category }}"
+
+      - name: Upload integration logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-logs-${{ matrix.category }}-${{ github.run_number }}
+          path: build/integration/**
+          if-no-files-found: ignore
+
+  integration-suite:
+    name: Full-stack integration suite
+    needs: integration
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every integration category to pass
+        run: |
+          set -euo pipefail
+          result="${{ needs.integration.result }}"
+          if [[ "$result" != "success" ]]; then
+            echo "::error::Full-stack integration suite failed (matrix result: $result)"
+            exit 1
+          fi
+          echo "All integration categories passed."

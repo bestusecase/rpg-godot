@@ -69,12 +69,40 @@ jobs:
           grep -q "TOWN SMOKE: PASS" town-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" town-smoke.log
 
+      - name: Town clear and timed respawn scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/town_clear_smoke.tscn 2>&1 | tee town-clear-smoke.log
+          grep -q "TOWN CLEAR SMOKE: PASS" town-clear-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" town-clear-smoke.log
+
+      - name: Town persistence and restart scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/town_persistence_smoke.tscn 2>&1 | tee town-persistence-smoke.log
+          grep -q "TOWN PERSISTENCE SMOKE: PASS" town-persistence-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" town-persistence-smoke.log
+
       - name: Combat smoke scenario
         run: |
           set -o pipefail
           godot --headless --path . res://tests/combat_smoke.tscn 2>&1 | tee combat-smoke.log
           grep -q "SMOKE: PASS" combat-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" combat-smoke.log
+
+      - name: Private access guard
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/private_access_smoke.tscn 2>&1 | tee private-access-smoke.log
+          grep -q "PRIVATE ACCESS SMOKE: PASS" private-access-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" private-access-smoke.log
+
+      - name: Move-set runtime scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/moveset_smoke.tscn 2>&1 | tee moveset-smoke.log
+          grep -q "MOVESET SMOKE: PASS" moveset-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" moveset-smoke.log
 
       - name: Hit-zone shape scenario
         run: |
@@ -96,6 +124,20 @@ jobs:
           godot --headless --path . res://tests/content_pack_store_smoke.tscn 2>&1 | tee content-pack-smoke.log
           grep -q "CONTENT PACK STORE SMOKE: PASS" content-pack-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" content-pack-smoke.log
+
+      - name: Runtime content applier scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/content_applier_smoke.tscn 2>&1 | tee content-applier-smoke.log
+          grep -q "CONTENT APPLIER SMOKE: PASS" content-applier-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" content-applier-smoke.log
+
+      - name: Synchronized content reload scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/content_sync_smoke.tscn 2>&1 | tee content-sync-smoke.log
+          grep -q "CONTENT SYNC SMOKE: PASS" content-sync-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" content-sync-smoke.log
 
       - name: Content manifest validation
         run: godot --headless --path . -s res://scripts/content/validate_content_cli.gd
@@ -130,6 +172,48 @@ jobs:
           godot --headless --path . res://tests/shared_melee_smoke.tscn 2>&1 | tee shared-melee-smoke.log
           grep -q "SHARED MELEE SMOKE: PASS" shared-melee-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" shared-melee-smoke.log
+
+      - name: Death flow smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/death_flow_smoke.tscn 2>&1 | tee death-flow-smoke.log
+          grep -q "DEATH FLOW SMOKE: PASS" death-flow-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" death-flow-smoke.log
+
+      - name: Projectile smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/projectile_smoke.tscn 2>&1 | tee projectile-smoke.log
+          grep -q "PROJECTILE SMOKE: PASS" projectile-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" projectile-smoke.log
+
+      - name: Bow skills and Arrow Storm scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/bow_skills_smoke.tscn 2>&1 | tee bow-skills-smoke.log
+          grep -q "BOW SKILLS SMOKE: PASS" bow-skills-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" bow-skills-smoke.log
+
+      - name: Greatsword skills, status, and carry scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/greatsword_skills_smoke.tscn 2>&1 | tee greatsword-skills-smoke.log
+          grep -q "GREATSWORD SKILLS SMOKE: PASS" greatsword-skills-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" greatsword-skills-smoke.log
+
+      - name: Reconnect grace smoke scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/reconnect_grace_smoke.tscn 2>&1 | tee reconnect-grace-smoke.log
+          grep -q "RECONNECT GRACE SMOKE: PASS" reconnect-grace-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" reconnect-grace-smoke.log
+
+      - name: Character persistence and offline progression scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/character_persistence_smoke.tscn 2>&1 | tee character-persistence-smoke.log
+          grep -q "CHARACTER PERSISTENCE SMOKE: PASS" character-persistence-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" character-persistence-smoke.log
 
       - name: Loadout smoke scenario
         run: |
@@ -189,15 +273,24 @@ jobs:
           name: godot-smoke-logs-${{ github.run_number }}
           path: |
             town-smoke.log
+            town-clear-smoke.log
             combat-smoke.log
+            private-access-smoke.log
             hit-zone-smoke.log
             handoff-smoke.log
             content-smoke.log
             content-pack-smoke.log
+            content-applier-smoke.log
             net-smoke.log
             wss-harness.log
             actor-replication-smoke.log
+            projectile-smoke.log
+            bow-skills-smoke.log
+            greatsword-skills-smoke.log
             loadout-smoke.log
+            death-flow-smoke.log
+            reconnect-grace-smoke.log
+            character-persistence-smoke.log
             linux-server-start.log
             build/wss-harness/*.log
           if-no-files-found: ignore

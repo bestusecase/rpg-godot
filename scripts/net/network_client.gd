@@ -28,10 +28,55 @@ signal combat_event_received(message: Dictionary)
 signal combat_swing_received(event: Dictionary)
 signal combat_damage_received(event: Dictionary)
 signal combat_death_received(event: Dictionary)
+## Reliable server-owned projectile launch, including the stable actor id.
+signal projectile_event_received(event: Dictionary)
+## The local predicted hit feedback moved between predicted/confirmed/corrected.
+signal projectile_feedback_changed(feedback: Dictionary)
+## Reliable server-owned Arrow Storm placement, including its stable actor id.
+signal storm_event_received(event: Dictionary)
+## One reliable authoritative Arrow Storm tick.
+signal storm_tick_received(event: Dictionary)
+## Reliable temporary-death menu, sent only to the dying player.
+signal player_death_received(event: Dictionary)
+signal player_respawned(event: Dictionary)
+## Versioned shared town state from a transition message, world state, or
+## snapshot: clear phase, absolute respawn deadline, and authored enemy slots.
+signal town_state_received(state: Dictionary)
+## Synchronized content reload (#107). `content_offer_received` fires for each
+## candidate header, `content_staged` records the local validation verdict, and
+## `content_applied` fires only when the server publishes the same version.
+signal content_offer_received(offer: Dictionary)
+signal content_staged(version: String, ok: bool, code: String)
+signal content_applied(version: String, fingerprint: String)
+signal content_status_received(notice: Dictionary)
 
 enum State { IDLE, CONNECTING, HANDSHAKING, JOINED, CLOSED }
 
 const DEFAULT_HANDSHAKE_TIMEOUT := 5.0
+
+## Fields a launcher or presentation may see from a reject message. Unknown
+## fields are dropped so a malformed or hostile server cannot smuggle a token,
+## password, or other capability into launcher output and diagnostics.
+const REJECTION_DETAIL_KEYS := [
+	"code",
+	"message",
+	"reason",
+	"reason_code",
+	"update_required",
+	"required_protocol",
+	"allowed_protocol",
+	"server_protocol",
+	"client_protocol",
+	"required_build",
+	"server_build",
+	"client_build",
+	"required_content_schema",
+	"allowed_content_schema",
+	"server_content_schema",
+	"client_content_schema",
+	"server_content_version",
+	"client_content_version",
+]
 
 var state := State.IDLE
 var url := ""
@@ -40,6 +85,10 @@ var latest_snapshot: Dictionary = {}
 var latest_snapshot_seq := -1
 var latest_world_state: Dictionary = {}
 var latest_world_state_seq := -1
+## Latest versioned town snapshot. It retains the absolute server deadline so
+## a reconnect never restarts the countdown on the client.
+var latest_town_state: Dictionary = {}
+var town_states_applied := 0
 ## Registry of replicated actors keyed by stable actor ID.
 var actor_registry := ClientActorRegistry.new()
 ## Local HUD presence: the local actor plus teammate roster.
@@ -50,6 +99,16 @@ var presence := ClientPresence.new()
 var prediction := MovementPrediction.new()
 ## Local swing presentation and the mirror of authoritative combat events.
 var combat := ClientCombat.new()
+## Authoritative arrow tracers and predicted-hit reconciliation.
+var projectiles := ClientProjectiles.new()
+## Authoritative skill cooldown/charge mirror plus local prediction.
+var skills := ClientSkills.new()
+## Client-local storm aiming and predicted placement.
+var storm_aim := ClientStormAim.new()
+var storm_events_applied := 0
+var storm_tick_events_applied := 0
+var last_storm_event: Dictionary = {}
+var last_storm_tick: Dictionary = {}
 ## Configurable interpolation delay used to smooth previous/current positions.
 var interpolation_delay_ms := NetProtocol.INTERPOLATION_DELAY_MS
 var snapshots_applied := 0
@@ -65,8 +124,21 @@ var duplicate_inputs := false
 var reorder_inputs := false
 var rejection_code := ""
 var rejection_message := ""
+## Whitelisted machine-readable rejection metadata. It carries the stable
+## update-required reason and the required/allowed version matrix, never a
+## game token, session token, password, or reconnect capability.
+var rejection: Dictionary = {}
 var close_code := -1
 var close_reason := ""
+
+## Optional connection overrides for the version-matrix tests. Production keeps
+## these at the build defaults and reads the checked-in pack identity.
+var content_sync_override := -1
+var content_schema_override := -1
+var content_version_override := ""
+var content_fingerprint_override := ""
+var _has_content_version_override := false
+var _has_content_fingerprint_override := false
 
 ## Test and launcher overrides. Production callers leave these at the build
 ## defaults so the server can reject a mismatched binary.
@@ -82,8 +154,48 @@ var game_token := ""
 ## Selected character. Zero asks the auth service to use the account's saved
 ## selection.
 var character_id := 0
+## Ephemeral, single-use reconnect capability. It is received in `welcome` and
+## sent only in a reconnect hello, never in a URL, argv, or log line. A fresh
+## `welcome` rotates it.
+var reconnect_token := ""
+## Grace advertised by the server for the current token, in milliseconds.
+var reconnect_grace_ms := 0
 ## Identity returned by the server after a successful authenticated entry.
 var character: Dictionary = {}
+## Temporary per-player death state. `death_event` is the last reliable menu
+## event; `awaiting_respawn` stays true until a respawn or switch succeeds.
+var death_event: Dictionary = {}
+var death_events_applied := 0
+var respawn_events_applied := 0
+var awaiting_respawn := false
+
+## Synchronized content reload (#107). The client stages the server's
+## fingerprinted pack in an isolated ContentPackStore and publishes it only on
+## the server's `content_activate` message, before the next snapshot. It never
+## trusts a version string without validating the received manifest and files.
+var sync_content := true
+var content_manifest_path := "res://content/manifest.json"
+var content_store := ContentPackStore.new()
+var content: ContentRegistry = null
+## Each client process (and each scripted client in one process) installs its
+## downloaded pack under its own cache root, so concurrent clients never rewrite
+## files another client is validating.
+var content_cache_root := ""
+var content_version := ""
+var content_fingerprint := ""
+var content_offers_received := 0
+var content_ready_sent := 0
+var content_activations := 0
+var content_versions: Array[String] = []
+var content_manifest_bytes := 0
+var content_last_error := ""
+var _local_content_version := ""
+var _local_content_fingerprint := ""
+var _content_offer: Dictionary = {}
+var _content_chunks: Array = []
+var _content_chunks_received := 0
+var _pending_content: Dictionary = {}
+var _content_request_sent := false
 
 var _peer: WebSocketPeer
 var _handshake_timeout := DEFAULT_HANDSHAKE_TIMEOUT
@@ -101,7 +213,11 @@ var _synthetic_sprint := false
 var _synthetic_look := Vector2.ZERO
 var _synthetic_buttons := 0
 var _last_buttons := 0
+var _pending_storm_cancel_slot := -1
 var _client_tick := 0
+var _town_state_received_ms := 0
+var _last_url := ""
+var _last_options: Dictionary = {}
 
 
 func _ready() -> void:
@@ -112,20 +228,38 @@ func _ready() -> void:
 ## `protocol`, `build`, `send_hello`, `auto_input`, `name`,
 ## `handshake_timeout`, `interpolation_delay_ms`, `predict_local_movement`,
 ## `input_delay_ms`, `duplicate_inputs`, `reorder_inputs`, `command_source`
-## (a Callable returning `{move, look, buttons}`), and the scripted
+## (a Callable returning `{move, look, buttons}`), `reconnect_token` for a
+## single-use resume, and the scripted
 ## `synthetic_move`/`synthetic_look`/`synthetic_sprint` helpers.
 func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	if _peer != null:
 		return ERR_ALREADY_IN_USE
 	url = target_url
+	_last_url = target_url
+	_last_options = options.duplicate(true)
 	protocol_override = int(options.get("protocol", NetProtocol.PROTOCOL_VERSION))
 	build_override = str(options.get("build", NetProtocol.BUILD_VERSION))
 	send_hello = bool(options.get("send_hello", true))
 	auto_input = bool(options.get("auto_input", true))
 	client_name = str(options.get("name", client_name))
 	game_token = str(options.get("game_token", game_token))
+	reconnect_token = str(options.get("reconnect_token", ""))
+	reconnect_grace_ms = int(options.get("reconnect_grace_ms", 0))
 	character_id = int(options.get("character_id", character_id))
 	character = {}
+	rejection_code = ""
+	rejection_message = ""
+	rejection = {}
+	content_sync_override = int(options.get("content_sync", -1))
+	content_schema_override = int(options.get("content_schema", -1))
+	content_version_override = str(options.get("content_version", ""))
+	content_fingerprint_override = str(options.get("content_fingerprint", ""))
+	_has_content_version_override = options.has("content_version")
+	_has_content_fingerprint_override = options.has("content_fingerprint")
+	death_event = {}
+	death_events_applied = 0
+	respawn_events_applied = 0
+	awaiting_respawn = false
 	_handshake_timeout = float(
 		options.get("handshake_timeout", DEFAULT_HANDSHAKE_TIMEOUT)
 	)
@@ -156,10 +290,55 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	presence.clear_local()
 	prediction.reset(Vector3.ZERO)
 	combat.reset()
+	projectiles.reset()
+	projectiles.set_registry(actor_registry)
+	skills.reset()
+	storm_aim.reset()
+	storm_events_applied = 0
+	storm_tick_events_applied = 0
+	last_storm_event = {}
+	last_storm_tick = {}
 	_last_buttons = 0
+	_pending_storm_cancel_slot = -1
 	_tracker = NetProtocol.SnapshotTracker.new()
+	latest_snapshot = {}
+	latest_snapshot_seq = -1
+	snapshots_applied = 0
+	snapshots_dropped = 0
 	latest_world_state = {}
 	latest_world_state_seq = -1
+	latest_town_state = {}
+	town_states_applied = 0
+	_town_state_received_ms = 0
+	sync_content = bool(options.get("sync_content", true))
+	if content_sync_override >= 0:
+		sync_content = content_sync_override != 0
+	content_manifest_path = str(
+		options.get("content_manifest_path", "res://content/manifest.json")
+	)
+	content_cache_root = str(options.get(
+		"content_cache_root",
+		"user://content_sync/client_%d_%d" % [OS.get_process_id(), get_instance_id()]
+	))
+	content_store = ContentPackStore.new()
+	content = null
+	content_version = ""
+	content_fingerprint = ""
+	content_offers_received = 0
+	content_ready_sent = 0
+	content_activations = 0
+	content_versions.clear()
+	content_manifest_bytes = 0
+	content_last_error = ""
+	_content_offer = {}
+	_content_chunks = []
+	_content_chunks_received = 0
+	_pending_content = {}
+	_content_request_sent = false
+	# Always advertise the local pack identity. A syncing client uses it as a
+	# negotiation hint; a non-syncing client must already match the server's
+	# active version or the pre-entry gate rejects it.
+	_read_local_content_identity()
 
 	_peer = WebSocketPeer.new()
 	_peer.inbound_buffer_size = NetProtocol.MAX_MESSAGE_BYTES
@@ -192,6 +371,25 @@ func close(code: int = NetProtocol.CLOSE_NORMAL, reason: String = "client closed
 	_closing = true
 	if _peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		_peer.close(code, reason)
+
+
+## True while the client holds an unused token from a closed session.
+func can_reconnect() -> bool:
+	return state == State.CLOSED and not reconnect_token.is_empty() and _peer == null
+
+
+## Reopens the last URL with the single-use reconnect token. The server
+## reattaches the same actor if the disconnect grace window is still open.
+## The token is never logged; a successful welcome rotates it.
+func reconnect() -> Error:
+	if not can_reconnect():
+		return ERR_UNAVAILABLE
+	var options := _last_options.duplicate(true)
+	options.erase("game_token")
+	options["reconnect_token"] = reconnect_token
+	options["send_hello"] = true
+	game_token = ""
+	return connect_to(_last_url, options)
 
 
 ## Sends one input immediately, bypassing the 30 Hz accumulator. Scripted
@@ -233,6 +431,11 @@ func send_raw_text(text: String) -> Error:
 func _physics_process(delta: float) -> void:
 	if _peer == null:
 		return
+	if state == State.JOINED:
+		var now := Time.get_ticks_msec()
+		projectiles.prune(now)
+		skills.prune(now)
+		storm_aim.prune(now)
 	_peer.poll()
 	var ws_state := _peer.get_ready_state()
 
@@ -269,6 +472,31 @@ func _physics_process(delta: float) -> void:
 			_fail_handshake("handshake_timeout", "server did not complete the handshake")
 
 
+## Reads the checked-in pack that ships with this client build. Its version and
+## fingerprint are a negotiation hint: when they match the server's welcome the
+## client is already in agreement and needs no transfer. A mismatch asks for
+## the server's active pack.
+func _read_local_content_identity() -> void:
+	_local_content_version = ""
+	_local_content_fingerprint = ""
+	var pack := ContentPackBundle.read_pack(content_manifest_path)
+	if not bool(pack.get("ok", false)):
+		return
+	_local_content_fingerprint = String(pack.get("fingerprint", ""))
+	var parsed: Variant = JSON.parse_string(String(pack.get("manifest_text", "")))
+	if typeof(parsed) == TYPE_DICTIONARY:
+		_local_content_version = String((parsed as Dictionary).get("content_version", ""))
+
+
+## The schema this build can validate. It comes from the compiled content
+## contract, not a pack a stale client happens to have installed, so a server
+## can tell a recoverable old pack from a build that cannot speak the schema.
+func _client_content_schema() -> int:
+	if content_schema_override >= 0:
+		return content_schema_override
+	return ContentRegistry.CURRENT_CONTENT_SCHEMA_VERSION
+
+
 func _send_hello() -> void:
 	var hello := {
 		"t": "hello",
@@ -276,10 +504,27 @@ func _send_hello() -> void:
 		"build": build_override,
 		"name": client_name,
 	}
+	# Content identity is always advertised so the server's pre-entry gate can
+	# reject an incompatible schema or a non-syncing client that reports a
+	# different active version. Older servers ignore the additive fields.
+	var hello_version := _local_content_version
+	var hello_fingerprint := _local_content_fingerprint
+	if _has_content_version_override:
+		hello_version = content_version_override
+	if _has_content_fingerprint_override:
+		hello_fingerprint = content_fingerprint_override
+	hello["content_sync"] = sync_content
+	hello["content_version"] = hello_version
+	hello["content_fingerprint"] = hello_fingerprint
+	hello["content_schema"] = _client_content_schema()
 	# Authenticated entry is additive within protocol 1: servers that do not
 	# require a token ignore these fields, and offline clients omit them.
 	if not game_token.is_empty():
 		hello["game_token"] = game_token
+	# A reconnect token supersedes game-token entry on the server. It is a
+	# short-lived single-use capability bound to the dropped session.
+	if not reconnect_token.is_empty():
+		hello["reconnect_token"] = reconnect_token
 	if character_id > 0:
 		hello["character_id"] = character_id
 	_peer.send_text(NetProtocol.encode(hello))
@@ -303,16 +548,30 @@ func _handle_packet(packet: PackedByteArray) -> void:
 			_handle_snapshot(message)
 		"world_state":
 			_handle_world_state(message)
+		"town_state":
+			_handle_town_state(message)
 		"actor_event":
 			_handle_actor_event(message)
 		"combat_event":
 			_handle_combat_event(message)
+		"player_death":
+			_handle_player_death(message)
+		"player_respawned":
+			_handle_player_respawned(message)
 		"lifecycle":
 			lifecycle_received.emit(message)
 		"character_saved":
 			character_saved.emit(message)
 		"character_switch_result":
 			_handle_character_switch_result(message)
+		"content_state":
+			_handle_content_state(message)
+		"content_offer":
+			_handle_content_offer(message)
+		"content_chunk":
+			_handle_content_chunk(message)
+		"content_activate":
+			_handle_content_activate(message)
 		_:
 			pass
 
@@ -327,6 +586,10 @@ func _handle_welcome(message: Dictionary) -> void:
 		_fail_handshake("incompatible_build", "server welcome has a different build")
 		return
 	welcome = message
+	# Rotate the ephemeral capability on every welcome. The old token is
+	# consumed by the server and can never be replayed.
+	reconnect_token = str(message.get("reconnect_token", ""))
+	reconnect_grace_ms = int(message.get("reconnect_grace_ms", 0))
 	var identity: Variant = message.get("character", {})
 	if typeof(identity) == TYPE_DICTIONARY:
 		character = (identity as Dictionary).duplicate(true)
@@ -342,10 +605,38 @@ func _handle_welcome(message: Dictionary) -> void:
 		client_name
 	)
 	combat.set_local_actor(int(message.get("actor_id", -1)))
+	projectiles.set_local_actor(int(message.get("actor_id", -1)))
+	skills.set_local_actor(int(message.get("actor_id", -1)))
+	storm_aim.set_local_actor(int(message.get("actor_id", -1)))
+	var advertised: Variant = message.get("content", {})
+	if typeof(advertised) == TYPE_DICTIONARY and not (advertised as Dictionary).is_empty():
+		var advert: Dictionary = advertised
+		var server_version := String(advert.get("version", ""))
+		var server_fingerprint := String(advert.get("fingerprint", ""))
+		if sync_content and server_version == _local_content_version \
+				and server_fingerprint == _local_content_fingerprint:
+			content_version = server_version
+			content_fingerprint = server_fingerprint
+		elif sync_content:
+			content_version = ""
+			content_fingerprint = ""
+		else:
+			content_version = server_version
+			content_fingerprint = server_fingerprint
 	joined.emit(message)
+	if sync_content and content_version.is_empty():
+		_request_content()
+
+
+func _record_rejection(message: Dictionary) -> void:
+	rejection = {}
+	for key in REJECTION_DETAIL_KEYS:
+		if message.has(key):
+			rejection[key] = message[key]
 
 
 func _handle_rejection(message: Dictionary) -> void:
+	_record_rejection(message)
 	rejection_code = String(message.get("code", "rejected"))
 	rejection_message = String(message.get("message", "server rejected the client"))
 	rejected.emit(rejection_code, rejection_message)
@@ -367,7 +658,9 @@ func _handle_snapshot(message: Dictionary) -> void:
 	latest_snapshot_seq = _tracker.latest_seq
 	latest_snapshot = message
 	actor_registry.apply_snapshot(message)
+	_apply_town_state(message.get("town", {}))
 	_apply_local_authority(message)
+	_sync_local_skills()
 	snapshot_applied.emit(message)
 	presence_changed.emit(presence.teammates(actor_registry))
 
@@ -382,17 +675,257 @@ func _handle_world_state(message: Dictionary) -> void:
 	latest_world_state_seq = int(message.get("seq", -1))
 	_client_tick = maxi(_client_tick, int(message.get("tick", _client_tick)))
 	actor_registry.apply_world_state(message)
+	_apply_town_state(message.get("town", {}))
 	_seed_local_authority()
+	_sync_local_skills()
 	# Every snapshot generated after this world state has a newer sequence.
 	_tracker.seed(latest_world_state_seq)
 	world_state_applied.emit(message)
 	presence_changed.emit(presence.teammates(actor_registry))
 
 
+## Reliable town timeline transition. The same versioned body also rides in
+## `world_state` and every snapshot, so a late join or reconnect never has to
+## wait for the next clear event.
+func _handle_town_state(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var payload := message.duplicate(true)
+	payload.erase("t")
+	payload.erase("ch")
+	_apply_town_state(payload)
+
+
+func _apply_town_state(value: Variant) -> void:
+	if typeof(value) != TYPE_DICTIONARY:
+		return
+	var state_body: Dictionary = value
+	if state_body.is_empty():
+		return
+	if int(state_body.get("version", -1)) != NetProtocol.TOWN_STATE_VERSION:
+		return
+	var phase := String(state_body.get("phase", ""))
+	if phase not in NetProtocol.TOWN_PHASES:
+		return
+	if typeof(state_body.get("enemies")) != TYPE_ARRAY:
+		return
+	latest_town_state = state_body.duplicate(true)
+	_town_state_received_ms = Time.get_ticks_msec()
+	town_states_applied += 1
+	town_state_received.emit(latest_town_state.duplicate(true))
+
+
+func get_town_state() -> Dictionary:
+	return latest_town_state.duplicate(true)
+
+
+func is_town_countdown() -> bool:
+	return String(latest_town_state.get("phase", "")) == NetProtocol.TOWN_PHASE_COUNTDOWN
+
+
+## Remaining countdown derived from the absolute deadline in the newest town
+## snapshot plus local time elapsed since it arrived. A reconnect reads the same
+## deadline, so this never restarts at sixty.
+func get_town_countdown_ms() -> int:
+	if not is_town_countdown():
+		return 0
+	var remaining_at_arrival := (
+		int(latest_town_state.get("respawn_at_ms", 0))
+		- int(latest_town_state.get("server_now_ms", 0))
+	)
+	var elapsed := maxi(0, Time.get_ticks_msec() - _town_state_received_ms)
+	return maxi(0, remaining_at_arrival - elapsed)
+
+
+func _handle_content_state(message: Dictionary) -> void:
+	var notice := message.duplicate(true)
+	notice.erase("t")
+	notice.erase("ch")
+	var state := String(notice.get("state", ""))
+	if state != "active":
+		content_last_error = String(notice.get("code", state))
+	content_status_received.emit(notice)
+
+
+func _handle_content_offer(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var version := String(message.get("version", ""))
+	if version.is_empty():
+		return
+	content_offers_received += 1
+	var chunk_count := maxi(0, int(message.get("chunks", 0)))
+	_content_offer = {
+		"version": version,
+		"fingerprint": String(message.get("fingerprint", "")),
+		"chunks": chunk_count,
+		"total_bytes": int(message.get("total_bytes", 0)),
+		"reason": String(message.get("reason", "")),
+	}
+	_content_chunks = []
+	_content_chunks.resize(chunk_count)
+	_content_chunks_received = 0
+	content_offer_received.emit(_content_offer.duplicate(true))
+	if chunk_count == 0:
+		_stage_offered_content()
+
+
+func _handle_content_chunk(message: Dictionary) -> void:
+	if state != State.JOINED or _content_offer.is_empty():
+		return
+	if String(message.get("version", "")) != String(_content_offer.get("version", "")):
+		return
+	var index := int(message.get("index", -1))
+	var chunk_count := int(_content_offer.get("chunks", 0))
+	if index < 0 or index >= chunk_count:
+		return
+	if _content_chunks[index] == null or String(_content_chunks[index]).is_empty():
+		_content_chunks_received += 1
+	_content_chunks[index] = String(message.get("data", ""))
+	if _content_chunks_received >= chunk_count:
+		_stage_offered_content()
+
+
+## Validates the received bytes, installs them in the client cache, and stages
+## the resulting pack. Nothing becomes live until `content_activate` arrives.
+func _stage_offered_content() -> void:
+	var offer := _content_offer.duplicate(true)
+	_content_offer = {}
+	var version := String(offer.get("version", ""))
+	var fingerprint := String(offer.get("fingerprint", ""))
+	var chunks := _content_chunks.duplicate()
+	_content_chunks = []
+	_content_chunks_received = 0
+
+	var decoded := ContentPackBundle.decode_chunks(chunks)
+	if not bool(decoded.get("ok", false)):
+		_content_failed(version, fingerprint, "content_invalid", String(decoded.get("error", "")))
+		return
+	var manifest_text := String(decoded.get("manifest_text", ""))
+	var files: Array = decoded.get("files", [])
+	var actual := ContentPackBundle.fingerprint(manifest_text, files)
+	if actual != fingerprint:
+		_content_failed(
+			version, fingerprint, "content_fingerprint_mismatch",
+			"received pack fingerprint does not match the server advertisement"
+		)
+		return
+	content_manifest_bytes = manifest_text.to_utf8_buffer().size()
+	var installed := ContentPackBundle.install(
+		version, fingerprint, manifest_text, files, content_cache_root
+	)
+	if not bool(installed.get("ok", false)):
+		_content_failed(version, fingerprint, "content_install_failed", String(installed.get("error", "")))
+		return
+	var staged := content_store.stage(
+		String(installed.get("manifest_path", "")),
+		NetProtocol.PROTOCOL_VERSION,
+		ContentRegistry.CURRENT_CONTENT_SCHEMA_VERSION,
+		ResourceLoader.CACHE_MODE_IGNORE
+	)
+	if staged == null:
+		_content_failed(version, fingerprint, "content_invalid", "staging returned no result")
+		return
+	if not staged.is_staged() or staged.registry == null:
+		var code := "content_incompatible" if staged.is_incompatible() else "content_invalid"
+		_content_failed(version, fingerprint, code, staged.error_text())
+		return
+	if String(staged.registry.content_version) != version:
+		_content_failed(
+			version, fingerprint, "content_version_mismatch",
+			"installed pack reports '%s'" % String(staged.registry.content_version)
+		)
+		return
+	_pending_content = {
+		"version": version,
+		"fingerprint": fingerprint,
+		"staged": staged,
+	}
+	content_last_error = ""
+	_send_content_ready(version, fingerprint, true)
+	content_staged.emit(version, true, "")
+
+
+func _content_failed(version: String, fingerprint: String, code: String, message: String) -> void:
+	_pending_content = {}
+	content_last_error = code
+	_send_content_ready(version, fingerprint, false, code, message)
+	content_staged.emit(version, false, code)
+
+
+func _send_content_ready(
+	version: String, fingerprint: String, ok: bool, code: String = "", message: String = ""
+) -> void:
+	content_ready_sent += 1
+	_send_content_message(NetProtocol.content_ready(version, fingerprint, ok, code, message))
+
+
+## Publishes the staged pack at the shared boundary. The server sends this
+## reliable instruction before its next snapshot, so the client's HUD mirror and
+## prediction use the same rules as the actor records that follow.
+func _handle_content_activate(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var version := String(message.get("version", ""))
+	var fingerprint := String(message.get("fingerprint", ""))
+	if version == content_version and fingerprint == content_fingerprint:
+		_send_content_message(NetProtocol.content_ack(version, fingerprint))
+		return
+	if _pending_content.is_empty() \
+			or String(_pending_content.get("version", "")) != version \
+			or String(_pending_content.get("fingerprint", "")) != fingerprint:
+		content_last_error = "content_activate_without_staged_pack"
+		_request_content()
+		return
+	var staged: Variant = _pending_content.get("staged")
+	_pending_content = {}
+	if staged == null or not content_store.activate(staged):
+		content_last_error = "content_activate_failed"
+		_request_content()
+		return
+	content = content_store.active
+	content_version = version
+	content_fingerprint = fingerprint
+	content_activations += 1
+	content_versions.append(version)
+	content_last_error = ""
+	_apply_client_content(content)
+	_send_content_message(NetProtocol.content_ack(version, fingerprint))
+	content_applied.emit(version, fingerprint)
+
+
+## Reuses the same live player tunables the server just rebound. Prediction
+## integrates with the new walk/sprint/acceleration values immediately; the next
+## authoritative snapshot corrects any in-flight command exactly as before.
+func _apply_client_content(registry: ContentRegistry) -> void:
+	if registry == null:
+		return
+	var tunables: PlayerTunables = registry.get_player_tunables("player_default")
+	if tunables == null:
+		return
+	prediction.walk_speed = tunables.walk_speed
+	prediction.sprint_speed = tunables.sprint_speed
+	prediction.acceleration = tunables.acceleration
+
+
+func _request_content() -> void:
+	if not sync_content or _peer == null or _closing:
+		return
+	_content_request_sent = true
+	_send_content_message(NetProtocol.content_request())
+
+
+func _send_content_message(message: Dictionary) -> void:
+	if _peer == null or _peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return
+	_peer.send_text(NetProtocol.encode(message))
+
+
 func _handle_actor_event(message: Dictionary) -> void:
 	if state != State.JOINED:
 		return
 	actor_registry.apply_event(message)
+	projectiles.apply_actor_event(message, Time.get_ticks_msec())
 	actor_event_received.emit(message)
 	match String(message.get("event", "")):
 		"spawn":
@@ -409,17 +942,114 @@ func _handle_actor_event(message: Dictionary) -> void:
 func _handle_combat_event(message: Dictionary) -> void:
 	if state != State.JOINED:
 		return
+	var event := String(message.get("event", ""))
+	if event == "storm":
+		if storm_aim.apply_storm_event(message, Time.get_ticks_msec()):
+			storm_events_applied += 1
+			last_storm_event = message.duplicate(true)
+			combat_event_received.emit(message)
+			storm_event_received.emit(message)
+		return
+	if event == "storm_tick":
+		storm_tick_events_applied += 1
+		last_storm_tick = message.duplicate(true)
+		combat_event_received.emit(message)
+		storm_tick_received.emit(message)
+		return
+	# Projectile launches are tracked by the tracer model, not the melee combat
+	# mirror. They are still reliable combat events within protocol 1.
+	if event == "projectile":
+		var previous_feedback := projectiles.last_hit_feedback.duplicate(true)
+		var applied := projectiles.apply_projectile_event(
+			message, Time.get_ticks_msec()
+		)
+		if not applied:
+			return
+		combat_event_received.emit(message)
+		projectile_event_received.emit(message)
+		if projectiles.last_hit_feedback != previous_feedback:
+			projectile_feedback_changed.emit(projectiles.last_hit_feedback.duplicate(true))
+		return
+	var previous_feedback := projectiles.last_hit_feedback.duplicate(true)
+	projectiles.observe_combat_event(message, Time.get_ticks_msec())
+	if projectiles.last_hit_feedback != previous_feedback:
+		projectile_feedback_changed.emit(projectiles.last_hit_feedback.duplicate(true))
 	var applied := combat.apply_event(message, Time.get_ticks_msec())
 	if not applied:
 		return
 	combat_event_received.emit(message)
-	match String(message.get("event", "")):
+	match event:
 		"swing":
 			combat_swing_received.emit(message)
 		"damage":
 			combat_damage_received.emit(message)
 		"death":
 			combat_death_received.emit(message)
+
+
+## Reliable temporary-death menu. Only the dying connection receives this; the
+## local actor has already been removed by the reliable despawn that precedes it.
+func _handle_player_death(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	var death_id := int(message.get("death_id", 0))
+	if death_id > 0 and death_id <= int(death_event.get("death_id", 0)):
+		return
+	death_events_applied += 1
+	death_event = message.duplicate(true)
+	awaiting_respawn = bool(message.get("can_respawn", true))
+	prediction.reset(Vector3.ZERO)
+	player_death_received.emit(message)
+
+
+## Reliable result of a temporary respawn. The server chooses placement and a
+## fresh stable actor, then sends a full world state so the actor set rebuilds.
+func _handle_player_respawned(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	if bool(message.get("ok", false)):
+		respawn_events_applied += 1
+		awaiting_respawn = false
+		death_event = {}
+		var actor_id := int(message.get("actor_id", -1))
+		var slot := int(message.get("slot", -1))
+		var identity: Variant = message.get("character", {})
+		if typeof(identity) == TYPE_DICTIONARY and not (identity as Dictionary).is_empty():
+			character = (identity as Dictionary).duplicate(true)
+		var name := str(character.get("name", client_name))
+		if name.is_empty():
+			name = client_name
+		welcome["actor_id"] = actor_id
+		welcome["slot"] = slot
+		presence.bind_local(actor_id, slot, name)
+		prediction.reset(_vector_from_array(message.get("position", [])))
+		combat.reset(actor_id)
+		projectiles.reset(actor_id)
+		projectiles.set_registry(actor_registry)
+		skills.reset(actor_id)
+		storm_aim.reset(actor_id)
+		storm_events_applied = 0
+		storm_tick_events_applied = 0
+		last_storm_event = {}
+		last_storm_tick = {}
+	player_respawned.emit(message)
+
+
+## Requests the server-owned temporary respawn after a death menu.
+func request_respawn() -> Error:
+	if _peer == null or state != State.JOINED or _closing:
+		return ERR_UNCONFIGURED
+	return _peer.send_text(NetProtocol.encode({
+		"t": "respawn",
+		"ch": NetProtocol.CHANNEL_RELIABLE,
+	}))
+
+
+func _vector_from_array(value: Variant) -> Vector3:
+	if typeof(value) != TYPE_ARRAY or (value as Array).size() != 3:
+		return Vector3.ZERO
+	var values: Array = value
+	return Vector3(float(values[0]), float(values[1]), float(values[2]))
 
 
 ## Asks the server to persist the local character now. The reply arrives on the
@@ -462,6 +1092,12 @@ func _handle_character_switch_result(message: Dictionary) -> void:
 		)
 		prediction.reset(Vector3.ZERO)
 		combat.reset(int(message.get("actor_id", -1)))
+		projectiles.reset(int(message.get("actor_id", -1)))
+		projectiles.set_registry(actor_registry)
+		skills.reset(int(message.get("actor_id", -1)))
+		storm_aim.reset(int(message.get("actor_id", -1)))
+		awaiting_respawn = false
+		death_event = {}
 	character_switched.emit(message)
 
 
@@ -479,6 +1115,17 @@ func get_actor(actor_id: int) -> ClientActorRegistry.Actor:
 
 func get_interpolation(actor_id: int, now_ms: int = -1) -> Dictionary:
 	return actor_registry.get_interpolation(actor_id, now_ms)
+
+
+## Smooth tracer state for one authoritative arrow actor.
+func get_projectile_tracer(actor_id: int, now_ms: int = -1) -> Dictionary:
+	return projectiles.get_tracer_state(actor_id, now_ms)
+
+
+## Unresolved local launches, rendered as short-lived presentation tracers until
+## the reliable server launch confirms or replaces them.
+func get_predicted_tracers(now_ms: int = -1) -> Array[Dictionary]:
+	return projectiles.predicted_tracer_states(now_ms)
 
 
 func _tick_input(delta: float) -> void:
@@ -502,6 +1149,12 @@ func _send_input() -> Error:
 	_client_tick += maxi(1, NetProtocol.SIMULATION_HZ / NetProtocol.INPUT_HZ)
 	var sampled := _sample_command()
 	var buttons := int(sampled["buttons"])
+	# Escape/UI cancellation asks the server-side storm aim to cancel through
+	# the same skill edge the server already understands. The client cancels
+	# its local marker immediately; this one-shot bit keeps both sides aligned.
+	if _pending_storm_cancel_slot >= 0:
+		buttons |= NetProtocol.INPUT_BUTTON_SKILL_1 << _pending_storm_cancel_slot
+		_pending_storm_cancel_slot = -1
 	var pressed := buttons & ~_last_buttons
 	_last_buttons = buttons
 	var command := NetProtocol.input_command(
@@ -514,14 +1167,25 @@ func _send_input() -> Error:
 	# Local presentation reacts to the button edge immediately. The server
 	# still owns the swing, hit, damage, cooldown, and death; this only keeps
 	# the local animation from waiting for a round trip.
-	if pressed & NetProtocol.INPUT_BUTTON_ATTACK:
-		combat.begin_local_swing("light")
-	elif pressed & (
-		NetProtocol.INPUT_BUTTON_SKILL_1 | NetProtocol.INPUT_BUTTON_SKILL_2
-		| NetProtocol.INPUT_BUTTON_SKILL_3 | NetProtocol.INPUT_BUTTON_SKILL_4
-		| NetProtocol.INPUT_BUTTON_SKILL_5
-	):
-		combat.begin_local_swing("skill")
+	var now := Time.get_ticks_msec()
+	var local_actor := actor_registry.get_actor(presence.local_actor_id)
+	if storm_aim.is_aiming():
+		storm_aim.update(local_actor, sampled.get("look", Vector2.ZERO), now)
+		if pressed & (NetProtocol.INPUT_BUTTON_JUMP | NetProtocol.INPUT_BUTTON_DODGE):
+			storm_aim.cancel()
+	var skill_slot := _pressed_skill_slot(pressed)
+	if skill_slot >= 0:
+		_handle_local_skill_press(skill_slot, sampled.get("look", Vector2.ZERO), local_actor, now)
+	elif pressed & NetProtocol.INPUT_BUTTON_ATTACK:
+		if storm_aim.is_aiming():
+			var placed := storm_aim.predict_place(now)
+			if not placed.is_empty():
+				skills.predict_skill(storm_aim.slot, now)
+				combat.begin_local_swing("skill", storm_aim.slot, now)
+			storm_aim.cancel()
+		else:
+			combat.begin_local_swing("light")
+			_predict_local_projectile(sampled.get("look", Vector2.ZERO))
 	_recent_commands.push_front(command)
 	while _recent_commands.size() > NetProtocol.INPUT_REDUNDANCY:
 		_recent_commands.pop_back()
@@ -535,6 +1199,117 @@ func _send_input() -> Error:
 
 	_queue_or_send(NetProtocol.input_message(_recent_commands))
 	return OK
+
+
+func _pressed_skill_slot(pressed: int) -> int:
+	for slot in range(5):
+		if pressed & (NetProtocol.INPUT_BUTTON_SKILL_1 << slot):
+			return slot
+	return -1
+
+
+## One skill edge. Storm aiming starts locally and stays responsive; every other
+## skill records a presentation cooldown that the authoritative record corrects.
+## The server still decides whether anything is cast.
+func _handle_local_skill_press(
+	slot: int, look: Vector2, actor: ClientActorRegistry.Actor, now_ms: int
+) -> void:
+	if storm_aim.is_aiming() and storm_aim.slot != slot and skills.is_ready(slot, now_ms):
+		# The authoritative skill flow cancels storm aim when another ready
+		# skill starts. Mirror that immediately so the local marker does not
+		# linger for a round trip.
+		storm_aim.cancel()
+	var entry := skills.skill(slot)
+	if entry.is_empty():
+		skills.predict_skill(slot, now_ms)
+		combat.begin_local_swing("skill", slot, now_ms)
+		return
+	if int(entry.get("behavior", -1)) == ClientSkills.BEHAVIOR_STORM:
+		if storm_aim.is_aiming() and storm_aim.slot == slot:
+			storm_aim.cancel()
+			return
+		if not skills.is_ready(slot, now_ms):
+			skills.predict_skill(slot, now_ms)
+			return
+		storm_aim.start(slot, entry)
+		storm_aim.update(actor, look, now_ms)
+		combat.begin_local_swing("skill", slot, now_ms)
+		return
+	if not skills.is_ready(slot, now_ms):
+		skills.predict_skill(slot, now_ms)
+		return
+	skills.predict_skill(slot, now_ms)
+	combat.begin_local_swing("skill", slot, now_ms)
+
+
+## Mirrors the authoritative cooldown/charge record and cancels a local storm
+## aim that the server says can no longer be cast.
+func _sync_local_skills() -> void:
+	var actor := actor_registry.get_actor(presence.local_actor_id)
+	if actor != null:
+		skills.apply_actor(actor, Time.get_ticks_msec())
+	var now := Time.get_ticks_msec()
+	if storm_aim.is_aiming() and not skills.is_ready(storm_aim.slot, now):
+		storm_aim.cancel()
+		return
+	# If the server never entered storm aiming (for example a cooldown gate that
+	# the local mirror had not yet observed), drop the local marker instead of
+	# leaving a prediction on screen forever.
+	if storm_aim.is_aiming() and actor != null and actor.cast.is_empty() \
+		and now - storm_aim.started_ms > 600:
+		storm_aim.cancel()
+
+
+## Local aiming marker and predicted zones for presentation.
+func get_storm_aim_state() -> Dictionary:
+	var state := storm_aim.get_state()
+	state["predicted"] = storm_aim.predicted_zones(Time.get_ticks_msec())
+	return state
+
+
+func get_predicted_storms(now_ms: int = -1) -> Array[Dictionary]:
+	return storm_aim.predicted_zones(now_ms)
+
+
+## Cancels storm aiming locally and asks the server to cancel through one skill
+## edge on the next command. Without this, a client-side Escape would leave the
+## authoritative aim active.
+func cancel_storm_aim() -> void:
+	if not storm_aim.is_aiming():
+		return
+	_pending_storm_cancel_slot = storm_aim.slot
+	storm_aim.cancel()
+
+
+## Presentation-only local arrow prediction. It starts a tracer and a best-effort
+## reticle hit the same frame the attack edge is sampled; the reliable server
+## launch and damage/despawn events confirm or correct both. No hit or damage is
+## ever sent: the command stream remains pure intent.
+func _predict_local_projectile(look: Vector2) -> void:
+	if presence.local_actor_id <= 0:
+		return
+	var actor := actor_registry.get_actor(presence.local_actor_id)
+	if actor == null or actor.weapon_id != "bow":
+		return
+	var yaw := float(look.x)
+	var pitch := float(look.y)
+	var direction := Vector3(
+		-sin(yaw) * cos(pitch),
+		sin(pitch),
+		-cos(yaw) * cos(pitch)
+	).normalized()
+	var origin := actor.position + Vector3.UP * 1.1
+	var target := projectiles.predict_local_target(
+		origin, direction, presence.local_actor_id
+	)
+	projectiles.begin_local_shot(
+		origin,
+		direction,
+		"bow",
+		ClientProjectiles.DEFAULT_ARROW_SPEED,
+		Time.get_ticks_msec(),
+		target
+	)
 
 
 func _sample_command() -> Dictionary:
@@ -651,6 +1426,7 @@ func _fail_handshake(code: String, message: String) -> void:
 		return
 	rejection_code = code
 	rejection_message = message
+	rejection = {"code": code, "message": message}
 	rejected.emit(code, message)
 	close(NetProtocol.CLOSE_POLICY, code)
 
@@ -678,18 +1454,34 @@ func describe() -> Dictionary:
 		"latest_snapshot_seq": latest_snapshot_seq,
 		"world_states_applied": actor_registry.world_states_applied,
 		"latest_world_state_seq": latest_world_state_seq,
+		"town_phase": str(latest_town_state.get("phase", "")),
+		"town_respawn_at_ms": int(latest_town_state.get("respawn_at_ms", 0)),
+		"town_countdown_ms": get_town_countdown_ms(),
+		"town_states_applied": town_states_applied,
 		"actor_id": int(welcome.get("actor_id", -1)),
 		"actors": actor_registry.count(),
 		"duplicate_records": actor_registry.duplicate_records,
 		"missing_removals": actor_registry.missing_removals,
 		"stale_snapshots": actor_registry.stale_snapshots,
 		"reuse_violations": actor_registry.reuse_violations,
+		"rejoin_spawns": actor_registry.rejoin_spawns,
 		"inputs_sent": inputs_sent,
 		"inputs_queued": inputs_queued,
 		"teammates": presence.teammates(actor_registry).size(),
 		"prediction": prediction.get_state(Time.get_ticks_msec()),
 		"combat": combat.describe(),
+		"projectiles": projectiles.describe(),
+		"skills": skills.describe(),
+		"storm_aim": storm_aim.describe(),
+		"storm_events_applied": storm_events_applied,
+		"storm_tick_events_applied": storm_tick_events_applied,
+		"death_events_applied": death_events_applied,
+		"respawn_events_applied": respawn_events_applied,
+		"awaiting_respawn": awaiting_respawn,
+		"death_cause": str(death_event.get("cause", "")),
 		"rejection": rejection_code,
 		"character_id": character_id,
 		"character_name": str(character.get("name", "")),
+		"has_reconnect_token": not reconnect_token.is_empty(),
+		"reconnect_grace_ms": reconnect_grace_ms,
 	}

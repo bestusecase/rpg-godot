@@ -27,6 +27,7 @@ const STATE_KEYS := [
 	"dodge_charges",
 	"dodge_recharge_at_ms",
 	"dodge_cooldown_at_ms",
+	"last_combat_at_ms",
 	"deaths",
 	"played_seconds",
 ]
@@ -58,6 +59,14 @@ func switch_character(
 
 ## Saves final state and releases the online lease.
 func leave(_run_token: String, _state: Dictionary) -> Dictionary:
+	return _unimplemented()
+
+
+## Permanently removes the online character and writes exactly one public
+## dead-archive record. This is the only path that archives a death; leave and
+## manual roster deletion never do. A retry after a lost response is idempotent
+## through `character_id`.
+func death(_run_token: String, _character_id: int) -> Dictionary:
 	return _unimplemented()
 
 
@@ -109,6 +118,7 @@ static func whitelist_state(state: Dictionary) -> Dictionary:
 	cleaned["dodge_charges"] = clampi(int(state.get("dodge_charges", 0)), 0, 64)
 	cleaned["dodge_recharge_at_ms"] = maxi(0, int(state.get("dodge_recharge_at_ms", 0)))
 	cleaned["dodge_cooldown_at_ms"] = maxi(0, int(state.get("dodge_cooldown_at_ms", 0)))
+	cleaned["last_combat_at_ms"] = maxi(0, int(state.get("last_combat_at_ms", 0)))
 	cleaned["deaths"] = maxi(0, int(state.get("deaths", 0)))
 	cleaned["played_seconds"] = maxf(0.0, float(state.get("played_seconds", 0.0)))
 	return cleaned

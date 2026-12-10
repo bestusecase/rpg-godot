@@ -38,6 +38,10 @@ func _run() -> void:
 	_test_prediction_reconciliation()
 	_test_presence_model()
 	_test_character_protocol()
+	_test_reconnect_protocol()
+	_test_town_protocol()
+	_test_content_protocol()
+	_test_structured_logging()
 
 
 func _test_rate_targets() -> void:
@@ -90,6 +94,60 @@ func _test_hello_versions() -> void:
 	_check(
 		NetProtocol.verify_hello({"t": "input"}) == "handshake_required",
 		"character entry requires the handshake first"
+	)
+
+	# The pre-entry compatibility matrix. Each rejection carries a stable
+	# update-required reason and the required/allowed versions the launcher
+	# explains; the old specific codes stay for protocol-1 compatibility.
+	var current := good.duplicate()
+	current["content_sync"] = true
+	current["content_schema"] = 1
+	current["content_version"] = "1.8.0"
+	var current_result := NetProtocol.evaluate_hello(current, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0")
+	_check(bool(current_result.get("ok", false)), "the current client passes the full compatibility gate")
+
+	var too_old := current.duplicate()
+	too_old["protocol"] = 0
+	var old_result := NetProtocol.evaluate_hello(too_old, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0")
+	_check(old_result.get("code", "") == "incompatible_protocol", "a too-old protocol is rejected")
+	_check(old_result.get("reason", "") == "client_too_old", "the too-old reason is stable")
+	_check(
+		bool(old_result.get("extra", {}).get("update_required", false)),
+		"a too-old client is told an update is required"
+	)
+	_check(
+		int(old_result.get("extra", {}).get("required_protocol", 0)) == 1,
+		"the rejection names the required protocol"
+	)
+
+	var too_new := current.duplicate()
+	too_new["protocol"] = 2
+	var new_result := NetProtocol.evaluate_hello(too_new, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0")
+	_check(new_result.get("code", "") == "incompatible_protocol", "a too-new protocol is rejected")
+	_check(new_result.get("reason", "") == "client_too_new", "the too-new reason is stable")
+
+	var bad_schema := current.duplicate()
+	bad_schema["content_schema"] = 2
+	var content_result := NetProtocol.evaluate_hello(
+		bad_schema, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0"
+	)
+	_check(content_result.get("code", "") == "incompatible_content", "an incompatible content schema is rejected")
+	_check(content_result.get("reason", "") == "content_schema_mismatch", "the content reason is stable")
+	_check(
+		int(content_result.get("extra", {}).get("required_content_schema", 0)) == 1,
+		"the rejection names the required content schema"
+	)
+
+	var stale_unsynced := current.duplicate()
+	stale_unsynced["content_sync"] = false
+	stale_unsynced["content_version"] = "1.7.0"
+	var stale_result := NetProtocol.evaluate_hello(
+		stale_unsynced, 1, NetProtocol.BUILD_VERSION, 1, "1.8.0"
+	)
+	_check(
+		stale_result.get("code", "") == "incompatible_content"
+			and stale_result.get("reason", "") == "content_version_mismatch",
+		"a non-syncing stale content version is rejected"
 	)
 
 
@@ -201,6 +259,30 @@ func _test_actor_registry() -> void:
 	_check(third.actor_id == 3, "despawned actor IDs are never reused")
 	_check(registry.last_issued_id() == 3, "the registry reports the last issued ID")
 
+	# Reconnect grace reserves the exact identity for the same logical actor.
+	var released := registry.release_for_reconnect(third.actor_id)
+	_check(released != null, "a disconnect can release an actor for reconnect")
+	_check(
+		registry.has_reconnect_reservation(third.actor_id)
+			and not registry.has_actor(third.actor_id),
+		"a reserved ID is inactive but still owned by its character"
+	)
+	var next := registry.register(NetProtocol.ACTOR_KIND_STORM, ArrowStorm.new())
+	_check(next.actor_id == 4, "a reserved ID is never handed to a different actor")
+	var restored := registry.reattach(
+		third.actor_id, NetProtocol.ACTOR_KIND_STORM, third.node
+	)
+	_check(
+		restored != null and restored.actor_id == third.actor_id,
+		"reattach restores the reserved identity"
+	)
+	_check(
+		not registry.has_reconnect_reservation(third.actor_id),
+		"reattaching consumes the reservation"
+	)
+	registry.unregister(third.actor_id)
+	next.node.free()
+
 	_check(NetProtocol.validate_actor_record({}) != "", "records without actor_id are rejected")
 	var node_named := record.duplicate(true)
 	node_named["name"] = "PlazaGrunt1"
@@ -301,13 +383,28 @@ func _test_client_actor_registry() -> void:
 		1, "player", "player_default", Vector3.ZERO, Vector3.ZERO, true, "normal", 100.0, 100.0
 	)
 	var enemy := NetProtocol.actor(
-		2, "enemy", "grunt", Vector3(5.0, 0.0, 0.0), Vector3.ZERO, true, "idle", 80.0, 80.0
+		2, "enemy", "grunt", Vector3(5.0, 0.0, 0.0), Vector3.ZERO, true, "stun", 80.0, 80.0,
+		{"status": {
+			"weakness_ms": 4200,
+			"stun_ms": 600,
+			"knockback": [9.0, 0.0, 0.0],
+			"carried": false,
+			"carrier": 1,
+		}}
 	)
 	registry.apply_world_state({"seq": 10, "actors": [player, enemy]}, 1000)
 	_check(registry.count() == 2, "world state builds the client actor set")
 	_check(registry.world_states_applied == 1, "world state applies are counted")
 	_check(registry.player_actor_ids() == [1], "client registry exposes actor IDs by kind")
 	_check(registry.count_kind("enemy") == 1, "client registry counts enemies")
+	var status_actor := registry.get_actor(2)
+	_check(
+		status_actor != null
+			and int(status_actor.status.get("weakness_ms", 0)) == 4200
+			and int(status_actor.status.get("stun_ms", 0)) == 600
+			and int(status_actor.status.get("carrier", -1)) == 1,
+		"the client mirrors authoritative weakness, stun, and carrier status"
+	)
 
 	_check(
 		registry.apply_snapshot({"seq": 11, "actors": [player, player, enemy]}, 1010),
@@ -446,6 +543,13 @@ func _test_input_commands() -> void:
 		NetProtocol.validate_input_command(with_position, 6, 400) == "untrusted_position",
 		"a client-supplied position is rejected"
 	)
+	for outcome_key in ["carry", "carried", "carrier", "stun_time", "knockback", "weakness"]:
+		var with_outcome := command.duplicate(true)
+		with_outcome[outcome_key] = 1
+		_check(
+			NetProtocol.validate_input_command(with_outcome, 6, 400) == "untrusted_outcome",
+			"a client-supplied %s field is rejected" % outcome_key
+		)
 	var fast := NetProtocol.input_command(
 		8, 420, Vector2(8.0, 8.0), Vector2.ZERO, 0
 	)
@@ -703,6 +807,30 @@ func _test_character_protocol() -> void:
 		"a rejected switch reports ok false"
 	)
 
+	var death := NetProtocol.player_death(3, 21, 0, "harbour", {
+		"id": 7, "name": "Ayla", "body_color": "#aabbcc",
+	}, false, false, true)
+	_check(death["t"] == "player_death", "permanent death menus use their own message type")
+	_check(death["ch"] == NetProtocol.CHANNEL_RELIABLE, "permanent death menus are reliable")
+	_check(death["death_id"] == 3 and death["cause"] == "harbour", "the death menu carries id and cause")
+	_check(not death["can_respawn"], "the permanent death menu offers no respawn")
+	_check(not death["can_switch"], "the permanent death menu sends the player to the character menu")
+	_check(death["archived"], "the death menu reports the archive transaction")
+	_check(
+		NetProtocol.player_death(4, 21, 0, "not_a_cause")["cause"] == "combat",
+		"an unknown death cause falls back to combat"
+	)
+	var respawned := NetProtocol.player_respawned(
+		true, 25, 0, Vector3(1.0, 2.0, 3.0), {"id": 7, "name": "Ayla"}
+	)
+	_check(respawned["t"] == "player_respawned", "respawn replies use their own message type")
+	_check(respawned["ok"] and respawned["actor_id"] == 25, "a respawn reports its fresh stable actor")
+	_check(respawned["position"] == [1.0, 2.0, 3.0], "a respawn reports the server placement")
+	_check(
+		NetProtocol.player_respawned(false, -1, -1, Vector3.ZERO, {}, "not_dead", "alive")["ok"] == false,
+		"a rejected respawn reports ok false and a stable code"
+	)
+
 	var cleaned := CharacterStore.whitelist_state({
 		"health": 55.0,
 		"position": [1.0, 2.0, 3.0],
@@ -721,6 +849,166 @@ func _test_character_protocol() -> void:
 	_check(cleaned["dodge_charges"] == 64, "dodge charges are clamped to the documented maximum")
 	for transient in ["combo_index", "animation", "input_buffer"]:
 		_check(not cleaned.has(transient), "transient '%s' never crosses the persistence seam" % transient)
+
+
+## Ephemeral reconnect capability and reserved-identity resume (#89). The
+## protocol stays additive within version 1.
+func _test_reconnect_protocol() -> void:
+	_check(NetProtocol.RECONNECT_GRACE_MS == 10_000, "the reconnect grace contract is ten seconds")
+	var token := NetProtocol.generate_reconnect_token()
+	_check(token.length() == 64, "a reconnect token carries 256 bits as hex")
+	_check(
+		NetProtocol.generate_reconnect_token() != token,
+		"each reconnect token is fresh"
+	)
+	var hashed := NetProtocol.hash_reconnect_token(token)
+	_check(hashed.length() == 64 and hashed != token, "only a SHA-256 hash is stored for the token")
+
+	var welcome := NetProtocol.welcome(0, 9, 21, {}, token)
+	_check(welcome["reconnect_token"] == token, "welcome carries the owner's reconnect token")
+	_check(
+		int(welcome["reconnect_grace_ms"]) == NetProtocol.RECONNECT_GRACE_MS,
+		"welcome advertises the grace window"
+	)
+	_check(
+		not NetProtocol.welcome(0, 9, 21).has("reconnect_token"),
+		"a welcome without a session omits the reconnect token"
+	)
+
+	var record := NetProtocol.actor(
+		1, NetProtocol.ACTOR_KIND_PLAYER, "player_default",
+		Vector3.ZERO, Vector3.ZERO, true, "normal", 100.0, 100.0
+	)
+	var rejoin := NetProtocol.actor_event("spawn", record, true)
+	_check(rejoin["event"] == "spawn" and bool(rejoin["rejoin"]), "a rejoin spawn is marked")
+	_check(
+		not NetProtocol.actor_event("spawn", record).has("rejoin"),
+		"an ordinary spawn stays unchanged"
+	)
+
+	var registry := ClientActorRegistry.new(100)
+	registry.apply_event(NetProtocol.actor_event("spawn", record), 1000)
+	registry.apply_event(NetProtocol.actor_event("despawn", record), 1010)
+	registry.apply_event(NetProtocol.actor_event("spawn", record, true), 1020)
+	_check(registry.has_actor(1), "a rejoin spawn restores the reserved actor ID")
+	_check(registry.rejoin_spawns == 1, "a rejoin spawn is counted separately")
+	_check(registry.reuse_violations == 0, "a rejoin spawn is not a reuse violation")
+	registry.apply_event(NetProtocol.actor_event("despawn", record), 1030)
+	registry.apply_event(NetProtocol.actor_event("spawn", record), 1040)
+	_check(registry.reuse_violations == 1, "an unmarked old-ID spawn is still a reuse violation")
+	_check(not registry.has_actor(1), "an unmarked reuse is not resurrected")
+
+
+## Versioned shared town state (#90). The clear deadline and authored enemy
+## slots are additive within protocol 1 and ride both in full world state and
+## frequent snapshots.
+func _test_town_protocol() -> void:
+	var slot := NetProtocol.town_enemy_slot(
+		3, "archer", Vector3(1.0, 2.0, 3.0), true, 42, Vector3(4.0, 5.0, 6.0)
+	)
+	_check(slot["slot"] == 3 and slot["content_id"] == "archer", "town slots carry stable index and content ID")
+	_check(slot["post"] == [1.0, 2.0, 3.0], "town slots round-trip the authored post")
+	_check(slot["alive"] and slot["actor_id"] == 42, "live town slots carry the stable actor ID")
+	_check(slot["pos"] == [4.0, 5.0, 6.0], "live town slots carry the authoritative position")
+	_check(
+		not NetProtocol.town_enemy_slot(0, "grunt", Vector3.ZERO, false).has("actor_id"),
+		"dead town slots omit the actor ID"
+	)
+	_check(
+		not NetProtocol.town_enemy_slot(0, "grunt", Vector3.ZERO, false).has("pos"),
+		"dead town slots omit the live position"
+	)
+
+	var body := NetProtocol.town_snapshot(
+		NetProtocol.TOWN_PHASE_COUNTDOWN, 1_800_000, 1_740_000, [slot]
+	)
+	_check(body["version"] == NetProtocol.TOWN_STATE_VERSION, "town snapshots carry a version")
+	_check(body["phase"] == NetProtocol.TOWN_PHASE_COUNTDOWN, "town snapshots carry the clear phase")
+	_check(body["respawn_at_ms"] - body["server_now_ms"] == 60_000, "town snapshots carry the absolute deadline")
+	_check(body["enemies"].size() == 1, "town snapshots carry the enemy slots")
+
+	var transition := NetProtocol.town_state(body)
+	_check(transition["t"] == "town_state", "town transitions use their own message type")
+	_check(transition["ch"] == NetProtocol.CHANNEL_RELIABLE, "town transitions are reliable")
+	_check(transition["version"] == NetProtocol.TOWN_STATE_VERSION, "town transitions stay versioned")
+
+	var world := NetProtocol.world_state(9, 480, [], [], 0, true, body)
+	_check(world["town"]["respawn_at_ms"] == 1_800_000, "world state round-trips the clear deadline")
+	var snapshot := NetProtocol.snapshot(10, 481, [], 0, true, [], {}, body)
+	_check(snapshot["town"]["enemies"].size() == 1, "snapshots round-trip the enemy slots")
+	_check(
+		not NetProtocol.world_state(9, 480, [], [], 0, false).has("town"),
+		"a caller without town state keeps the old wire shape"
+	)
+	_check(
+		not NetProtocol.snapshot(10, 481, [], 0, false).has("town"),
+		"a snapshot without town state keeps the old wire shape"
+	)
+
+
+func _test_content_protocol() -> void:
+	var advertisement := NetProtocol.content_advertisement("1.9.0", "abc123", "deadbeef", 1)
+	var welcome := NetProtocol.welcome(0, 3, 42, {}, "", NetProtocol.RECONNECT_GRACE_MS, advertisement)
+	_check(welcome["content"]["version"] == "1.9.0", "welcome carries the active content version")
+	_check(welcome["content"]["fingerprint"] == "abc123", "welcome carries the manifest fingerprint")
+	_check(
+		not NetProtocol.welcome(0, 3, 42).has("content"),
+		"a caller without content keeps the old welcome shape"
+	)
+
+	var offer := NetProtocol.content_offer("1.9.0", "abc123", 4, 24000, "update")
+	_check(offer["t"] == "content_offer", "content offers use their own message type")
+	_check(offer["ch"] == NetProtocol.CHANNEL_RELIABLE, "content offers use the reliable channel")
+	_check(offer["chunks"] == 4, "content offers report the chunk count")
+	var chunk := NetProtocol.content_chunk("1.9.0", 2, "AAAA")
+	_check(chunk["index"] == 2, "content chunks carry their index")
+	_check(chunk["version"] == "1.9.0", "content chunks name the version")
+	var ready := NetProtocol.content_ready("1.9.0", "abc123", false, "content_incompatible", "no")
+	_check(ready["ok"] == false, "content ready carries the staging verdict")
+	_check(ready["code"] == "content_incompatible", "content ready carries a stable failure code")
+	var activate := NetProtocol.content_activate("1.9.0", "abc123", 4620)
+	_check(activate["tick"] == 4620, "content activation carries the shared tick")
+	var ack := NetProtocol.content_ack("1.9.0", "abc123")
+	_check(ack["fingerprint"] == "abc123", "content ack echoes the fingerprint")
+	_check(NetProtocol.content_request()["t"] == "content_request", "late joins can request content")
+
+	var decoded := NetProtocol.decode(NetProtocol.encode(offer))
+	_check(decoded.get("ok", false), "content messages round-trip through JSON")
+	_check(
+		decoded["message"]["fingerprint"] == "abc123",
+		"the content fingerprint survives the wire"
+	)
+
+
+func _test_structured_logging() -> void:
+	var line := StructuredLog.format_line("rpg-godot-server", "server_ready", {
+		"players": 0,
+		"session_token": "SESSION-SECRET",
+		"game_token": "GAME-SECRET",
+		"reconnect_token": "RECONNECT-SECRET",
+		"join_code": "JOIN-SECRET",
+		"authorization": "Bearer HEADER-SECRET",
+		"cookie": "COOKIE-SECRET",
+		"message": "password=PASSWORD-SECRET token=URL-SECRET",
+		"nested": {"api_key": "API-SECRET", "safe": "visible"},
+	})
+	var decoded: Variant = JSON.parse_string(line)
+	_check(typeof(decoded) == TYPE_DICTIONARY, "structured logs are one JSON object")
+	if typeof(decoded) != TYPE_DICTIONARY:
+		return
+	var record: Dictionary = decoded
+	_check(record.get("service", "") == "rpg-godot-server", "structured log names the service")
+	_check(record.get("event", "") == "server_ready", "structured log names the event")
+	_check(record.has("timestamp") and record.has("level"), "structured log carries time and level")
+	for secret in [
+		"SESSION-SECRET", "GAME-SECRET", "RECONNECT-SECRET", "JOIN-SECRET",
+		"HEADER-SECRET", "COOKIE-SECRET", "PASSWORD-SECRET", "URL-SECRET", "API-SECRET",
+	]:
+		_check(not line.contains(secret), "structured log redacts %s" % secret)
+	_check(
+		str(record.get("nested", {}).get("safe", "")) == "visible",
+		"structured log keeps non-secret nested fields"
+	)
 
 
 func _check(condition: bool, message: String) -> void:

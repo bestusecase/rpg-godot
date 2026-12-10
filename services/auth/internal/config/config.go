@@ -43,6 +43,7 @@ const (
 	envTLSKeyFile      = "AUTH_TLS_KEY_FILE"
 	envShutdownTimeout = "AUTH_SHUTDOWN_TIMEOUT"
 	envJoinCode        = "AUTH_JOIN_CODE"
+	envReleaseDir      = "AUTH_RELEASE_DIR"
 
 	minJoinCodeLength = 8
 	maxJoinCodeLength = 256
@@ -57,6 +58,7 @@ type Config struct {
 	TLSKeyFile      string
 	ShutdownTimeout time.Duration
 	JoinCode        string
+	ReleaseDir      string
 }
 
 // Overrides lets command-line flags win over environment variables. Empty
@@ -68,6 +70,12 @@ type Overrides struct {
 	TLSCertFile  string
 	TLSKeyFile   string
 	JoinCode     string
+	ReleaseDir   string
+	// DatabaseOnly resolves the database settings for a migration-only run.
+	// The process opens no listener, so the online join code and TLS files are
+	// not required; the code-deploy orchestrator uses this to migrate a
+	// stopped deployment before starting the new build.
+	DatabaseOnly bool
 }
 
 // TLSEnabled reports whether the service should serve HTTPS.
@@ -98,6 +106,10 @@ func Load(overrides Overrides) (Config, error) {
 	certFile := firstNonEmpty(overrides.TLSCertFile, os.Getenv(envTLSCertFile))
 	keyFile := firstNonEmpty(overrides.TLSKeyFile, os.Getenv(envTLSKeyFile))
 	joinCode := firstNonEmpty(overrides.JoinCode, os.Getenv(envJoinCode))
+	releaseDir := firstNonEmpty(overrides.ReleaseDir, os.Getenv(envReleaseDir))
+	if releaseDir != "" {
+		releaseDir = filepath.Clean(releaseDir)
+	}
 
 	shutdownTimeout, err := shutdownTimeout()
 	if err != nil {
@@ -112,9 +124,10 @@ func Load(overrides Overrides) (Config, error) {
 		TLSKeyFile:      keyFile,
 		ShutdownTimeout: shutdownTimeout,
 		JoinCode:        joinCode,
+		ReleaseDir:      releaseDir,
 	}
 
-	if err := validate(cfg); err != nil {
+	if err := validate(cfg, overrides.DatabaseOnly); err != nil {
 		return Config{}, err
 	}
 
@@ -157,7 +170,7 @@ func shutdownTimeout() (time.Duration, error) {
 	return d, nil
 }
 
-func validate(cfg Config) error {
+func validate(cfg Config, databaseOnly bool) error {
 	if cfg.Address == "" {
 		return errors.New("auth address must not be empty")
 	}
@@ -175,17 +188,21 @@ func validate(cfg Config) error {
 		return errors.New("TLS certificate and key must be configured together")
 	}
 
-	if cfg.TLSEnabled() {
-		if err := requireRegularFile(envTLSCertFile, cfg.TLSCertFile); err != nil {
-			return err
+	// A migration-only run opens the database and nothing else, so it does not
+	// need the listener's TLS pair or the online registration secret.
+	if !databaseOnly {
+		if cfg.TLSEnabled() {
+			if err := requireRegularFile(envTLSCertFile, cfg.TLSCertFile); err != nil {
+				return err
+			}
+			if err := requireRegularFile(envTLSKeyFile, cfg.TLSKeyFile); err != nil {
+				return err
+			}
 		}
-		if err := requireRegularFile(envTLSKeyFile, cfg.TLSKeyFile); err != nil {
-			return err
-		}
-	}
 
-	if cfg.Mode == ModeOnline && cfg.JoinCode == "" {
-		return fmt.Errorf("%s is required in online mode", envJoinCode)
+		if cfg.Mode == ModeOnline && cfg.JoinCode == "" {
+			return fmt.Errorf("%s is required in online mode", envJoinCode)
+		}
 	}
 	if cfg.JoinCode != "" {
 		// Never include the value in an error: the join code is a shared secret.
@@ -201,6 +218,16 @@ func validate(cfg Config) error {
 	// misconfiguration cannot expose the service directly.
 	if !isLoopback(host) {
 		return fmt.Errorf("auth address %q must be loopback; Caddy is the public entry point", cfg.Address)
+	}
+
+	if cfg.ReleaseDir != "" {
+		info, err := os.Stat(cfg.ReleaseDir)
+		if err != nil {
+			return fmt.Errorf("%s %q: %w", envReleaseDir, cfg.ReleaseDir, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s %q is not a directory", envReleaseDir, cfg.ReleaseDir)
+		}
 	}
 
 	return nil

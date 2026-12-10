@@ -158,7 +158,7 @@ func _test_spawned_loadout(player: PlayerCharacter, active_registry: ContentRegi
 func _test_capture_and_serialize(
 	player: PlayerCharacter, active_registry: ContentRegistry
 ) -> Dictionary:
-	_check(player._try_swap_weapon(), "the player can swap weapons")
+	_check(player.swap_weapon(), "the player can swap weapons")
 	_check(player.get_active_weapon_id() == &"bow", "swapping records the bow stable ID")
 	_check(
 		player.get_active_skill_set_id() == &"bow_skills",
@@ -218,6 +218,7 @@ func _test_round_trip_and_restore(data: Dictionary, player: PlayerCharacter) -> 
 	# Restore before _ready, the same timing the simulation uses for new slots.
 	var fresh: PlayerCharacter = PlayerScene.instantiate()
 	fresh.local_control = false
+	fresh.apply_tunables(registry.get_player_tunables("player_default"))
 	var restored := fresh.restore_loadout(decoded, registry)
 	_check(restored, "a fresh player restores the saved loadout before _ready")
 	add_child(fresh)
@@ -434,6 +435,7 @@ func _test_independent_registry_agreement(saved: Dictionary) -> void:
 	var decoded: PlayerLoadout = PlayerLoadout.from_dictionary(saved)
 	var fresh: PlayerCharacter = PlayerScene.instantiate()
 	fresh.local_control = false
+	fresh.apply_tunables(independent_registry.get_player_tunables("player_default"))
 	_check(
 		fresh.restore_loadout(decoded, independent_registry),
 		"a saved loadout restores through the independent registry"

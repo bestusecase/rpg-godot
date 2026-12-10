@@ -68,6 +68,21 @@ const ACTOR_RECORD_KEYS := [
 	"player_slot",
 	"weapon_id",
 	"player_name",
+	# Authoritative skill/charge mirror (#86). Optional on protocol 1.
+	"skills",
+	"dodge",
+	"cast",
+	# Authoritative weakness/stun/knockback/carry status (#85).
+	"status",
+	# Arrow Storm geometry and cadence (#86). Present only for `kind == storm`.
+	"radius",
+	"caster",
+	"duration_ms",
+	"remaining_ms",
+	"tick_interval_ms",
+	"tick_damage",
+	"ticks_total",
+	"ticks_done",
 ]
 
 ## Hard wire limit. A snapshot with four players is far below this.
@@ -97,6 +112,28 @@ const INPUT_MAX_TICK_AHEAD := 240
 const INPUT_MAX_SEQ_AHEAD := 600
 const INPUT_MAX_BUTTONS := 1023
 const INPUT_LOOK_LIMIT := TAU * 4.0
+## Outcome fields that never belong in an intent command. A client may press
+## attack, but the server alone resolves the arrow, its first hit, and damage.
+const UNTRUSTED_INPUT_KEYS := [
+	"hit",
+	"hit_id",
+	"hit_ids",
+	"damage",
+	"damages",
+	"target",
+	"targets",
+	"killed",
+	"authoritative",
+	# Greatsword status and carry outcomes are resolved by the server (#85).
+	"carry",
+	"carried",
+	"carrier",
+	"stun",
+	"stun_time",
+	"knockback",
+	"weakness",
+	"weakness_time",
+]
 
 ## Button bits shared by the client command builder and the server-side
 ## PlayerInputState. Sprint is a held modifier; dodge is the same physical
@@ -126,8 +163,41 @@ const INPUT_BUTTON_ACTIONS := {
 
 const HEARTBEAT_SECONDS := 10.0
 
+## Shared town timeline. The server keeps the town cleared for sixty seconds
+## after the last living enemy dies, then respawns the authored roster. The
+## deadline is an absolute Unix-millisecond timestamp so it survives a client
+## reconnect; only the in-memory countdown is in scope for #90.
+const TOWN_STATE_VERSION := 1
+const TOWN_PHASE_ACTIVE := "active"
+const TOWN_PHASE_COUNTDOWN := "countdown"
+const TOWN_PHASES := [TOWN_PHASE_ACTIVE, TOWN_PHASE_COUNTDOWN]
+
 ## How long the server keeps a closed connection alive to flush its rejection.
 const CLOSE_FLUSH_MS := 150
+
+## Disconnect grace. A dropped character's admission slot and stable actor ID
+## stay reserved for this long so a single-use reconnect token can reattach the
+## same actor before the character is removed and its slot is released.
+const RECONNECT_GRACE_MS := 10_000
+## Entropy for the opaque reconnect token. Only the SHA-256 hash is retained by
+## the server; the plaintext token is sent once in `welcome` and never logged or
+## persisted.
+const RECONNECT_TOKEN_BYTES := 32
+
+
+## Creates a fresh opaque reconnect token. Callers must send it only to the
+## owning connection and keep only its hash.
+static func generate_reconnect_token() -> String:
+	return Crypto.new().generate_random_bytes(RECONNECT_TOKEN_BYTES).hex_encode()
+
+
+## Stable hash used to store and validate a reconnect token without keeping the
+## plaintext capability in server memory.
+static func hash_reconnect_token(token: String) -> String:
+	var context := HashingContext.new()
+	context.start(HashingContext.HASH_SHA256)
+	context.update(token.to_utf8_buffer())
+	return context.finish().hex_encode()
 
 
 static func rates() -> Dictionary:
@@ -254,6 +324,12 @@ static func validate_input_command(
 	for key in ["pos", "position", "server_pos", "client_pos"]:
 		if command.has(key):
 			return "untrusted_position"
+	# The same applies to a pre-resolved projectile outcome. The dedicated
+	# server owns travel, cover, the first hit, and damage; an intent command
+	# carrying a hit id, target, or damage value is rejected outright.
+	for key in UNTRUSTED_INPUT_KEYS:
+		if command.has(key):
+			return "untrusted_outcome"
 
 	var tick_value: Variant = command.get("tick", -1)
 	if typeof(tick_value) != TYPE_INT and typeof(tick_value) != TYPE_FLOAT:
@@ -312,6 +388,148 @@ static func decode(text: String) -> Dictionary:
 	return {"ok": true, "message": message}
 
 
+## Stable reason code a launcher can use to enter its update-required flow.
+## It is carried beside the specific legacy `code` so protocol-1 clients and
+## old tests keep their existing rejection vocabulary.
+const REASON_CODE_UPDATE_REQUIRED := "update_required"
+const UPDATE_REQUIRED_CODES := [
+	"incompatible_protocol",
+	"incompatible_build",
+	"incompatible_content",
+]
+
+
+## Returns true when a rejection code means the client must update rather than
+## retry or fix local state.
+static func is_update_required(code: String) -> bool:
+	return code in UPDATE_REQUIRED_CODES
+
+
+## Evaluates the complete pre-entry compatibility contract. The returned
+## dictionary always has `ok`; a rejection also carries the stable `code`, a
+## specific `reason`, and the version matrix in `extra`. The server calls this
+## before it allocates a slot, consumes a game token, contacts the character
+## store, or issues any state.
+##
+## `expected_content_schema` is the active pack schema this server speaks. Zero
+## disables the content gate for a server without a validated pack.
+## `server_content_version` is the active pack's opaque version. A client that
+## declares `content_sync` may catch up through the #107 transfer, so only its
+## supported schema is a hard gate. A client that declines sync must already
+## report the active version.
+static func evaluate_hello(
+	message: Dictionary,
+	expected_protocol: int = PROTOCOL_VERSION,
+	expected_build: String = BUILD_VERSION,
+	expected_content_schema: int = 0,
+	server_content_version: String = ""
+) -> Dictionary:
+	if String(message.get("t", "")) != "hello":
+		return _hello_failure("handshake_required", "")
+	var protocol: Variant = message.get("protocol")
+	if typeof(protocol) != TYPE_INT and typeof(protocol) != TYPE_FLOAT:
+		return _hello_failure("bad_hello", "")
+	var client_protocol := int(protocol)
+	if client_protocol != expected_protocol:
+		var protocol_reason := (
+			"client_too_old" if client_protocol < expected_protocol else "client_too_new"
+		)
+		return _hello_failure("incompatible_protocol", protocol_reason, {
+			"update_required": true,
+			"reason_code": REASON_CODE_UPDATE_REQUIRED,
+			"required_protocol": expected_protocol,
+			"allowed_protocol": {"min": expected_protocol, "max": expected_protocol},
+			"server_protocol": expected_protocol,
+			"client_protocol": client_protocol,
+			"required_build": expected_build,
+			"server_build": expected_build,
+			"client_build": str(message.get("build", "")),
+			"required_content_schema": expected_content_schema,
+			"server_content_version": server_content_version,
+		})
+
+	var build: Variant = message.get("build")
+	if typeof(build) != TYPE_STRING or String(build).is_empty():
+		return _hello_failure("bad_hello", "")
+	var client_build := String(build)
+	if client_build != expected_build:
+		return _hello_failure("incompatible_build", "client_build_mismatch", {
+			"update_required": true,
+			"reason_code": REASON_CODE_UPDATE_REQUIRED,
+			"required_protocol": expected_protocol,
+			"allowed_protocol": {"min": expected_protocol, "max": expected_protocol},
+			"server_protocol": expected_protocol,
+			"client_protocol": client_protocol,
+			"required_build": expected_build,
+			"server_build": expected_build,
+			"client_build": client_build,
+			"required_content_schema": expected_content_schema,
+			"server_content_version": server_content_version,
+		})
+
+	if expected_content_schema > 0:
+		var sync_content := bool(message.get("content_sync", false))
+		var schema_value: Variant = message.get("content_schema", null)
+		var client_schema := expected_content_schema
+		var declared_schema := false
+		if typeof(schema_value) == TYPE_INT or typeof(schema_value) == TYPE_FLOAT:
+			client_schema = int(schema_value)
+			declared_schema = true
+		if declared_schema and client_schema != expected_content_schema:
+			return _hello_failure("incompatible_content", "content_schema_mismatch", {
+				"update_required": true,
+				"reason_code": REASON_CODE_UPDATE_REQUIRED,
+				"required_protocol": expected_protocol,
+				"allowed_protocol": {"min": expected_protocol, "max": expected_protocol},
+				"server_protocol": expected_protocol,
+				"client_protocol": client_protocol,
+				"required_build": expected_build,
+				"server_build": expected_build,
+				"client_build": client_build,
+				"required_content_schema": expected_content_schema,
+				"allowed_content_schema": {
+					"min": expected_content_schema,
+					"max": expected_content_schema,
+				},
+				"server_content_schema": expected_content_schema,
+				"client_content_schema": client_schema,
+				"server_content_version": server_content_version,
+				"client_content_version": str(message.get("content_version", "")),
+			})
+		var client_version := str(message.get("content_version", ""))
+		if not sync_content and message.has("content_version") \
+				and not server_content_version.is_empty() \
+				and client_version != server_content_version:
+			return _hello_failure("incompatible_content", "content_version_mismatch", {
+				"update_required": true,
+				"reason_code": REASON_CODE_UPDATE_REQUIRED,
+				"required_protocol": expected_protocol,
+				"allowed_protocol": {"min": expected_protocol, "max": expected_protocol},
+				"server_protocol": expected_protocol,
+				"client_protocol": client_protocol,
+				"required_build": expected_build,
+				"server_build": expected_build,
+				"client_build": client_build,
+				"required_content_schema": expected_content_schema,
+				"allowed_content_schema": {
+					"min": expected_content_schema,
+					"max": expected_content_schema,
+				},
+				"server_content_schema": expected_content_schema,
+				"client_content_schema": client_schema,
+				"server_content_version": server_content_version,
+				"client_content_version": client_version,
+			})
+	return {"ok": true, "code": "", "reason": "", "extra": {}}
+
+
+static func _hello_failure(code: String, reason: String, extra: Dictionary = {}) -> Dictionary:
+	var details := extra.duplicate(true)
+	if not reason.is_empty():
+		details["reason"] = reason
+	return {"ok": false, "code": code, "reason": reason, "extra": details}
+
+
 ## Returns "" when the hello is compatible. The server checks this before it
 ## allocates a character slot or applies any gameplay state.
 static func verify_hello(
@@ -319,26 +537,20 @@ static func verify_hello(
 	expected_protocol: int = PROTOCOL_VERSION,
 	expected_build: String = BUILD_VERSION
 ) -> String:
-	if String(message.get("t", "")) != "hello":
-		return "handshake_required"
-	var protocol: Variant = message.get("protocol")
-	if typeof(protocol) != TYPE_INT and typeof(protocol) != TYPE_FLOAT:
-		return "bad_hello"
-	if int(protocol) != expected_protocol:
-		return "incompatible_protocol"
-	var build: Variant = message.get("build")
-	if typeof(build) != TYPE_STRING or String(build).is_empty():
-		return "bad_hello"
-	if String(build) != expected_build:
-		return "incompatible_build"
-	return ""
+	var result := evaluate_hello(message, expected_protocol, expected_build)
+	if bool(result.get("ok", false)):
+		return ""
+	return String(result.get("code", "bad_hello"))
 
 
 static func welcome(
 	slot_id: int,
 	connection_id: int,
 	actor_id: int = -1,
-	character: Dictionary = {}
+	character: Dictionary = {},
+	reconnect_token: String = "",
+	grace_ms: int = RECONNECT_GRACE_MS,
+	content: Dictionary = {}
 ) -> Dictionary:
 	var message := {
 		"t": "welcome",
@@ -351,6 +563,12 @@ static func welcome(
 	}
 	if actor_id >= 0:
 		message["actor_id"] = actor_id
+	if not reconnect_token.is_empty():
+		# Ephemeral, single-use capability for a dropped connection. It is sent
+		# only to its owner, only inside the encrypted reliable channel, and the
+		# server keeps only its hash. Additive within protocol 1.
+		message["reconnect_token"] = reconnect_token
+		message["reconnect_grace_ms"] = maxi(0, grace_ms)
 	if not character.is_empty():
 		# Additive identity metadata for the authenticated character. Gameplay
 		# state travels separately from the store and is never trusted from a
@@ -360,6 +578,10 @@ static func welcome(
 			"name": str(character.get("name", "")),
 			"body_color": str(character.get("body_color", "")),
 		}
+	if not content.is_empty():
+		# Authoritative active content advertisement (#107). Additive within
+		# protocol 1: a client that does not know content ignores this object.
+		message["content"] = content.duplicate(true)
 	return message
 
 
@@ -392,6 +614,73 @@ static func character_switched(
 		reply["character"] = character
 		reply["actor_id"] = actor_id
 		reply["slot"] = slot
+	else:
+		reply["code"] = code
+		reply["message"] = message
+	return reply
+
+
+## Reliable per-player permanent-death event. Sent only to the dying player's
+## connection; every other client learns the actor left the world from the
+## reliable `actor_event` despawn. `can_respawn` stays false because #97 makes
+## death permanent; `archived` reports whether the one archive transaction
+## committed. This is additive within protocol 1.
+const PLAYER_DEATH_CAUSES := ["combat", "harbour"]
+
+
+static func player_death(
+	death_id: int,
+	actor_id: int,
+	slot_id: int,
+	cause: String,
+	character: Dictionary = {},
+	can_respawn: bool = false,
+	can_switch: bool = false,
+	archived: bool = false
+) -> Dictionary:
+	var message := {
+		"t": "player_death",
+		"ch": CHANNEL_RELIABLE,
+		"death_id": int(death_id),
+		"actor_id": int(actor_id),
+		"slot": int(slot_id),
+		"cause": cause if cause in PLAYER_DEATH_CAUSES else "combat",
+		"can_respawn": can_respawn,
+		"can_switch": can_switch,
+		"archived": archived,
+	}
+	if not character.is_empty():
+		message["character"] = {
+			"id": int(character.get("id", 0)),
+			"name": str(character.get("name", "")),
+			"body_color": str(character.get("body_color", "")),
+		}
+	return message
+
+
+## Reliable result of a temporary respawn request. The successful reply carries
+## the fresh stable actor and server-chosen placement; the server follows it with
+## a full world state so the client rebuilds its actor set.
+static func player_respawned(
+	ok: bool,
+	actor_id: int = -1,
+	slot_id: int = -1,
+	position: Vector3 = Vector3.ZERO,
+	character: Dictionary = {},
+	code: String = "",
+	message: String = ""
+) -> Dictionary:
+	var reply := {"t": "player_respawned", "ch": CHANNEL_RELIABLE, "ok": ok}
+	if ok:
+		reply["actor_id"] = int(actor_id)
+		reply["slot"] = int(slot_id)
+		reply["position"] = _vector3_array(position)
+		if not character.is_empty():
+			reply["character"] = {
+				"id": int(character.get("id", 0)),
+				"name": str(character.get("name", "")),
+				"body_color": str(character.get("body_color", "")),
+			}
 	else:
 		reply["code"] = code
 		reply["message"] = message
@@ -456,7 +745,8 @@ static func snapshot(
 	enemies_alive: int,
 	ended: bool,
 	actors: Array = [],
-	input_acks: Dictionary = {}
+	input_acks: Dictionary = {},
+	town: Dictionary = {}
 ) -> Dictionary:
 	var message := {
 		"t": "snapshot",
@@ -470,6 +760,8 @@ static func snapshot(
 	}
 	if not input_acks.is_empty():
 		message["input_acks"] = input_acks
+	if not town.is_empty():
+		message["town"] = town
 	return message
 
 
@@ -482,9 +774,10 @@ static func world_state(
 	players: Array,
 	actors: Array,
 	enemies_alive: int,
-	ended: bool
+	ended: bool,
+	town: Dictionary = {}
 ) -> Dictionary:
-	return {
+	var message := {
 		"t": "world_state",
 		"ch": CHANNEL_RELIABLE,
 		"seq": sequence,
@@ -494,24 +787,92 @@ static func world_state(
 		"enemies_alive": enemies_alive,
 		"ended": ended,
 	}
+	if not town.is_empty():
+		message["town"] = town
+	return message
+
+
+## One enemy slot in the versioned town snapshot. `slot` is the authored roster
+## index, not a node identity. The authored `post` is always present so a late
+## join can rebuild the respawn plan; `pos` and `actor_id` are present while the
+## slot is occupied by a live replicated actor.
+static func town_enemy_slot(
+	slot_index: int,
+	content_id: String,
+	post: Vector3,
+	alive: bool,
+	actor_id: int = -1,
+	position: Vector3 = Vector3.INF,
+	health: float = -1.0
+) -> Dictionary:
+	var slot := {
+		"slot": int(slot_index),
+		"content_id": content_id,
+		"post": _vector3_array(post),
+		"alive": alive,
+	}
+	if actor_id > 0:
+		slot["actor_id"] = int(actor_id)
+	if position.is_finite():
+		slot["pos"] = _vector3_array(position)
+	if health >= 0.0:
+		slot["health"] = snappedf(health, 0.1)
+	return slot
+
+
+## Versioned shared town state. This is embedded in `world_state` and every
+## `snapshot`, and is also sent reliably as its own transition message when the
+## clear countdown starts or the roster respawns. All timestamps are absolute
+## Unix milliseconds from the server clock.
+static func town_snapshot(
+	phase: String,
+	respawn_at_ms: int,
+	server_now_ms: int,
+	enemies: Array
+) -> Dictionary:
+	return {
+		"version": TOWN_STATE_VERSION,
+		"phase": phase if phase in TOWN_PHASES else TOWN_PHASE_ACTIVE,
+		"respawn_at_ms": int(respawn_at_ms),
+		"server_now_ms": int(server_now_ms),
+		"enemies": enemies,
+	}
+
+
+## Reliable transition message carrying one versioned town snapshot.
+static func town_state(snapshot: Dictionary) -> Dictionary:
+	var message := snapshot.duplicate(true)
+	message["t"] = "town_state"
+	message["ch"] = CHANNEL_RELIABLE
+	return message
 
 
 ## Reliable actor lifecycle event. `event` is `spawn`, `death`, or `despawn`.
 ## The record is included for every event so the receiver can update or remove
-## the actor without consulting a snapshot.
-static func actor_event(event: String, record: Dictionary) -> Dictionary:
-	return {
+## the actor without consulting a snapshot. A `spawn` with `rejoin: true` is a
+## reserved actor identity resuming after a reconnect: the id was previously
+## despawned but is not a reuse, because it belongs to the same character.
+static func actor_event(event: String, record: Dictionary, rejoin := false) -> Dictionary:
+	var message := {
 		"t": "actor_event",
 		"ch": CHANNEL_RELIABLE,
 		"event": event,
 		"actor": record,
 	}
+	if rejoin:
+		message["rejoin"] = true
+	return message
 
 
-## Reliable authoritative combat event. `event` is `swing`, `damage`, or
-## `death`. These are additive within protocol 1: a client that does not know
-## the type ignores it, and every field is plain identity/damage data.
-const COMBAT_EVENTS := ["swing", "damage", "death"]
+## Reliable authoritative combat event. `event` is `swing`, `damage`, `death`,
+## `projectile`, `storm`, or `storm_tick`. A `projectile` event is the
+## server-owned launch of a bow arrow: it carries the stable actor id, the
+## shooter, the content id, and the spawn position/velocity so clients can start
+## a smooth tracer immediately. A `storm` event is the server-owned placement of
+## an Arrow Storm zone (radius, cadence, tick count), and `storm_tick` labels one
+## applied tick. These are additive within protocol 1: a client that does not
+## know the type ignores it, and every field is plain identity/damage data.
+const COMBAT_EVENTS := ["swing", "damage", "death", "projectile", "storm", "storm_tick"]
 
 
 static func combat_event(event: String, fields: Dictionary = {}) -> Dictionary:
@@ -544,6 +905,135 @@ static func lifecycle(
 	if actor_id >= 0:
 		message["actor_id"] = actor_id
 	return message
+
+
+## Authoritative content advertisement (#107). The server sends this in
+## `welcome` and in `content_state` transitions. `version` is the opaque
+## manifest version and `fingerprint` is the SHA-256 of the exact manifest and
+## resource bytes a client needs for that version.
+static func content_advertisement(
+	version: String,
+	fingerprint: String,
+	source_commit: String = "",
+	schema_version: int = 0
+) -> Dictionary:
+	var advertisement := {
+		"version": version,
+		"fingerprint": fingerprint,
+		"protocol": PROTOCOL_VERSION,
+	}
+	if not source_commit.is_empty():
+		advertisement["source_commit"] = source_commit
+	if schema_version > 0:
+		advertisement["schema_version"] = schema_version
+	return advertisement
+
+
+## Reliable content lifecycle notice. `state` is "active", "negotiating",
+## "staged", or "rejected". A staged/rejected notice never changes the active
+## version in the receiver.
+static func content_state(
+	version: String,
+	fingerprint: String,
+	state: String,
+	code: String = "",
+	message: String = ""
+) -> Dictionary:
+	var notice := {
+		"t": "content_state",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+		"state": state,
+	}
+	if not code.is_empty():
+		notice["code"] = code
+	if not message.is_empty():
+		notice["message"] = message
+	return notice
+
+
+## Header for one chunked pack transfer. `chunks` is the number of following
+## `content_chunk` messages; `total_bytes` is the encoded payload size.
+static func content_offer(
+	version: String,
+	fingerprint: String,
+	chunks: int,
+	total_bytes: int,
+	reason: String = ""
+) -> Dictionary:
+	var offer := {
+		"t": "content_offer",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+		"chunks": maxi(0, chunks),
+		"total_bytes": maxi(0, total_bytes),
+	}
+	if not reason.is_empty():
+		offer["reason"] = reason
+	return offer
+
+
+static func content_chunk(version: String, index: int, data: String) -> Dictionary:
+	return {
+		"t": "content_chunk",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"index": maxi(0, index),
+		"data": data,
+	}
+
+
+## Client acknowledgement that it validated and staged a candidate pack. A
+## false `ok` keeps the server on the previous compatible version.
+static func content_ready(
+	version: String,
+	fingerprint: String,
+	ok: bool,
+	code: String = "",
+	message: String = ""
+) -> Dictionary:
+	var ready := {
+		"t": "content_ready",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+		"ok": ok,
+	}
+	if not code.is_empty():
+		ready["code"] = code
+	if not message.is_empty():
+		ready["message"] = message
+	return ready
+
+
+## Server instruction to publish the staged pack. The server has already
+## applied the same version at its own tick boundary, so every receiver moves
+## to the new pack before the next snapshot.
+static func content_activate(version: String, fingerprint: String, tick: int) -> Dictionary:
+	return {
+		"t": "content_activate",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+		"tick": int(tick),
+	}
+
+
+## Client confirmation that it activated the advertised version.
+static func content_ack(version: String, fingerprint: String) -> Dictionary:
+	return {
+		"t": "content_ack",
+		"ch": CHANNEL_RELIABLE,
+		"version": version,
+		"fingerprint": fingerprint,
+	}
+
+
+## Late-join or recovery request for the active pack.
+static func content_request() -> Dictionary:
+	return {"t": "content_request", "ch": CHANNEL_RELIABLE}
 
 
 ## Returns "" for a well-formed actor record. The client registry uses this

@@ -7,6 +7,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/bestusecase/rpg-godot/services/auth/internal/character"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/gamesession"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/townstate"
 )
 
 const maxBodyBytes = 16 << 10
@@ -38,23 +40,42 @@ type handler struct {
 	service    *account.Service
 	characters *character.Service
 	game       *gamesession.Service
+	town       *townstate.Service
 	logger     *slog.Logger
+	reporter   ErrorReporter
 }
 
-// New returns the account, character, and game-session API mux. Mount it at
-// /api/v1/ on the portal mux. Character endpoints authenticate through the
-// account session service before touching roster rows. Game entry consumes a
-// single-use handoff token before any character state is attached.
+// ErrorReporter is the alert seam for unexpected handler failures. A nil
+// reporter keeps library and test construction unchanged.
+type ErrorReporter interface {
+	Report(ctx context.Context, operation string, err error)
+}
+
+// New returns the account, character, game-session, and town-state API mux.
+// Mount it at /api/v1/ on the portal mux. Character endpoints authenticate
+// through the account session service before touching roster rows. Game entry
+// consumes a single-use handoff token before any character state is attached.
+// Town-state endpoints are service-internal: the auth listener is loopback-only
+// and only the dedicated game server calls them.
 func New(
 	service *account.Service,
 	characters *character.Service,
 	game *gamesession.Service,
+	town *townstate.Service,
 	logger *slog.Logger,
+	reporters ...ErrorReporter,
 ) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	h := &handler{service: service, characters: characters, game: game, logger: logger}
+	var reporter ErrorReporter
+	if len(reporters) > 0 {
+		reporter = reporters[0]
+	}
+	h := &handler{
+		service: service, characters: characters, game: game, town: town,
+		logger: logger, reporter: reporter,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/register", h.register)
@@ -76,6 +97,15 @@ func New(
 	mux.HandleFunc("/api/v1/game/save", h.saveGame)
 	mux.HandleFunc("/api/v1/game/switch", h.switchGame)
 	mux.HandleFunc("/api/v1/game/leave", h.leaveGame)
+	mux.HandleFunc("/api/v1/game/death", h.dieGame)
+	mux.HandleFunc("/api/v1/game/town/load", h.loadTown)
+	mux.HandleFunc("/api/v1/game/town/save", h.saveTown)
+	// The dead archive is public: it carries only a display name and death
+	// time, so any player (or prospective player) may read it without a
+	// session. Both paths share one handler for launcher and documentation
+	// convenience.
+	mux.HandleFunc("/api/v1/archive", h.listArchive)
+	mux.HandleFunc("/api/v1/archive/list", h.listArchive)
 	return mux
 }
 
@@ -231,6 +261,7 @@ type gameState struct {
 	DodgeCharges      int              `json:"dodge_charges"`
 	DodgeRechargeAtMS int64            `json:"dodge_recharge_at_ms"`
 	DodgeCooldownAtMS int64            `json:"dodge_cooldown_at_ms"`
+	LastCombatAtMS    int64            `json:"last_combat_at_ms"`
 	Deaths            int64            `json:"deaths"`
 	PlayedSeconds     float64          `json:"played_seconds"`
 }
@@ -244,6 +275,7 @@ func (state gameState) toDomain() gamesession.State {
 		DodgeCharges:      state.DodgeCharges,
 		DodgeRechargeAtMS: state.DodgeRechargeAtMS,
 		DodgeCooldownAtMS: state.DodgeCooldownAtMS,
+		LastCombatAtMS:    state.LastCombatAtMS,
 		Deaths:            state.Deaths,
 		PlayedSeconds:     state.PlayedSeconds,
 	}
@@ -251,6 +283,28 @@ func (state gameState) toDomain() gamesession.State {
 
 type gameSaveRequest struct {
 	State gameState `json:"state"`
+}
+
+type gameDeathRequest struct {
+	CharacterID int64 `json:"character_id"`
+}
+
+type gameDeathResponse struct {
+	Status   string `json:"status"`
+	Name     string `json:"name"`
+	DiedAt   string `json:"died_at"`
+	Archived bool   `json:"archived"`
+}
+
+type deadCharacterResponse struct {
+	Name   string `json:"name"`
+	DiedAt string `json:"died_at"`
+}
+
+type archiveListResponse struct {
+	Status     string                  `json:"status"`
+	Characters []deadCharacterResponse `json:"characters"`
+	Limit      int                     `json:"limit"`
 }
 
 type gameSwitchRequest struct {
@@ -280,6 +334,17 @@ type gameSaveResponse struct {
 	Character gameCharacterResponse `json:"character"`
 }
 
+type townSaveRequest struct {
+	ServerID string          `json:"server_id"`
+	Town     townstate.State `json:"town"`
+}
+
+type townLoadResponse struct {
+	Status string           `json:"status"`
+	Found  bool             `json:"found"`
+	Town   *townstate.State `json:"town,omitempty"`
+}
+
 func gameCharacterDTO(value gamesession.Character) gameCharacterResponse {
 	return gameCharacterResponse{
 		ID:        value.ID,
@@ -294,6 +359,7 @@ func gameCharacterDTO(value gamesession.Character) gameCharacterResponse {
 			DodgeCharges:      value.State.DodgeCharges,
 			DodgeRechargeAtMS: value.State.DodgeRechargeAtMS,
 			DodgeCooldownAtMS: value.State.DodgeCooldownAtMS,
+			LastCombatAtMS:    value.State.LastCombatAtMS,
 			Deaths:            value.State.Deaths,
 			PlayedSeconds:     value.State.PlayedSeconds,
 		},
@@ -783,6 +849,121 @@ func (h *handler) leaveGame(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// dieGame permanently removes the online character and writes exactly one
+// public archive record in one transaction. The run token authenticates the
+// game server, exactly like save and leave. A retried call after a lost
+// response is idempotent through the attached character id.
+func (h *handler) dieGame(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	runToken := presentedToken(w, r)
+	var request gameDeathRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if h.game == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Status: "error",
+			Error:  "game sessions are not configured",
+		})
+		return
+	}
+	archived, err := h.game.Die(r.Context(), runToken, request.CharacterID)
+	if err != nil {
+		h.writeError(w, r, "game-death", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, gameDeathResponse{
+		Status:   "dead",
+		Name:     archived.Name,
+		DiedAt:   formatTime(archived.DiedAt),
+		Archived: true,
+	})
+}
+
+// loadTown returns the durable town timeline. The endpoint is service-internal
+// (loopback only) and is called by the dedicated game server before it starts
+// accepting players, so a restart can resume a cleared town without a scene
+// reload. A database with no timeline row is a normal first run.
+func (h *handler) loadTown(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	if h.town == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Status: "error",
+			Error:  "town state is not configured",
+		})
+		return
+	}
+	var request struct {
+		ServerID string `json:"server_id"`
+	}
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	state, found, err := h.town.Load(r.Context())
+	if err != nil {
+		h.writeError(w, r, "town-load", err)
+		return
+	}
+	response := townLoadResponse{Status: "ok", Found: found}
+	if found {
+		response.Town = &state
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// saveTown stores the complete roster, health/alive state, and absolute
+// clear/respawn deadline in one world_state transaction.
+func (h *handler) saveTown(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	if h.town == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Status: "error",
+			Error:  "town state is not configured",
+		})
+		return
+	}
+	var request townSaveRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if err := h.town.Save(r.Context(), request.Town); err != nil {
+		h.writeError(w, r, "town-save", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+// listArchive returns the public dead archive. No session is required because
+// the payload contains only display names and death times.
+func (h *handler) listArchive(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	archive, err := h.characters.Archive(r.Context())
+	if err != nil {
+		h.writeError(w, r, "archive-list", err)
+		return
+	}
+	characters := make([]deadCharacterResponse, 0, len(archive))
+	for _, value := range archive {
+		characters = append(characters, deadCharacterResponse{
+			Name:   value.Name,
+			DiedAt: formatTime(value.DiedAt),
+		})
+	}
+	writeJSON(w, http.StatusOK, archiveListResponse{
+		Status:     "ok",
+		Characters: characters,
+		Limit:      character.ArchiveLimit,
+	})
+}
+
 // authenticate resolves the presented session before any roster operation.
 func (h *handler) authenticate(w http.ResponseWriter, r *http.Request) (account.Principal, bool) {
 	principal, err := h.service.Authenticate(r.Context(), presentedToken(w, r))
@@ -935,10 +1116,23 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, operation s
 			Status: "invalid_game_state",
 			Error:  "character state is invalid",
 		})
+	case errors.Is(err, townstate.ErrInvalidState):
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Status: "invalid_town_state",
+			Error:  "town state is invalid",
+		})
+	case errors.Is(err, townstate.ErrUnsupportedVersion):
+		writeJSON(w, http.StatusConflict, errorResponse{
+			Status: "unsupported_town_state_version",
+			Error:  "town state version is unsupported",
+		})
 	default:
 		// Log the cause without request input. The client gets no storage,
 		// account, or token details.
 		h.logger.Error("account request failed", "operation", operation, "error", err)
+		if h.reporter != nil {
+			h.reporter.Report(r.Context(), operation, err)
+		}
 		writeJSON(w, http.StatusInternalServerError, errorResponse{
 			Status: "error",
 			Error:  "request could not be completed",

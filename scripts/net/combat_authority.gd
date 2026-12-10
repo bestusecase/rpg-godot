@@ -45,6 +45,22 @@ func begin_swing(
 	}
 
 
+## Allocates one stable, monotonic damage-source identity without counting it as
+## a player swing. A storm tick uses this so its hits are de-duplicated
+## independently from the caster's melee or arrow swings, and two overlapping
+## storms can never suppress each other's damage.
+func begin_effect(attacker_actor_id: int, source: String, tick: int) -> Dictionary:
+	_prune_swings(_next_swing_id - SWING_HISTORY)
+	var effect_id := _next_swing_id
+	_next_swing_id += 1
+	return {
+		"swing_id": effect_id,
+		"actor_id": int(attacker_actor_id),
+		"attack": source,
+		"tick": int(tick),
+	}
+
+
 ## Records one applied hit. Returns the damage event fields, or an empty
 ## dictionary when this swing already damaged the same target.
 func record_damage(

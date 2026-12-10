@@ -1,0 +1,35 @@
+global
+  email {$RPG_TLS_EMAIL:ops@example.com}
+  admin 127.0.0.1:2019
+  grace_period 10s
+site {$RPG_PORTAL_DOMAIN:portal.example.com}
+  tls
+    protocols tls1.2 tls1.3
+  encode zstd gzip
+  header
+    Strict-Transport-Security max-age=31536000; includeSubDomains
+    X-Content-Type-Options nosniff
+    Referrer-Policy no-referrer
+    -Server
+  @deploy_webhook path /hooks* /webhook* /deploy* /api/v1/deploy*
+  respond @deploy_webhook 404
+  reverse_proxy 127.0.0.1:8081
+    header_up X-Real-IP {remote_host}
+    transport http
+      dial_timeout 3s
+      response_header_timeout 10s
+site {$RPG_GAME_DOMAIN:game.example.com}
+  tls
+    protocols tls1.2 tls1.3
+  reverse_proxy 127.0.0.1:9100
+    header_up X-Real-IP {remote_host}
+    header_up Upgrade {http.request.header.Upgrade}
+    header_up Connection {http.request.header.Connection}
+    flush_interval -1
+    stream_close_delay 5m
+    transport http
+      dial_timeout 3s
+      response_header_timeout 0
+      read_timeout 0
+      write_timeout 0
+      keepalive 30s

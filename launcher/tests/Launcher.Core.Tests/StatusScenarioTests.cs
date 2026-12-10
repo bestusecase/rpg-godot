@@ -43,13 +43,13 @@ namespace Launcher.Core.Tests
         {
             foreach (LauncherAction action in Enum.GetValues(typeof(LauncherAction)))
             {
-                if (snapshot.IsEnabled(action))
+                if (snapshot.Actions.IsEnabled(action))
                 {
-                    Assert.Null(snapshot.WhyDisabled(action));
+                    Assert.Null(snapshot.Actions.WhyDisabled(action));
                     continue;
                 }
 
-                string reason = snapshot.WhyDisabled(action);
+                string reason = snapshot.Actions.WhyDisabled(action);
                 Assert.False(string.IsNullOrWhiteSpace(reason),
                     "No reason for disabled action " + action + " in " + snapshot.State);
                 Assert.Contains(Label(action), reason);
@@ -72,14 +72,14 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = CreateCore(new TestPorts()).ApplyFacts(facts);
 
             Assert.Equal(LauncherState.Ready, snapshot.State);
-            Assert.Equal("feat/coastal-town", snapshot.Status.Branch);
-            Assert.False(snapshot.Status.IsWorkingTreeClean);
-            Assert.True(snapshot.Status.HasAheadBehind);
-            Assert.Equal(2, snapshot.Status.AheadBy.Value);
-            Assert.Equal(1, snapshot.Status.BehindBy.Value);
-            Assert.Equal("4.7.2", snapshot.Status.InstalledEngineVersion);
-            Assert.Equal("4.7.2", snapshot.Status.RequiredEngineVersion);
-            Assert.Equal(RepositoryPath, snapshot.Status.RepositoryPath);
+            Assert.Equal("feat/coastal-town", snapshot.Status.Checkout.Branch);
+            Assert.False(snapshot.Status.Checkout.IsWorkingTreeClean);
+            Assert.True(snapshot.Status.Checkout.HasAheadBehind);
+            Assert.Equal(2, snapshot.Status.Checkout.AheadBy.Value);
+            Assert.Equal(1, snapshot.Status.Checkout.BehindBy.Value);
+            Assert.Equal("4.7.2", snapshot.Status.Engine.InstalledVersion);
+            Assert.Equal("4.7.2", snapshot.Status.Engine.RequiredVersion);
+            Assert.Equal(RepositoryPath, snapshot.Status.Checkout.RepositoryPath);
             Assert.Equal("0.0.0-test", snapshot.LauncherVersion);
         }
 
@@ -93,9 +93,9 @@ namespace Launcher.Core.Tests
 
             LauncherSnapshot snapshot = core.ApplyFacts(facts);
 
-            Assert.False(snapshot.Status.HasAheadBehind);
-            Assert.Null(snapshot.Status.AheadBy);
-            Assert.Null(snapshot.Status.BehindBy);
+            Assert.False(snapshot.Status.Checkout.HasAheadBehind);
+            Assert.Null(snapshot.Status.Checkout.AheadBy);
+            Assert.Null(snapshot.Status.Checkout.BehindBy);
         }
 
         [Fact]
@@ -127,8 +127,8 @@ namespace Launcher.Core.Tests
 
             LauncherSnapshot snapshot = core.ApplyFacts(facts);
 
-            Assert.False(snapshot.IsEnabled(LauncherAction.Update));
-            string reason = snapshot.WhyDisabled(LauncherAction.Update);
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Update));
+            string reason = snapshot.Actions.WhyDisabled(LauncherAction.Update);
             Assert.Contains("Update", reason);
             Assert.Contains("clean", reason.ToLowerInvariant());
             Assert.DoesNotContain("Update is disabled. The project is ready", reason);
@@ -143,8 +143,8 @@ namespace Launcher.Core.Tests
 
             LauncherSnapshot opened = core.OpenFolder();
 
-            Assert.Equal(1, ports.Processes.OpenFolderCalls);
-            Assert.Equal(RepositoryPath, ports.Processes.LastOpenedFolder);
+            Assert.Equal(1, ports.Shell.OpenFolderCalls);
+            Assert.Equal(RepositoryPath, ports.Shell.LastOpenedFolder);
             Assert.Equal(LauncherState.Ready, opened.State);
             Assert.Null(opened.Failure);
             Assert.Contains("open-folder", string.Join("|", ports.Operations));
@@ -152,16 +152,16 @@ namespace Launcher.Core.Tests
             core.ApplyFacts(FactBuilders.SetupNeeded());
             LauncherSnapshot blocked = core.OpenFolder();
 
-            Assert.Equal(1, ports.Processes.OpenFolderCalls);
-            Assert.False(blocked.IsEnabled(LauncherAction.OpenFolder));
-            Assert.False(string.IsNullOrWhiteSpace(blocked.WhyDisabled(LauncherAction.OpenFolder)));
+            Assert.Equal(1, ports.Shell.OpenFolderCalls);
+            Assert.False(blocked.Actions.IsEnabled(LauncherAction.OpenFolder));
+            Assert.False(string.IsNullOrWhiteSpace(blocked.Actions.WhyDisabled(LauncherAction.OpenFolder)));
         }
 
         [Fact]
         public void OpenFolderFailure_NamesTheStepAndKeepsTheStatusVisible()
         {
             TestPorts ports = new TestPorts();
-            ports.Processes.OpenFolderThrows = true;
+            ports.Shell.OpenFolderThrows = true;
             LauncherCore core = CreateCore(ports);
             core.ApplyFacts(FactBuilders.Ready());
 
@@ -170,8 +170,8 @@ namespace Launcher.Core.Tests
             Assert.Equal(LauncherState.Failed, failed.State);
             Assert.Equal("open-folder", failed.Failure.Step);
             Assert.Contains("Could not open", failed.Failure.Message);
-            Assert.Equal(RepositoryPath, failed.Status.RepositoryPath);
-            Assert.True(failed.IsEnabled(LauncherAction.Diagnostics));
+            Assert.Equal(RepositoryPath, failed.Status.Checkout.RepositoryPath);
+            Assert.True(failed.Actions.IsEnabled(LauncherAction.Diagnostics));
         }
 
         [Fact]
@@ -190,17 +190,17 @@ namespace Launcher.Core.Tests
             LauncherSnapshot refreshed = core.RefreshStatus();
 
             Assert.Equal(LauncherState.Ready, refreshed.State);
-            Assert.Equal("feat/coastal-town", refreshed.Status.Branch);
-            Assert.False(refreshed.Status.IsWorkingTreeClean);
-            Assert.Equal(3, refreshed.Status.AheadBy.Value);
-            Assert.Equal(2, refreshed.Status.BehindBy.Value);
+            Assert.Equal("feat/coastal-town", refreshed.Status.Checkout.Branch);
+            Assert.False(refreshed.Status.Checkout.IsWorkingTreeClean);
+            Assert.Equal(3, refreshed.Status.Checkout.AheadBy.Value);
+            Assert.Equal(2, refreshed.Status.Checkout.BehindBy.Value);
             Assert.Equal(1, ports.Git.InspectCalls);
             Assert.Equal(RepositoryPath, ports.Git.LastInspectedPath);
             Assert.Equal(0, ports.Git.CloneCalls);
             Assert.Equal(0, ports.Http.DownloadCalls);
             Assert.Contains("repository-inspect", string.Join("|", ports.Operations));
-            Assert.False(refreshed.IsEnabled(LauncherAction.Update));
-            Assert.Contains("main", refreshed.WhyDisabled(LauncherAction.Update));
+            Assert.False(refreshed.Actions.IsEnabled(LauncherAction.Update));
+            Assert.Contains("main", refreshed.Actions.WhyDisabled(LauncherAction.Update));
         }
 
         [Fact]
@@ -218,11 +218,11 @@ namespace Launcher.Core.Tests
             LauncherSnapshot refreshed = core.RefreshStatus();
 
             Assert.Equal(LauncherState.EngineUpgradeRequired, refreshed.State);
-            Assert.Equal("4.8.0", refreshed.Status.RequiredEngineVersion);
-            Assert.Equal("4.7.2", refreshed.Status.InstalledEngineVersion);
-            Assert.True(refreshed.IsEnabled(LauncherAction.Setup));
-            Assert.False(refreshed.IsEnabled(LauncherAction.Play));
-            Assert.Contains("newer", refreshed.Reason.ToLowerInvariant());
+            Assert.Equal("4.8.0", refreshed.Status.Engine.RequiredVersion);
+            Assert.Equal("4.7.2", refreshed.Status.Engine.InstalledVersion);
+            Assert.True(refreshed.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.False(refreshed.Actions.IsEnabled(LauncherAction.Play));
+            Assert.Contains("newer", refreshed.Actions.Reason.ToLowerInvariant());
         }
 
         [Fact]
@@ -236,9 +236,9 @@ namespace Launcher.Core.Tests
             LauncherSnapshot snapshot = core.ApplyFacts(facts);
 
             Assert.Equal(LauncherState.SetupNeeded, snapshot.State);
-            Assert.True(snapshot.IsEnabled(LauncherAction.OpenFolder));
-            Assert.True(snapshot.IsEnabled(LauncherAction.Setup));
-            Assert.False(snapshot.IsEnabled(LauncherAction.Play));
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.OpenFolder));
+            Assert.True(snapshot.Actions.IsEnabled(LauncherAction.Setup));
+            Assert.False(snapshot.Actions.IsEnabled(LauncherAction.Play));
         }
 
         [Fact]
@@ -252,7 +252,7 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(0, ports.Git.InspectCalls);
             Assert.Equal(before.State, after.State);
-            Assert.Equal(before.Status.RepositoryPath, after.Status.RepositoryPath);
+            Assert.Equal(before.Status.Checkout.RepositoryPath, after.Status.Checkout.RepositoryPath);
         }
 
         [Fact]
@@ -269,9 +269,9 @@ namespace Launcher.Core.Tests
 
             Assert.Equal(LauncherState.Failed, refreshed.State);
             Assert.Equal("open-folder", refreshed.Failure.Step);
-            Assert.Equal("4.7.2", refreshed.Status.InstalledEngineVersion);
-            Assert.Equal("4.7.2", refreshed.Status.RequiredEngineVersion);
-            Assert.Equal(4, refreshed.Status.BehindBy.Value);
+            Assert.Equal("4.7.2", refreshed.Status.Engine.InstalledVersion);
+            Assert.Equal("4.7.2", refreshed.Status.Engine.RequiredVersion);
+            Assert.Equal(4, refreshed.Status.Checkout.BehindBy.Value);
         }
     }
 }

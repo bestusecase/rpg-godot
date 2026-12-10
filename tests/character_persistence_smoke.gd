@@ -56,6 +56,7 @@ func _run() -> void:
 	await _test_entry_rejections()
 	await _test_join_restores_durable_state()
 	await _test_save_rejoin_and_restart()
+	await _test_offline_progression_across_restart()
 	await _test_switch_saves_outgoing_first()
 	await _test_transient_state_is_not_persisted()
 	await _shutdown()
@@ -94,6 +95,9 @@ func _start_world() -> void:
 	server = GameServer.new()
 	server.simulation = town
 	server.character_store = store
+	# Persistence is the subject of this scenario. Keep the disconnect grace
+	# short so lease-release assertions do not wait the product ten seconds.
+	server.reconnect_grace_ms = 250
 	add_child(server)
 	var error := server.start({
 		"bind": "127.0.0.1",
@@ -106,21 +110,87 @@ func _start_world() -> void:
 
 
 func _test_entry_rejections() -> void:
-	# Protocol compatibility wins over everything: the store must not even be
-	# asked, so no token is burned and no character exists.
+	# Compatibility wins over everything: the store must not even be asked, so
+	# no token is burned and no character exists. This is the server half of the
+	# current/too-old/too-new/incompatible-content version matrix.
 	var calls_before := store.enter_calls
-	var bad_protocol := await _connect_client("bad-protocol", {
+	var too_old := await _connect_client("too-old-protocol", {
+		"game_token": store.issue_game_token(ACCOUNT),
+		"character_id": AYLA,
+		"protocol": 0,
+	})
+	_check(
+		too_old != null and too_old.rejection_code == "incompatible_protocol",
+		"a too-old protocol is rejected before character entry"
+	)
+	_check(
+		String(too_old.rejection.get("reason", "")) == "client_too_old"
+			and bool(too_old.rejection.get("update_required", false)),
+		"a too-old client receives the update-required reason matrix"
+	)
+	_check(
+		int(too_old.rejection.get("required_protocol", 0)) == NetProtocol.PROTOCOL_VERSION,
+		"the too-old rejection carries the required protocol"
+	)
+	_check(store.enter_calls == calls_before, "the character store is never asked for a too-old protocol")
+	_check(town.player_slots.is_empty(), "a too-old protocol attaches no character")
+	_drop_client(too_old)
+
+	var too_new := await _connect_client("too-new-protocol", {
 		"game_token": store.issue_game_token(ACCOUNT),
 		"character_id": AYLA,
 		"protocol": NetProtocol.PROTOCOL_VERSION + 1,
 	})
 	_check(
-		bad_protocol != null and bad_protocol.rejection_code == "incompatible_protocol",
-		"an incompatible protocol is rejected before character entry"
+		too_new != null and too_new.rejection_code == "incompatible_protocol",
+		"a too-new protocol is rejected before character entry"
 	)
-	_check(store.enter_calls == calls_before, "the character store is never asked for an incompatible protocol")
-	_check(town.player_slots.is_empty(), "an incompatible protocol attaches no character")
-	_drop_client(bad_protocol)
+	_check(
+		String(too_new.rejection.get("reason", "")) == "client_too_new"
+			and bool(too_new.rejection.get("update_required", false)),
+		"a too-new client receives the update-required reason matrix"
+	)
+	_check(store.enter_calls == calls_before, "the character store is never asked for a too-new protocol")
+	_check(town.player_slots.is_empty(), "a too-new protocol attaches no character")
+	_drop_client(too_new)
+
+	var bad_content := await _connect_client("bad-content", {
+		"game_token": store.issue_game_token(ACCOUNT),
+		"character_id": AYLA,
+		"content_sync": true,
+		"content_schema": 2,
+	})
+	_check(
+		bad_content != null and bad_content.rejection_code == "incompatible_content",
+		"an incompatible content schema is rejected before character entry"
+	)
+	_check(
+		String(bad_content.rejection.get("reason", "")) == "content_schema_mismatch"
+			and bool(bad_content.rejection.get("update_required", false)),
+		"an incompatible content client receives the update-required reason matrix"
+	)
+	_check(
+		int(bad_content.rejection.get("required_content_schema", 0)) == 1,
+		"the content rejection carries the required schema"
+	)
+	_check(store.enter_calls == calls_before, "the character store is never asked for incompatible content")
+	_check(town.player_slots.is_empty(), "incompatible content attaches no character")
+	_drop_client(bad_content)
+
+	var stale_content := await _connect_client("stale-content", {
+		"game_token": store.issue_game_token(ACCOUNT),
+		"character_id": AYLA,
+		"content_sync": false,
+		"content_version": "0.0.0",
+	})
+	_check(
+		stale_content != null and stale_content.rejection_code == "incompatible_content"
+			and String(stale_content.rejection.get("reason", "")) == "content_version_mismatch",
+		"a non-syncing stale content version is rejected before character entry"
+	)
+	_check(store.enter_calls == calls_before, "the character store is never asked for stale content")
+	_check(town.player_slots.is_empty(), "stale content attaches no character")
+	_drop_client(stale_content)
 
 	var missing := await _connect_client("missing-token", {"character_id": AYLA})
 	_check(
@@ -158,7 +228,11 @@ func _test_entry_rejections() -> void:
 		"game_token": store.issue_game_token(ACCOUNT),
 		"character_id": AYLA,
 	})
-	_check(first != null, "the first authenticated character joins")
+	_check(
+		first != null and first.state == NetworkClient.State.JOINED
+			and first.character_id == AYLA,
+		"a compatible current client proceeds to character selection normally"
+	)
 	var second := await _connect_client("online-second", {
 		"game_token": store.issue_game_token(ACCOUNT),
 		"character_id": BRAN,
@@ -307,6 +381,115 @@ func _test_save_rejoin_and_restart() -> void:
 		_check(String(restarted_body.get_active_weapon_id()) == "bow", "the weapon survives a server restart")
 	_drop_client(restarted)
 	await _wait_until(func() -> bool: return not store.is_online(ACCOUNT), DEFAULT_TIMEOUT)
+
+
+## Offline progression uses absolute server time. Restart the server, seed
+## deadlines relative to a controlled clock, jump that clock forward, and verify
+## that expired skill cooldowns stay expired, every elapsed dodge interval
+## refills a charge, and health regenerates at the same out-of-combat delay and
+## rate as live play.
+func _test_offline_progression_across_restart() -> void:
+	const OFFLINE_SECONDS := 15
+	server.stop()
+	server.queue_free()
+	town.queue_free()
+	await _wait(0.3)
+
+	var clock := ServerClock.new()
+	var now := clock.now_ms()
+	store.seed_character(ACCOUNT, AYLA, "Ayla", "#aabbcc", {
+		"health": 40.0,
+		"position": [44.0, 0.05, 11.0],
+		"equipped_weapon_id": "bow",
+		"skill_cooldowns": {
+			"evasive_shot": now - 1_000,
+			"triple_volley": now + 60_000,
+		},
+		"dodge_charges": 0,
+		# The next charge completes one second after the save. The offline gap
+		# then contains several full charge intervals, so the restored character
+		# must refill more than one charge.
+		"dodge_recharge_at_ms": now + 1_000,
+		"dodge_cooldown_at_ms": now + 500,
+		"last_combat_at_ms": now,
+		"deaths": 4,
+		"played_seconds": 321.5,
+	})
+	await _start_world()
+	server.clock = clock
+	clock.advance_ms(OFFLINE_SECONDS * 1000)
+
+	# Exact rule check on a probe body frozen before any live tick: the same
+	# 10 s delay and 10 health/s rate used by `_tick_regen` apply to the gap.
+	var probe := town.spawn_player_slot(3, town.get_player_spawn_position(3), false)
+	if probe != null:
+		probe.set_physics_process(false)
+		probe.apply_persistent_state({
+			"health": 40.0,
+			"position": [44.0, 0.05, 11.0],
+			"equipped_weapon_id": "bow",
+			"last_combat_at_ms": now,
+		}, town.content, now + 13_000)
+		_check(
+			absf(probe.health - 70.0) < 0.01,
+			"offline regeneration uses the live delay and rate (%.1f, want 70.0)"
+			% probe.health
+		)
+		town.despawn_player_slot(3)
+		if is_instance_valid(probe):
+			probe.queue_free()
+
+	var client := await _connect_client("offline", {
+		"game_token": store.issue_game_token(ACCOUNT),
+		"character_id": AYLA,
+	})
+	if client == null:
+		return
+	var body := _body_for(client)
+	_check(body != null, "the offline character joins the restarted server")
+	if body == null:
+		_drop_client(client)
+		return
+
+	var expected_health := 40.0 + maxf(
+		0.0, float(OFFLINE_SECONDS) - body.regen_delay
+	) * body.regen_per_second
+	_check(
+		body.health >= expected_health - 1.0 and body.health <= body.max_health,
+		"offline health regenerates across the restart (%.1f, at least %.1f)"
+		% [body.health, expected_health]
+	)
+	_check(
+		_remaining_for(body, "evasive_shot") <= 0.001,
+		"a skill cooldown that expired offline stays expired after a restart"
+	)
+	var future := _remaining_for(body, "triple_volley")
+	_check(
+		future > 40.0 and future < 50.0,
+		"a still-running absolute cooldown subtracts the offline gap (%.1f s)" % future
+	)
+	_check(
+		body.get_dodge_charges() == body.dodge_max_charges,
+		"every dodge charge interval that elapsed offline refills a charge"
+	)
+	_check(
+		body.get_dodge_recharge_ratio() >= 1.0,
+		"full dodge charges report no pending recharge"
+	)
+	_drop_client(client)
+	await _wait_until(func() -> bool: return not store.is_online(ACCOUNT), DEFAULT_TIMEOUT)
+
+
+func _remaining_for(body: PlayerCharacter, skill_id: String) -> float:
+	if body == null or body.skill_set == null:
+		return -1.0
+	var remaining := body.get_skill_remaining()
+	for index in range(body.skill_set.skills.size()):
+		var skill: SkillDef = body.skill_set.skills[index]
+		if skill == null or String(skill.id) != skill_id:
+			continue
+		return float(remaining[index]) if index < remaining.size() else -1.0
+	return -1.0
 
 
 func _test_switch_saves_outgoing_first() -> void:

@@ -66,6 +66,43 @@ func _test_town_loads() -> void:
 	_check(hud != null, "town has the existing HUD")
 	_check(get_tree().get_nodes_in_group("enemies").size() == 15, "fifteen enemies are registered")
 	_check(town.content != null, "town resolves the validated content registry")
+	_check(town.spawn_layout != null, "town resolves the live spawn layout")
+	_check(town.town_rules != null, "town resolves the live town rules")
+	if town.spawn_layout != null and town.town_rules != null:
+		_check(
+			town.spawn_layout.player_post_ids.size() == 4,
+			"the spawn layout authors four co-op entry posts"
+		)
+		var roster: Array[Dictionary] = town.get_enemy_roster()
+		_check(
+			roster.size() == town.spawn_layout.slots.size(),
+			"the spawned roster matches the live layout slots"
+		)
+		var slots_by_index := {}
+		for spec in town.spawn_layout.slots:
+			slots_by_index[spec.slot] = spec
+		for spec in roster:
+			var authored: TownSpawnSlot = slots_by_index.get(int(spec.get("slot", -1)), null)
+			_check(
+				authored != null
+					and String(authored.enemy_id) == str(spec.get("content_id", ""))
+					and TownPosts.position(String(authored.post_id)) == (spec.get("post") as Vector3),
+				"roster slot %d comes from its authored enemy and post" % int(spec.get("slot", -1))
+			)
+		_check(
+			town.town_rules.clear_countdown_ms == 60_000,
+			"the clear countdown comes from live town rules"
+		)
+		_check(
+			town.town_rules.respawn_cooldown_ms >= 0
+				and town.town_rules.respawn_min_player_distance_m > 0.0,
+			"the respawn cooldown and safe distance are valid content values"
+		)
+		_check(
+			town.get_respawn_min_player_distance()
+				== town.town_rules.respawn_min_player_distance_m,
+			"timed respawn uses the live safe distance"
+		)
 	if town.content != null:
 		var tunables: PlayerTunables = town.content.get_player_tunables("player_default")
 		_check(tunables != null, "town resolves player tunables by stable ID")
@@ -182,7 +219,7 @@ func _test_archer_behavior() -> void:
 	player.global_position = Vector3(8.0, 0.05, 16.0)
 	player.velocity = Vector3.ZERO
 	player.health = 100.0
-	player._invuln_timer = 0.0
+	player.clear_invulnerability()
 	archer.attack_cd = 999.0
 	await _wait(0.3)
 	_check(archer.is_aggroed(), "archer aggros with line of sight")
@@ -192,23 +229,73 @@ func _test_archer_behavior() -> void:
 	var after: float = archer.global_position.distance_to(player.global_position)
 	_check(after > before + 0.3, "archer backs away when the player is inside 8 m")
 
+	# The 8 m band only drives retreat: a ready archer still draws and fires
+	# inside it. Wait for the fire itself rather than a still-flying arrow, since
+	# a live arrow now damages the player and despawns on contact.
 	archer.global_position = Vector3(8.0, 0.05, 10.0)
 	archer.set_post(archer.global_position)
-	player.global_position = Vector3(8.0, 0.05, 20.0)
+	player.global_position = Vector3(8.0, 0.05, 16.0)
+	player.health = 100.0
 	archer.attack_cd = 0.0
 	await _wait(0.25)
 	_check(
 		archer.state == EnemyScript.State.WINDUP,
 		"archer stops and winds up before loosing (state=%d)" % archer.state
 	)
-	_check(archer._body_mat.emission_enabled, "archer telegraph glow is visible during the draw")
-	var arrows_before := _count_enemy_arrows(archer)
-	await _wait(0.8)
-	var arrows_after := _count_enemy_arrows(archer)
-	_check(arrows_after > arrows_before, "archer fires an arrow after the telegraph")
+	_check(
+		archer.get_enemy_snapshot().telegraph_visible,
+		"archer telegraph glow is visible during the draw"
+	)
+	var shots_before: int = archer.projectiles_fired
+	for _i in range(60):
+		if archer.projectiles_fired > shots_before:
+			break
+		await _wait(0.02)
+	_check(
+		archer.projectiles_fired > shots_before,
+		"archer fires while the player is inside the 8 m retreat band"
+	)
 	var arrow = _first_enemy_arrow(archer)
 	_check(arrow != null and String(arrow.content_id) == "archer_arrow", "archer arrow carries its content ID")
 	_check(arrow != null and arrow.speed == 45.0, "archer arrow uses the shared arrow speed")
+	var health_before: float = player.health
+	await _wait(0.4)
+	_check(
+		is_equal_approx(health_before - player.health, archer.damage),
+		"enemy arrow damages the player (%.1f -> %.1f)" % [health_before, player.health]
+	)
+
+	# A draw that began before the player closed inside 3 m still finishes; it
+	# does not get replaced by a bash.
+	archer.global_position = Vector3(8.0, 0.05, 10.0)
+	archer.set_post(archer.global_position)
+	player.global_position = Vector3(8.0, 0.05, 16.0)
+	player.health = 100.0
+	archer.force_state(EnemyScript.State.CHASE)
+	archer.attack_cd = 0.0
+	await _wait(0.1)
+	_check(
+		archer.state == EnemyScript.State.WINDUP,
+		"archer starts a draw outside bash range"
+	)
+	player.global_position = Vector3(8.0, 0.05, 11.5)
+	var committed_before: int = archer.projectiles_fired
+	await _wait(0.05)
+	_check(
+		archer.state == EnemyScript.State.WINDUP and not archer.action.is_bashing(),
+		"archer finishes an in-progress draw after the player closes inside 3 m"
+	)
+	for _i in range(60):
+		if archer.projectiles_fired > committed_before:
+			break
+		await _wait(0.02)
+	_check(
+		archer.projectiles_fired > committed_before,
+		"the committed draw looses an arrow instead of bashing"
+	)
+	await _wait(0.3)
+	player.health = 100.0
+	player.global_position = Vector3(8.0, 0.05, 16.0)
 
 	# Cover blocks both aggro fire and the shot itself.
 	archer.attack_cd = 0.0
@@ -222,18 +309,100 @@ func _test_archer_behavior() -> void:
 		"TestCover"
 	)
 	await _wait(0.2)
-	var covered_before := _count_enemy_arrows(archer)
+	var covered_before: int = archer.projectiles_fired
 	await _wait(1.2)
-	_check(_count_enemy_arrows(archer) == covered_before, "cover blocks the archer's shot")
+	_check(archer.projectiles_fired == covered_before, "cover blocks the archer's shot")
 	_check(archer.state != EnemyScript.State.WINDUP, "archer does not wind up without line of sight")
 	cover.queue_free()
 	await _wait(0.1)
+
+	# Inside 3 m a ready archer bashes instead of drawing. The bash deals less
+	# than a shot, shoves the player, and never spawns an arrow.
+	player.set_physics_process(true)
+	player.global_position = Vector3(8.0, 0.05, 11.5)
+	player.velocity = Vector3.ZERO
+	player.health = 100.0
+	player.clear_invulnerability()
+	archer.global_position = Vector3(8.0, 0.05, 10.0)
+	archer.set_post(archer.global_position)
+	archer.force_state(EnemyScript.State.CHASE)
+	archer.attack_cd = 0.0
+	var bash_start: Vector3 = player.global_position
+	var bash_shots_before: int = archer.projectiles_fired
+	await _wait(0.1)
+	_check(
+		archer.state == EnemyScript.State.WINDUP and archer.action.is_bashing(),
+		"archer winds up a bow bash inside 3 m"
+	)
+	await _wait(0.6)
+	_check(
+		is_equal_approx(100.0 - player.health, archer.bash_damage),
+		"bow bash deals its content damage (%.1f -> %.1f)" % [100.0, player.health]
+	)
+	_check(
+		player.global_position.distance_to(bash_start) > 0.4,
+		"bow bash shoves the player away from the archer"
+	)
+	_check(
+		archer.projectiles_fired == bash_shots_before,
+		"bow bash does not fire an arrow"
+	)
+
+	# A wall and a large vertical gap still protect the player at point-blank.
+	player.health = 100.0
+	player.global_position = Vector3(8.0, 0.05, 11.5)
+	player.velocity = Vector3.ZERO
+	archer.global_position = Vector3(8.0, 0.05, 10.0)
+	archer.set_post(archer.global_position)
+	var bash_cover: Node3D = town._add_box(
+		Vector3(4.0, 4.0, 0.2),
+		Vector3(8.0, 2.0, 10.75),
+		town._solid_material(Color(0.3, 0.3, 0.3)),
+		true,
+		false,
+		"TestBashCover"
+	)
+	await _wait(0.2)
+	archer.force_state(EnemyScript.State.CHASE)
+	archer.attack_cd = 0.0
+	await _wait(0.5)
+	_check(
+		is_equal_approx(player.health, 100.0) and not archer.action.is_bashing(),
+		"cover blocks the point-blank bow bash"
+	)
+	bash_cover.queue_free()
+	await _wait(0.1)
+
+	player.set_physics_process(false)
+	player.global_position = Vector3(8.0, 4.05, 11.5)
+	player.health = 100.0
+	archer.force_state(EnemyScript.State.CHASE)
+	archer.attack_cd = 0.0
+	var rooftop_shots_before: int = archer.projectiles_fired
+	await _wait(0.2)
+	_check(
+		archer.state == EnemyScript.State.WINDUP and not archer.action.is_bashing(),
+		"archer draws on a rooftop player above its bash band"
+	)
+	for _i in range(60):
+		if archer.projectiles_fired > rooftop_shots_before:
+			break
+		await _wait(0.02)
+	_check(
+		archer.projectiles_fired > rooftop_shots_before,
+		"archer fires at a rooftop player with line of sight"
+	)
+	await _wait(0.4)
+	_check(
+		is_equal_approx(100.0 - player.health, archer.damage),
+		"rooftop shot damages the player (%.1f -> %.1f)" % [100.0, player.health]
+	)
 
 	player.health = 100.0
 	archer.apply_hit(999.0, 0.0, Vector3.ZERO, "test")
 	await _wait(0.4)
 	player.set_physics_process(true)
-	player.global_position = town.PLAYER_SPAWN
+	player.global_position = town.get_player_spawn_position(0)
 	await _wait(0.2)
 
 
@@ -246,7 +415,7 @@ func _test_dagger_pressure() -> void:
 	player.global_position = Vector3(8.0, 0.05, 17.0)
 	player.velocity = Vector3.ZERO
 	player.health = 100.0
-	player._invuln_timer = 0.0
+	player.clear_invulnerability()
 	dagger.attack_cd = 999.0
 	var start_gap: float = dagger.global_position.distance_to(player.global_position)
 	await _wait(0.5)
@@ -275,16 +444,8 @@ func _test_dagger_pressure() -> void:
 
 	player.health = 100.0
 	player.set_physics_process(true)
-	player.global_position = town.PLAYER_SPAWN
+	player.global_position = town.get_player_spawn_position(0)
 	await _wait(0.3)
-
-
-func _count_enemy_arrows(attacker: Node) -> int:
-	var count := 0
-	for arrow in get_tree().get_nodes_in_group("arrows"):
-		if is_instance_valid(arrow) and arrow.attacker == attacker:
-			count += 1
-	return count
 
 
 func _first_enemy_arrow(attacker: Node) -> Node:
@@ -371,9 +532,8 @@ func _test_summoner_flow() -> void:
 	summoner.velocity = Vector3.ZERO
 	player.global_position = Vector3(8.0, 0.05, 20.0)
 	summoner.state = EnemyScript.State.CHASE
-	summoner._lost_sight_time = 0.0
-	summoner.attack_cd = 0.0
-	summoner._orb_timer = 0.0
+	summoner.reset_awareness()
+	summoner.force_attack_ready()
 	var orbs_before: int = summoner.projectiles_fired
 	await _wait(0.9)
 	_check(
@@ -583,8 +743,8 @@ func _test_zero_player_simulation() -> void:
 
 	for enemy in sim.enemies:
 		enemy.set_physics_process(false)
-	var first: PlayerCharacter = sim.spawn_player_slot(0, sim.PLAYER_SPAWN, false)
-	var second: PlayerCharacter = sim.spawn_player_slot(1, sim.PLAYER_SPAWN + Vector3(2.0, 0.0, 0.0), false)
+	var first: PlayerCharacter = sim.spawn_player_slot(0, sim.get_player_spawn_position(0), false)
+	var second: PlayerCharacter = sim.spawn_player_slot(1, sim.get_player_spawn_position(1), false)
 	_check(sim.players.size() == 2, "headless town owns multiple player slots")
 	var start_xz := Vector2(first.global_position.x, first.global_position.z)
 	Input.action_press("move_right")

@@ -1,0 +1,52 @@
+name: Data deploy worker
+
+# The deploy worker is a self-contained Go module. Run formatting, vet, tests,
+# and native/cross builds for changes that can affect it.
+on:
+  push:
+    paths:
+      - 'services/data-deploy/**'
+      - 'services/observability/**'
+      - '.github/workflows/data-deploy.yml'
+  pull_request:
+    paths:
+      - 'services/data-deploy/**'
+      - 'services/observability/**'
+      - '.github/workflows/data-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/data-deploy
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build native
+        run: go build ./...
+
+      - name: Build Linux
+        run: GOOS=linux go build ./...
+
+      - name: Build Windows
+        run: GOOS=windows go build ./...

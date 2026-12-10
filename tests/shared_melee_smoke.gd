@@ -293,7 +293,7 @@ func _test_friendly_fire(
 		damage_after == teammate_damage_before,
 		"no client applies damage for the missed swing"
 	)
-	var enemy_targets := body_a._enemy_targets()
+	var enemy_targets := body_a.get_enemy_targets()
 	var player_entries := 0
 	for entry in enemy_targets:
 		if entry is PlayerCharacter:
@@ -342,7 +342,7 @@ func _test_first_visible_acquisition(
 	body_a.global_position = Vector3(44.0, 0.05, 23.0)
 	body_b.global_position = Vector3(47.0, 0.05, 23.0)
 	await _wait(0.1)
-	enemy._update_awareness(0.016)
+	enemy.advance_awareness(0.016)
 	_check(enemy.is_aggroed(), "an unclaimed enemy acquires a visible player")
 	_check(
 		enemy.get_target() == body_a,
@@ -361,22 +361,22 @@ func _test_los_grace_retarget_and_return(
 	await _wait(0.1)
 
 	# Acquire the first slot, then block the sight line to that player only.
-	enemy._update_awareness(0.016)
+	enemy.advance_awareness(0.016)
 	_check(enemy.get_target() == body_a, "the LOS test starts with the slot-0 target")
 	var wall := _add_wall(Vector3(44.0, 1.5, 21.5), Vector3(2.0, 3.0, 0.6))
 	await _wait(0.1)
-	_check(enemy._has_line_of_sight_to(body_a) == false, "the wall breaks line of sight")
-	_check(enemy._has_line_of_sight_to(body_b), "the teammate stays visible around the wall")
+	_check(enemy.has_line_of_sight_to(body_a) == false, "the wall breaks line of sight")
+	_check(enemy.has_line_of_sight_to(body_b), "the teammate stays visible around the wall")
 
 	# A brief interruption is held instead of dropping the target.
 	for _step in 25:
-		enemy._update_awareness(0.1)
+		enemy.advance_awareness(0.1)
 	_check(enemy.is_aggroed(), "the enemy holds aggro through a brief sight break")
 	_check(enemy.get_target() == body_a, "the target is held through the sight grace")
 
 	# After more than three seconds it reacquires the other visible player.
 	for _step in 7:
-		enemy._update_awareness(0.1)
+		enemy.advance_awareness(0.1)
 	_check(
 		enemy.get_target() == body_b,
 		"after more than three seconds without sight it retargets a visible player"
@@ -387,12 +387,12 @@ func _test_los_grace_retarget_and_return(
 	var wall_b := _add_wall(Vector3(47.0, 1.5, 21.5), Vector3(2.0, 3.0, 0.6))
 	await _wait(0.1)
 	_check(
-		enemy._has_line_of_sight_to(body_b) == false,
+		enemy.has_line_of_sight_to(body_b) == false,
 		"the second wall breaks the retarget line of sight"
 	)
 	enemy.global_position = post + Vector3(1.5, 0.0, 0.0)
 	for _step in 45:
-		enemy._update_awareness(0.1)
+		enemy.advance_awareness(0.1)
 	_check(enemy.is_returning(), "with nobody visible the enemy returns to its post")
 	_check(not enemy.is_claimed(), "returning clears the first-attacker claim")
 	# Clear the sight test's geometry and players so the return path is the only
@@ -547,7 +547,7 @@ func _test_offline_and_disconnected(
 	body_a.global_position = Vector3(0.0, 0.05, -30.0)
 	body_b.global_position = Vector3(2.0, 0.05, -30.0)
 	await _wait(0.1)
-	enemy._update_awareness(0.04)
+	enemy.advance_awareness(0.04)
 	_check(
 		enemy.get_target() != offline and not enemy.is_aggroed(),
 		"an offline body cannot be acquired or targeted"
@@ -555,12 +555,12 @@ func _test_offline_and_disconnected(
 
 	# The same body becomes eligible only when the authority marks it online.
 	offline.targetable = true
-	enemy._update_awareness(0.04)
+	enemy.advance_awareness(0.04)
 	_check(
 		enemy.get_target() == offline,
 		"target eligibility follows the authority's targetable flag"
 	)
-	enemy._enter_idle()
+	enemy.force_state(EnemyCharacter.State.IDLE)
 	town.despawn_player_slot(3)
 	offline.targetable = false
 
@@ -570,7 +570,7 @@ func _test_offline_and_disconnected(
 	body_b.global_position = Vector3(46.0, 0.05, 18.0)
 	await _wait(0.1)
 	detach_enemy.claim_target(body_a)
-	detach_enemy._begin_chase()
+	detach_enemy.force_state(EnemyCharacter.State.CHASE)
 	_check(detach_enemy.get_target() == body_a, "the detach test starts targeting player one")
 
 	first.close()
@@ -580,7 +580,7 @@ func _test_offline_and_disconnected(
 	)
 	await _wait(0.1)
 	_check(not is_instance_valid(body_a), "the disconnected body leaves the world")
-	detach_enemy._update_awareness(0.04)
+	detach_enemy.advance_awareness(0.04)
 	_check(
 		detach_enemy.get_target() == body_b,
 		"a disconnected body is replaced by a visible living player"

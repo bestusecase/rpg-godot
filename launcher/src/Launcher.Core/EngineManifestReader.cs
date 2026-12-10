@@ -13,8 +13,6 @@ namespace Launcher.Core
         public const int SupportedSchemaVersion = 1;
 
         private static readonly string[] AllowedHosts = { "github.com" };
-        private static readonly Regex VersionShape =
-            new Regex(@"^\d+\.\d+\.\d+$", RegexOptions.CultureInvariant);
         private static readonly Regex ChecksumShape =
             new Regex(@"^[0-9a-fA-F]{64}$", RegexOptions.CultureInvariant);
         private static readonly Regex ExecutableShape =
@@ -55,11 +53,12 @@ namespace Launcher.Core
             }
             int schema = (int)schemaValue;
 
-            string version = RequiredString(root, "engineVersion");
-            if (!VersionShape.IsMatch(version))
+            string versionText = RequiredString(root, "engineVersion");
+            EngineVersion version;
+            if (!EngineVersion.TryParse(versionText, out version))
             {
                 throw new ManifestException(
-                    "The engine manifest has an invalid engine version '" + version +
+                    "The engine manifest has an invalid engine version '" + versionText +
                     "'. Expected major.minor.patch (for example 4.7.2).");
             }
 

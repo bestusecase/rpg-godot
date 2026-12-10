@@ -1,0 +1,59 @@
+[Unit]
+Description=RPG Godot content data-deploy worker
+Documentation=https://github.com/bestusecase/rpg-godot/blob/main/docs/DEPLOYMENT.md
+Wants=network-online.target
+After=network-online.target
+OnFailure=rpg-godot-alert@%N.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=rpg-godot-client
+# The game server runs as rpg-godot and only needs read access to the activated
+# pack and state.json, so the data directory is owned by the build user and
+# grouped to the runtime user.
+Group=rpg-godot
+WorkingDirectory=/var/lib/rpg-deploy
+EnvironmentFile=-/etc/rpg-godot/deploy.env
+Environment=HOME=/var/lib/rpg-deploy
+Environment=XDG_DATA_HOME=/var/lib/rpg-deploy/.local/share
+Environment=XDG_CACHE_HOME=/var/lib/rpg-deploy/.cache
+ExecStartPre=/usr/bin/test -r /etc/rpg-godot/deploy.env
+ExecStartPre=/usr/local/bin/data-deploy -version
+ExecStart=/usr/local/bin/data-deploy run \
+  --repo ${DATA_DEPLOY_REPO} \
+  --data-dir ${DATA_DEPLOY_DATA_DIR} \
+  --godot ${DATA_DEPLOY_GODOT} \
+  --poll-interval ${DATA_DEPLOY_POLL_INTERVAL}
+# The worker has no HTTP listener and accepts no inbound activation request.
+# It only fetches Git, validates packs, and swaps state.json under a file lock.
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+StateDirectory=rpg-deploy
+StateDirectoryMode=0750
+UMask=0027
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rpg-godot-deploy
+
+# The worker runs validation builds, so it gets its own unprivileged account and
+# never shares the auth service's user. It can write only its data directory.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/rpg-deploy
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

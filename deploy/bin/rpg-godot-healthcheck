@@ -1,0 +1,27 @@
+#!/bin/sh
+# Health check for the RPG Godot systemd stack.
+#
+# The ops CLI is the single health authority: it probes the auth health
+# endpoint, the loopback game admin socket, the auth database, the data-deploy
+# state document, and content/autosave freshness. It exits 2 when the connected
+# player count is unknown, 1 when a surface is degraded, and 0 when healthy.
+# This wrapper only resolves the config and binary; it never invents a status.
+# --notify turns one health snapshot into deduplicated email alerts and sends a
+# recovery message after the stack has been healthy again.
+
+set -eu
+
+config="${RPG_OPS_CONFIG:-/etc/rpg-godot/ops.json}"
+ops_bin="${RPG_OPS_BINARY:-/usr/local/bin/ops}"
+
+if [ ! -r "$config" ]; then
+	echo "rpg-godot healthcheck: config is not readable: $config" >&2
+	exit 3
+fi
+
+if [ ! -x "$ops_bin" ]; then
+	echo "rpg-godot healthcheck: ops binary is not executable: $ops_bin" >&2
+	exit 3
+fi
+
+exec "$ops_bin" status --config "$config" --notify --json

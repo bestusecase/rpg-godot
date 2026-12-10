@@ -19,6 +19,7 @@ var protocol_override := NetProtocol.PROTOCOL_VERSION
 var build_override := NetProtocol.BUILD_VERSION
 var hold_seconds := 5.0
 var overall_timeout := DEFAULT_TIMEOUT
+var expect_content_version := ""
 
 var joined_flag := false
 var welcome: Dictionary = {}
@@ -79,6 +80,8 @@ func _run() -> void:
 			await _run_full()
 		"actors":
 			await _run_actors()
+		"content":
+			await _run_content()
 		"late-join":
 			await _run_actors(true)
 		_:
@@ -95,6 +98,8 @@ func _connect(options: Dictionary = {}) -> void:
 	client.snapshot_applied.connect(_on_snapshot)
 	client.lifecycle_received.connect(_on_lifecycle)
 	client.world_state_applied.connect(_on_world_state)
+	client.content_applied.connect(_on_content_applied)
+	client.content_staged.connect(_on_content_staged)
 	var merged := {
 		"allow_unsafe_tls": allow_unsafe_tls,
 		"protocol": protocol_override,
@@ -166,6 +171,11 @@ func _run_incompatible() -> void:
 	_check(rejection_code == "incompatible_protocol", "incompatible protocol is rejected")
 	_check(not joined_flag, "incompatible client never receives a welcome")
 	_check(not welcome.has("slot"), "incompatible client never enters a character slot")
+	_check(
+		String(client.rejection.get("reason", "")) == "client_too_new"
+			and bool(client.rejection.get("update_required", false)),
+		"incompatible protocol carries the update-required reason matrix"
+	)
 
 
 func _run_timeout() -> void:
@@ -226,6 +236,52 @@ func _run_full() -> void:
 	_check(rejection_code == "server_full", "fifth connection receives server_full")
 	_check(not joined_flag, "full server never receives a welcome")
 	_check(not welcome.has("slot"), "full server never enters a character slot")
+
+
+## Two-client synchronized reload (#107). Each process records the version it
+## activated; the harness runs two of these together and injects a compatible
+## candidate and then an incompatible one through the data-deploy state pointer.
+func _run_content() -> void:
+	await _connect({"sync_content": true})
+	await _wait_until(
+		func() -> bool: return joined_flag or not rejection_code.is_empty(),
+		overall_timeout
+	)
+	_check(joined_flag, "content client joins before negotiating")
+	if not joined_flag:
+		return
+	_check(client.sync_content, "content negotiation is enabled")
+	var deadline := Time.get_ticks_msec() + int(maxf(hold_seconds, 1.0) * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		if client.content_version == expect_content_version:
+			break
+		await get_tree().create_timer(WAIT_STEP).timeout
+	_check(
+		not expect_content_version.is_empty() \
+			and client.content_version == expect_content_version,
+		"client activates the negotiated version '%s'" % expect_content_version
+	)
+	_check(client.content_offers_received >= 1, "client receives the pack offer")
+	_check(client.content_ready_sent >= 1, "client acknowledges a staged pack")
+	_check(client.content_manifest_bytes > 0, "client receives the manifest and resources")
+	_check(client.content_activations >= 1, "client publishes only on server activation")
+
+	# Observe the mismatch window: the harness points the deploy state at a
+	# protocol-2 pack after the activation above. The server must keep it
+	# staged and this client must stay connected on the compatible version.
+	var settle_deadline := Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < settle_deadline:
+		await get_tree().create_timer(WAIT_STEP).timeout
+	_check(
+		client.content_version == expect_content_version,
+		"client keeps the previous compatible version after a mismatch"
+	)
+	_check(
+		not client.content_versions.has("2.0.0"),
+		"client never activates the incompatible protocol-2 pack"
+	)
+	_check(rejection_code.is_empty(), "mismatch handling does not reject the client")
+	_check(not disconnected_flag, "mismatch handling does not drop the client")
 
 
 func _run_actors(require_existing_player := false) -> void:
@@ -356,6 +412,21 @@ func _on_lifecycle(message: Dictionary) -> void:
 	lifecycle_events.append(message)
 
 
+func _on_content_staged(version: String, ok: bool, code: String) -> void:
+	print("CONTENT STAGED ", JSON.stringify({
+		"version": version,
+		"ok": ok,
+		"code": code,
+	}))
+
+
+func _on_content_applied(version: String, fingerprint: String) -> void:
+	print("CONTENT ACTIVE ", JSON.stringify({
+		"version": version,
+		"fingerprint": fingerprint,
+	}))
+
+
 func _on_world_state(message: Dictionary) -> void:
 	world_state = message
 	world_state_count += 1
@@ -404,6 +475,10 @@ func _parse_args() -> void:
 		elif argument.begins_with("--expect-existing-players="):
 			expected_existing_players = int(
 				argument.substr("--expect-existing-players=".length())
+			)
+		elif argument.begins_with("--expect-content-version="):
+			expect_content_version = argument.substr(
+				"--expect-content-version=".length()
 			)
 		elif argument == "--tls-unsafe":
 			allow_unsafe_tls = true

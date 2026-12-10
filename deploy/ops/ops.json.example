@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "status": {
+    "auth_url": "http://127.0.0.1:8081",
+    "game_admin": "127.0.0.1:9101",
+    "database_path": "/var/lib/rpg-godot/online/auth.db",
+    "deploy_data_dir": "/var/lib/rpg-deploy",
+    "deploy_binary": "/usr/local/bin/data-deploy",
+    "auth_timeout": "3s",
+    "game_timeout": "3s",
+    "database_timeout": "3s",
+    "worker_stale_after": "2m",
+    "autosave_stale_after": "45s"
+  },
+  "deployment": {
+    "release_dir": "/srv/rpg-releases/current",
+    "server_binary": "/usr/local/bin/rpg-godot-server",
+    "auth_binary": "/usr/local/bin/portal",
+    "snapshot_dir": "/var/lib/rpg-godot/snapshots",
+    "backup_dir": "/var/lib/rpg-godot/builds",
+    "journal_path": "/var/lib/rpg-godot/deploy-journal.jsonl",
+    "auth_service": "rpg-godot-auth.service",
+    "game_service": "rpg-godot-server.service",
+    "deploy_timeout": "2m",
+    "autosave_timeout": "45s",
+    "health_timeout": "30s",
+    "backup": {
+      "work_dir": "/var/lib/rpg-godot/backups",
+      "destination": "s3",
+      "local_dir": "",
+      "s3": {
+        "endpoint": "https://s3.example.com",
+        "region": "us-east-1",
+        "bucket": "REPLACE-WITH-PRIVATE-BUCKET",
+        "prefix": "rpg-godot/backups",
+        "path_style": true
+      },
+      "key_file": "/etc/rpg-godot/backup.key",
+      "retention_days": 30,
+      "alert_webhook_url": "",
+      "alert_command": [],
+      "timeout": "15m"
+    }
+  }
+}

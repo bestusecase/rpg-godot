@@ -5,8 +5,10 @@ single executable for Windows and Linux. It owns the player-facing navigation
 scaffold, registration/verification/resend, password reset, and login/logout
 against the auth API, the private local session file, and the token handoff that
 starts Godot. Remembered passwords are opt-in and live only in the operating
-system credential store; self-update and signed release verification are
-deliberately later issues.
+system credential store. Signed self-update and rollback live in
+`internal/update`: the launcher verifies a release manifest, downloads the
+matching launcher and optional client, checks every size and SHA-256, installs
+atomically, and retains the previous build.
 
 The existing C# launcher under `launcher/` remains active and untouched. This
 document covers only `player-launcher/`.
@@ -21,8 +23,12 @@ player-launcher (Go)
   internal/credential opt-in OS credential store (Credential Manager / Secret Service)
   internal/handoff    random token, private descriptor, loopback TCP server
   internal/launcher   starts Godot, waits for the handoff, reaps the child
-  internal/app        CLI rendering, account/session commands, self-test, `run`
+  internal/offline    isolated local auth + authoritative server lifecycle
+  internal/release    signed release manifest parsing, ed25519 verification, artifact hashes
+  internal/update     signed discovery, verified download, atomic install, rollback
+  internal/app        CLI rendering, account/session commands, self-test, `run`, `release`, `update`, `rollback`
   cmd/player-launcher main entry point
+  cmd/release-tool    CI/operator tool to sign, verify, and inspect release manifests
 ```
 
 The shell has no GUI dependency yet. A future native toolkit or web view can
@@ -36,7 +42,7 @@ diagnostics.
 | ------------- | -------------------------------------------------- | ------- |
 | `account`     | `continue`, `diagnostics`                          | Login/logout and registration commands live in the CLI. |
 | `character`   | `online`, `offline`, `back`, `diagnostics`         | Choose play mode after character selection. |
-| `online`      | `start`, `back`, `diagnostics`                     | Start online co-op (auth and update flow later). |
+| `online`      | `start`, `back`, `diagnostics`                     | Start online co-op; the account and diagnostics screens point at `update`/`rollback`. |
 | `offline`     | `start`, `back`, `diagnostics`                     | Start the isolated local service stack. |
 | `diagnostics` | `back`                                             | Environment, protocol, and support information. |
 
@@ -266,11 +272,13 @@ environment, a URL, or a log line.
 cd player-launcher
 go build -o player-launcher ./cmd/player-launcher
 
-# Real Godot, offline mode, from a checkout.
+# Real Godot, offline mode, from a checkout. The launcher starts the local
+# auth/portal service and the authoritative Godot server first.
 ./player-launcher run \
   --godot "$HOME/Applications/godot/godot" \
   --game .. \
-  --mode offline
+  --mode offline \
+  --offline-auth-binary ../services/auth/auth-portal
 
 # Online play requires a login. The launcher exchanges the saved session for a
 # fresh 60-second game token and places it only in the private descriptor.
@@ -281,15 +289,290 @@ go build -o player-launcher ./cmd/player-launcher
 ```
 
 `run` uses `--godot godot` by default, so a Godot binary on `PATH` works too.
-`run --mode offline` does not read the session file or request a game token.
 `run --mode online` fails with a clear `login required` message when there is no
 saved session, the local expiry has passed, or the service rejects the saved
 session; it never falls back to starting the game without authentication.
+
+### Offline stack
+
+`run --mode offline` is not a separate game build. It starts the same services
+the public VPS runs, but every listener is on IPv4 loopback:
+
+1. The auth/portal service starts on `127.0.0.1:8091` (override with
+   `--offline-auth-addr`). It uses an explicit database at
+   `<data dir>/auth.db`, where the data directory defaults to the per-user
+   config directory (`rpg-godot/offline`) and is overridden by
+   `--offline-data-dir` or `RPG_GODOT_OFFLINE_DATA_DIR`.
+2. The same validated content worker from `services/data-deploy` starts in the
+   background. It mirrors the Git source, validates candidates through the same
+   Godot CLI, and writes `<data dir>/content/state.json` with the active pack
+   pointer. Offline packs live only under `<data dir>/content/`, never in the
+   online deployment directory. The worker polls immediately and then on the
+   configured interval; a slow or unreachable mirror never blocks local play.
+3. The authoritative Godot server starts on an OS-assigned ephemeral loopback
+   port with `--auth-url=http://127.0.0.1:8091` and
+   `--content-state=<data dir>/content/state.json`. No TLS certificate is used
+   because the traffic never leaves the machine.
+4. The launcher waits for the server's `SERVER READY` line, loads the isolated
+   offline session, exchanges it for a 60-second single-use game token, and
+   starts the client with `--connect=ws://127.0.0.1:<ephemeral>`.
+5. When the client exits (or the launcher is cancelled), the Godot server, the
+   auth/portal service, and the content worker are stopped. The launcher owns
+   both child processes and the worker; a service that was already running is
+   reused and left running.
+
+The content source defaults to the game checkout's `origin` remote, so a source
+checkout follows the same validated `main` stream as online play. Set
+`--offline-content-repo` or `RPG_GODOT_CONTENT_REPO` to an explicit Git URL or
+local path. `--offline-content-poll` / `RPG_GODOT_CONTENT_POLL` changes the
+interval (default 30 s), and `--offline-content-state` /
+`RPG_GODOT_CONTENT_STATE` overrides the pointer path. If no repository is
+configured or the mirror is unreachable, offline play keeps using the checked-in
+content or the last activated pack; the local auth server and game server never
+depend on the public VPS.
+
+Online and offline run the same worker code with different data directories.
+For the same commit, both derive the same manifest `content_version`, stamp the
+same `source_commit`, and therefore advertise the same bundle fingerprint to
+their clients. An invalid pack is rejected in both modes and leaves the active
+version unchanged.
+
+Offline sessions live in `<data dir>/session.json`, never in the online session
+file. Offline account commands (`register`, `verify`, `login`, `resend`,
+`forgot-password`, `reset-password`) start a temporary local portal when
+`--auth-url` is omitted. They persist to the same isolated database, skip the
+join code because the database is already private, and still require email
+verification before login or character entry. Email and content updates are the
+only paths that may use the internet.
+
+Isolation is structural:
+
+- Online and offline databases are different files. The launcher passes the
+  offline `-db` path explicitly and strips `AUTH_MODE`, `AUTH_DB_PATH`,
+  `AUTH_JOIN_CODE`, and TLS settings from the child environment, so an operator
+  shell cannot accidentally point the local stack at the shared world.
+- The offline server never opens SQLite; it reaches only the local auth/portal
+  over loopback, exactly like the public server.
+- No character, town, archive, session, or account transfer exists between
+  modes. The launcher prefers the online session when both files exist; pass
+  `--session-file <offline session>` to manage the local roster explicitly.
+
+The launcher finds the auth/portal executable beside itself (`auth-portal` or
+`auth-portal.exe`, `RPG_GODOT_AUTH_BINARY` overrides), the Godot server at the
+same `--godot` binary with `--server` (`RPG_GODOT_SERVER_BINARY` or
+`--offline-server-binary` overrides), and the offline data directory as above.
+A missing offline session prints a `login required` message instead of launching
+an unauthenticated world.
 
 The launcher logs only mode/status lines. It does not log the descriptor
 contents, handoff token, game token, account session token, password, child
 environment, or child arguments. The logger additionally redacts both tokens as
 defence in depth.
+
+## Signed release verification
+
+The launcher embeds only public ed25519 verification keys in
+`internal/release/trusted_keys.go`. It never contains a private key. A release
+is authenticated by a detached signature over the exact
+`release-manifest.json` bytes:
+
+```sh
+player-launcher release verify \
+  --manifest release-manifest.json \
+  --signature release-manifest.json.sig \
+  --artifact-dir .
+```
+
+The command checks the manifest schema, key id, manifest SHA-256, ed25519
+signature, every artifact size, and every artifact SHA-256. It prints
+`release verify: OK tag=... key=... artifacts=N` and exits nonzero on any
+failure. Production verification uses the embedded key; `--public-key` exists
+only for local development and tests. `--allow-test-key` is the explicit escape
+hatch for the checked-in test-vector placeholder.
+
+The checked-in trust store is a `TestOnly` placeholder so a checkout cannot
+pretend to verify a release. Before the first public release an operator runs
+`scripts/release/operator-setup.sh` to upload the private key to the protected
+`release` environment secret and rewrite `trusted_keys.go` with the matching
+public key. The release workflow refuses to sign with a key the embedded trust
+store does not match. See [`RELEASES.md`](RELEASES.md) for the manifest schema,
+artifact names, provisioning, and rotation.
+
+## Compatibility and update-required UX
+
+The server rejects an incompatible client before character entry with a stable
+update-required reason and the required/allowed protocol, build, and content
+matrix (see [`NETWORKING.md`](NETWORKING.md#compatibility-and-update-required-rejection)).
+The Godot client prints one whitelisted line:
+
+```text
+CLIENT REJECTED {"code":"incompatible_protocol","reason":"client_too_old",
+ "reason_code":"update_required","update_required":true,
+ "required_protocol":1,"client_protocol":0,"required_content_schema":1}
+```
+
+`run --mode online` forwards the child output unchanged and parses only that
+line. On an update-required mismatch it prints a plain-language explanation of
+what the server requires versus what the client reported, then checks the signed
+release feed for a newer build that matches the required protocol and content
+schema:
+
+- **Compatible release found** — prints the version and the exact action, for
+  example
+  `player-launcher update --with-client --required-protocol=2 --required-content-schema=1`.
+  The explicit flags let the older launcher install the signed release for the
+  server's contract even when its own compiled protocol predates the bump.
+- **No compatible release** — says so plainly and points the player at the
+  server operator.
+- **Feed unreachable or unverified** — says the check could not complete and
+  still offers the update action.
+
+The check only discovers and verifies a signed manifest; it never installs until
+the player runs `update`. The parsed rejection is restricted to version metadata,
+so a password, session token, game token, reconnect capability, or arbitrary
+server field can never appear in the launcher's explanation, arguments, logs, or
+diagnostics. A compatible client receives a normal `welcome` and continues to
+character selection without any extra prompt.
+
+## Self-update and rollback
+
+`player-launcher update` discovers a signed release, verifies it, and installs
+the launcher for the current platform. `player-launcher rollback` restores the
+build that the last update replaced.
+
+```sh
+# Check the GitHub "latest" release without changing anything.
+player-launcher update --check
+
+# Install the newer launcher (and the matching game client with --with-client).
+player-launcher update
+
+# Use an operator mirror or a local test server.
+player-launcher update --release-url https://releases.example.com/rpg-godot
+
+# Restore the previous launcher after a bad update.
+player-launcher rollback
+
+# Compatibility update for a server that requires a newer protocol/schema.
+player-launcher update --with-client --required-protocol=2 --required-content-schema=1
+```
+
+`--required-protocol` and `--required-content-schema` override the release
+contract that `update` compares before installing. The compatibility UX fills
+them from the server's rejection so a launcher that predates a protocol bump can
+still install the newer signed bridge release. They default to `0`, which keeps
+the existing "must match this launcher" behaviour.
+
+`--release-url` is also read from `RPG_GODOT_RELEASE_URL`; the default is
+`https://github.com/bestusecase/rpg-godot/releases/latest/download`. The
+install root defaults to the directory containing the running launcher and can
+be overridden with `--install-dir` or `RPG_GODOT_LAUNCHER_DIR`. Plain `http` is
+accepted only for loopback addresses so the local test server works without
+weakening real releases.
+
+### Order of checks
+
+Nothing is installed until every check below succeeds:
+
+1. Fetch `release-manifest.json` and `release-manifest.json.sig` from the
+   release base URL.
+2. Verify the detached ed25519 signature with the embedded trust store, the
+   manifest schema, and the SHA-256 binding between signature and manifest.
+3. Require a consistent release: `tag == "v" + version`, launcher version
+   equal to the release version, target newer than the installed version, and
+   target at or above `compatibility.min_launcher` and `launcher.min_version`.
+4. Require the release's `compatibility.protocol` and
+   `compatibility.content_schema` to equal the values this launcher supports,
+   or the server-required values supplied by `--required-protocol` and
+   `--required-content-schema` from the compatibility UX.
+5. Select the `launcher` artifact (and optionally `client`) for the current
+   `platform`/`arch`. A missing artifact is an incompatible release.
+6. Download each artifact into a private staging directory, enforcing the
+   signed size (a transfer larger than the manifest size is truncated and
+   rejected) and computing SHA-256 while streaming.
+7. Re-read the staged manifest and signature, verify them again, and re-check
+   every staged artifact with `release.VerifyArtifact`. The bytes on disk, not
+   just the network response, are what get installed.
+
+A signature failure returns `release manifest rejected`; a wrong size or hash
+returns `artifact integrity check failed`; an older or mismatched version
+returns `release version is not newer` or `release manifest rejected`; a
+protocol/content-schema/missing-artifact problem returns `release is
+incompatible with this launcher`. In every case the current launcher file and
+install state are untouched.
+
+### Atomic install and retained build
+
+Managed files live under the install root:
+
+```text
+<install>/player-launcher(.exe)          # entry the player runs
+<install>/<client artifact name>          # only with --with-client
+<install>/.rpg-update/state.json          # atomic current/previous pointer
+<install>/.rpg-update/releases/<id>/      # verified copies + manifest/signature
+<install>/.rpg-update/recovery/           # stable copy of the last known-good build
+<install>/.rpg-update/staging/            # per-attempt temp dir, removed on failure
+```
+
+Before replacing anything, the updater copies the running launcher (and an
+installed client) into a `previous-*` release directory, records its size and
+SHA-256 in `state.json`, and only then stages the new release. The new release
+is downloaded and fully verified in `staging/`, renamed into `releases/`, and
+the entry files are replaced through a same-directory temporary file plus
+rename. `state.json` is written with the same temp-plus-rename pattern. A
+network drop, disk-full error, or interrupted download therefore leaves the old
+entry file and the old state in place, and a crash at any point leaves either
+the old or the new pointer rather than a truncated file.
+
+Rollback reads `state.json`, re-checks the retained file's recorded size and
+SHA-256 (and re-verifies the signed manifest when one was recorded), then
+replaces the entry the same way. The build being replaced is retained as the
+new `previous`, so a rollback can itself be rolled back. `rollback` with no
+retained build reports `no previous installation to roll back to` and changes
+nothing. Old unreferenced `releases/` directories are pruned after a successful
+install or rollback.
+
+Because an update could install a build that cannot start at all, the build
+being replaced is also copied to the stable path
+`<install>/.rpg-update/recovery/player-launcher(.exe)` (and the client, if
+installed). Run that file directly if the new launcher will not start, then run
+`player-launcher rollback` from it.
+
+### Windows
+
+On Unix, renaming a new file over a running executable is atomic and the
+running process keeps its old inode. Windows holds an exclusive lock on a
+running `.exe`, so when the direct rename fails the updater:
+
+1. copies the verified new file beside the target as
+   `<entry>.pending-<pid>`;
+2. writes `.rpg-update/pending-swap.json` with the source, target, and expected
+   SHA-256;
+3. writes `.rpg-update/finish-update.ps1` and starts PowerShell with the
+   launcher's PID;
+4. reports `staged launcher ...; it will replace the running launcher when this
+   process exits`.
+
+The helper waits for the launcher to exit, re-checks each staged file's
+SHA-256, moves it over the target, removes the plan, and restarts the launcher.
+If the launcher is not locked (for example an update run before first start, or
+a client file), the normal atomic rename is used. `rollback` cancels any
+pending plan and restores the retained build.
+
+### Progress and recoverable errors
+
+Downloads print the artifact name, total size, and 10% progress steps.
+Verification and installation print their own lines, ending with
+`installed launcher <version> (previous <version> retained); restart the
+launcher to use it` (or the staged/restart message on Windows). Failures are
+reported on standard error with the `player-launcher: update:` or
+`player-launcher: rollback:` prefix and a non-zero exit code; the current
+launcher remains runnable and the next `update` starts from a clean staging
+directory.
+
+`--public-key` and `--allow-test-key` exist for local development and tests,
+mirroring `release verify`. Production update and rollback use only the
+embedded trust store.
 
 ## Threat model
 
@@ -312,6 +595,9 @@ Mitigations:
   also 60 seconds and single-use.
 - Descriptor and directory removed after success, denial, timeout, or normal
   shutdown.
+- Release manifests are ed25519-signed; the launcher trusts only public keys
+  embedded at build time and verifies every artifact size and SHA-256 before an
+  updater may use it.
 
 Residual risks:
 
@@ -327,8 +613,19 @@ Residual risks:
   by Windows Credential Manager or the Linux Secret Service and protected by
   the operating-system user profile; the launcher adds no plaintext file of its
   own. A same-user process can still ask the credential store for the item, so
-  the OS user boundary remains the trust boundary. Release-signature
-  verification is a separate follow-up issue.
+  the OS user boundary remains the trust boundary.
+- Release verification and self-update are only as strong as the protection
+  around the private signing key. The key lives only in the protected release
+  environment secret; a compromised key or an unreviewed rotation defeats the
+  manifest signature and can therefore authorize a malicious launcher update.
+- A same-user process can modify the local install state or retained files. The
+  updater re-checks recorded hashes and re-verifies the signed manifest before
+  rollback, so corruption is detected, but a hostile process with write access
+  to the install directory is outside the assumed trust boundary (it could also
+  replace the launcher directly).
+- The Windows swap helper runs as the same user and is written under the
+  install directory; it re-checks the staged SHA-256 but relies on the same OS
+  user boundary.
 
 ## Tests and builds
 
@@ -385,6 +682,29 @@ token, game-token exposure, and online bootstrap rejection of a missing or
 expired game token while offline still succeeds without one. It prints named
 `PASS`/`FAIL` lines and exits nonzero on failure.
 
+Release verification tests live in `internal/release`. They generate test-only
+ed25519 keys, sign manifests, publish a fake release over `httptest`, download
+the manifest/signature/artifacts, and verify the signature, sizes, and hashes.
+They also prove tampered manifests, tampered artifacts, unknown keys, test-only
+keys, and hash mismatches fail. `release_commands_test.go` covers the CLI
+`release verify` command. The auth service's `internal/releases` tests serve a
+fake signed release directory and assert content types, cache headers, method
+rejection, and traversal rejection.
+
+Update tests live in `internal/update`. They publish a signed fake release over
+a local **HTTPS** `httptest` server with the client trusting its test
+certificate, and cover: successful download/verify/install, signature failure,
+SHA-256 failure, size failure, interrupted download (the server aborts after a
+partial body), wrong/older/mismatched versions, protocol/content-schema/minimum
+launcher incompatibility, a missing platform artifact, `--check` leaving the
+install untouched, client installation, rollback, rollback without a previous
+build, a tampered retained build, and the generated Windows swap helper. Each
+rejection assertion also checks that the running launcher file and install state
+did not change. `update_commands_test.go` covers the CLI commands over a
+loopback test server.
+
 CI is `.github/workflows/player-launcher.yml`: Ubuntu and Windows matrix,
 Go 1.27.x, vet, tests, native build, headless `--self-test`, and artifact
-upload. The workflow also supports manual dispatch.
+upload. The workflow also supports manual dispatch. Signed releases and their
+download-and-verify check run in `.github/workflows/release.yml`; see
+[`RELEASES.md`](RELEASES.md).

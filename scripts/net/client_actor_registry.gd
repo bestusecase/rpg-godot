@@ -23,6 +23,9 @@ var missing_removals := 0
 var stale_snapshots := 0
 var reuse_violations := 0
 var invalid_records := 0
+## Legitimate same-identity resumes: a reserved actor ID returns after the
+## disconnect grace window instead of being counted as a reuse violation.
+var rejoin_spawns := 0
 
 ## Monotonic never-reuse invariant. Any actor ID at or below this value must
 ## already be active; otherwise the server reused a retired ID.
@@ -53,6 +56,27 @@ class Actor:
 	var player_slot := -1
 	var weapon_id := ""
 	var player_name := ""
+	## Authoritative skill cooldowns/charge data for the active weapon. Each
+	## entry carries slot, id, behavior, cooldown_ms, remaining_ms, radius,
+	## storm_radius, and cast_range. Client prediction is corrected from here.
+	var skills: Array = []
+	## Authoritative dodge charges, max, recharge ratio, and gate timer.
+	var dodge: Dictionary = {}
+	## In-progress server skill or storm-aim phase, or empty.
+	var cast: Dictionary = {}
+	## Authoritative weakness, stun, knockback, carry, and carrier state for an
+	## enemy. Empty for other actor kinds. Client code mirrors it and never
+	## derives or submits these values (#85).
+	var status: Dictionary = {}
+	## Storm zone geometry and cadence, present only for `kind == storm`.
+	var storm_radius := 0.0
+	var storm_caster := -1
+	var storm_duration_ms := 0
+	var storm_remaining_ms := 0
+	var storm_tick_interval_ms := 0
+	var storm_tick_damage := 0.0
+	var storm_ticks_total := 0
+	var storm_ticks_done := 0
 	var updated_ms := 0
 	var last_seq := -1
 
@@ -92,6 +116,16 @@ func clear() -> void:
 	_actors.clear()
 	_latest_snapshot_seq = -1
 	highest_actor_id_seen = 0
+	records_applied = 0
+	world_states_applied = 0
+	duplicate_records = 0
+	duplicate_spawn_events = 0
+	unknown_actor_events = 0
+	missing_removals = 0
+	stale_snapshots = 0
+	reuse_violations = 0
+	invalid_records = 0
+	rejoin_spawns = 0
 
 
 func get_actor(actor_id: int) -> Actor:
@@ -201,11 +235,17 @@ func apply_event(message: Dictionary, now_ms: int = -1) -> void:
 
 	match event:
 		"spawn":
+			var rejoin := bool(message.get("rejoin", false))
 			if _actors.has(actor_id):
 				duplicate_spawn_events += 1
 			elif actor_id <= highest_actor_id_seen:
-				reuse_violations += 1
-				return
+				# A reserved identity may resume after its reliable despawn even
+				# though the monotonic high-water mark has passed it. Every other
+				# old-ID spawn stays a reuse violation.
+				if not rejoin:
+					reuse_violations += 1
+					return
+				rejoin_spawns += 1
 			_remember_actor_id(actor_id)
 			_upsert(record, int(message.get("seq", -1)), now)
 		"death":
@@ -269,6 +309,7 @@ func summary() -> Dictionary:
 		"missing_removals": missing_removals,
 		"stale_snapshots": stale_snapshots,
 		"reuse_violations": reuse_violations,
+		"rejoin_spawns": rejoin_spawns,
 		"highest_actor_id_seen": highest_actor_id_seen,
 		"invalid_records": invalid_records,
 	}
@@ -335,6 +376,26 @@ func _upsert(record: Dictionary, sequence: int, now_ms: int) -> void:
 	actor.player_slot = int(record.get("player_slot", -1))
 	actor.weapon_id = String(record.get("weapon_id", ""))
 	actor.player_name = String(record.get("player_name", ""))
+	var skills_value: Variant = record.get("skills", [])
+	actor.skills = (skills_value as Array).duplicate(true) \
+		if typeof(skills_value) == TYPE_ARRAY else []
+	var dodge_value: Variant = record.get("dodge", {})
+	actor.dodge = (dodge_value as Dictionary).duplicate(true) \
+		if typeof(dodge_value) == TYPE_DICTIONARY else {}
+	var cast_value: Variant = record.get("cast", {})
+	actor.cast = (cast_value as Dictionary).duplicate(true) \
+		if typeof(cast_value) == TYPE_DICTIONARY else {}
+	var status_value: Variant = record.get("status", {})
+	actor.status = (status_value as Dictionary).duplicate(true) \
+		if typeof(status_value) == TYPE_DICTIONARY else {}
+	actor.storm_radius = float(record.get("radius", 0.0))
+	actor.storm_caster = int(record.get("caster", -1))
+	actor.storm_duration_ms = int(record.get("duration_ms", 0))
+	actor.storm_remaining_ms = int(record.get("remaining_ms", 0))
+	actor.storm_tick_interval_ms = int(record.get("tick_interval_ms", 0))
+	actor.storm_tick_damage = float(record.get("tick_damage", 0.0))
+	actor.storm_ticks_total = int(record.get("ticks_total", 0))
+	actor.storm_ticks_done = int(record.get("ticks_done", 0))
 	actor.updated_ms = now_ms
 	actor.last_seq = sequence
 	if refresh_segment:

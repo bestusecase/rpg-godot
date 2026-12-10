@@ -40,6 +40,7 @@ by the manifest.
 | `resources/equipment/` | Checked-in cosmetic `EquipmentDef` resources. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
+| `tests/content_pack_bundle_smoke.gd` | Reads a deployed project tree, installs it, and proves staging uses the pack's values. |
 | `tests/content_applier_smoke.gd` | Live update scenario: health ratio, cooldowns, HUD, new spawns, and quarantine. |
 | `tests/content_sync_smoke.gd` | Two-client negotiation, shared activation, prediction rebind, and incompatible staging. |
 | `tests/loadout_smoke.gd` | Runtime weapon loadout and saved-equipment reference suite. |
@@ -347,6 +348,24 @@ set still validates and can be activated, but a `LevelSimulation` reports
 
 Any failure leaves `Result.registry` null. The active registry is never
 mutated, so an invalid pack cannot change live content.
+
+### Deployed packs and exported builds
+
+A `data-deploy` pack mirrors the project root: `content/manifest.json` keeps
+`res://` resource paths, and the files they name live under the same root. The
+bundle reader resolves every `res://` entry against that root, so the dedicated
+server distributes the pack's own bytes rather than the copies embedded in its
+executable. When staging a runtime update, `ContentSyncServer` installs those
+bytes into a writable `user://` cache and validates the installed manifest, so
+the live registry also carries the pack's values. Without that step an exported
+server would validate old PCK data under a new content version.
+
+The export setting `editor/export/convert_text_resources_to_binary` must stay
+`false` (the project default here). With conversion enabled, `.tres` files ship
+as `.remap` + binary and cannot be read back with `FileAccess`, which leaves the
+startup fingerprint empty and makes late joins fail with
+`content_unavailable`. CI asserts that the exported dedicated server advertises
+a non-empty fingerprint.
 
 ### Failure classification
 

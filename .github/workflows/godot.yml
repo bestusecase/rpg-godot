@@ -125,6 +125,13 @@ jobs:
           grep -q "CONTENT PACK STORE SMOKE: PASS" content-pack-smoke.log
           ! grep -qE "SCRIPT ERROR:|^ERROR:" content-pack-smoke.log
 
+      - name: Content pack bundle scenario
+        run: |
+          set -o pipefail
+          godot --headless --path . res://tests/content_pack_bundle_smoke.tscn 2>&1 | tee content-bundle-smoke.log
+          grep -q "CONTENT PACK BUNDLE SMOKE: PASS" content-bundle-smoke.log
+          ! grep -qE "SCRIPT ERROR:|^ERROR:" content-bundle-smoke.log
+
       - name: Runtime content applier scenario
         run: |
           set -o pipefail
@@ -260,6 +267,11 @@ jobs:
             --headless -- --port=0 > linux-server-start.log 2>&1 || true
           grep -q "SERVER READY " linux-server-start.log
           grep -q '"players":0' linux-server-start.log
+          # An exported PCK must expose the checked-in pack as raw text. If
+          # text resources are converted to binary, this fingerprint is empty
+          # and every late join later fails with content_unavailable.
+          grep -qE 'SERVER CONTENT ACTIVE .*"fingerprint":"[0-9a-f]+"' linux-server-start.log
+          ! grep -q '"fingerprint":""' linux-server-start.log
           ! grep -q "SCRIPT ERROR:" linux-server-start.log
 
       - name: Upload Linux artifacts
@@ -287,6 +299,7 @@ jobs:
             handoff-smoke.log
             content-smoke.log
             content-pack-smoke.log
+            content-bundle-smoke.log
             content-applier-smoke.log
             net-smoke.log
             wss-harness.log

@@ -106,24 +106,22 @@ func activation_ready(session_ids: Array) -> bool:
 func offer(manifest_path: String) -> Dictionary:
 	if applier == null:
 		return _record_failure("invalid", "", "", ["content applier is not configured"])
-	var result := applier.stage(manifest_path)
-	if result == null:
-		return _record_failure("invalid", "", "", ["content stage returned no result"])
-	if result.outcome != "staged":
-		var code := "incompatible" if result.outcome == "incompatible" else "invalid"
-		var failed_version := String(result.to_version)
-		if failed_version.is_empty():
-			failed_version = _candidate_version(manifest_path)
-		return _record_failure(code, failed_version, "", result.errors)
-
+	# Read the candidate from its own files first. An exported server's res://
+	# tree contains the build's remapped resources, not the newer pack that the
+	# data-deploy worker published, so staging straight from the manifest path
+	# would validate old data under a new version.
 	var pack := Bundle.read_pack(manifest_path)
 	if not bool(pack.get("ok", false)):
-		applier.discard_pending()
-		return _record_failure("invalid", result.to_version, "", [String(pack.get("error", ""))])
-	var version := String(result.to_version)
+		return _record_failure(
+			"invalid", _candidate_version(manifest_path), "", [String(pack.get("error", ""))]
+		)
+	var version := _manifest_version(String(pack.get("manifest_text", "")))
+	if version.is_empty():
+		version = _candidate_version(manifest_path)
 	var fingerprint := String(pack.get("fingerprint", ""))
+	if version.is_empty() or fingerprint.is_empty():
+		return _record_failure("invalid", version, fingerprint, ["content pack has no version"])
 	if version == active_version and fingerprint == active_fingerprint:
-		applier.discard_pending()
 		var unchanged := {
 			"outcome": "up_to_date",
 			"version": version,
@@ -133,6 +131,25 @@ func offer(manifest_path: String) -> Dictionary:
 		last_offer = unchanged
 		status = "active"
 		return unchanged
+
+	# Stage a writable copy whose manifest names user:// files. The live
+	# registry then serves the pack's actual values instead of the PCK copies.
+	var installed := Bundle.install(
+		version, fingerprint, String(pack.get("manifest_text", "")), pack.get("files", []) as Array
+	)
+	if not bool(installed.get("ok", false)):
+		return _record_failure(
+			"invalid", version, fingerprint, [String(installed.get("error", ""))]
+		)
+	var result := applier.stage(String(installed.get("manifest_path", "")))
+	if result == null:
+		return _record_failure("invalid", version, fingerprint, ["content stage returned no result"])
+	if result.outcome != "staged":
+		var code := "incompatible" if result.outcome == "incompatible" else "invalid"
+		var failed_version := String(result.to_version)
+		if failed_version.is_empty():
+			failed_version = version
+		return _record_failure(code, failed_version, fingerprint, result.errors)
 
 	var chunks: Array[String] = Bundle.encode_chunks(
 		String(pack.get("manifest_text", "")), pack.get("files", []) as Array
@@ -276,6 +293,15 @@ func _record_failure(
 	}
 	last_offer = result
 	return result
+
+
+## Version carried by the pack bytes the server is about to distribute. The
+## install cache and negotiation use it before the registry exists.
+func _manifest_version(manifest_text: String) -> String:
+	var parsed: Variant = JSON.parse_string(manifest_text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return ""
+	return String((parsed as Dictionary).get("content_version", ""))
 
 
 ## Best-effort version for diagnostics when validation rejects the candidate

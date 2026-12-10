@@ -1168,12 +1168,23 @@ func _send_current_content(connection: Connection) -> void:
 		return
 	var bundle := content_sync.active_bundle()
 	if not bool(bundle.get("ok", false)):
+		var detail := String(bundle.get("error", "active content is unavailable"))
+		print("SERVER CONTENT UNAVAILABLE ", JSON.stringify({
+			"version": content_sync.active_version,
+			"manifest": content_sync.active_manifest_path,
+			"error": detail,
+		}))
+		StructuredLog.event("rpg-godot-server", "content_unavailable", {
+			"version": content_sync.active_version,
+			"manifest": content_sync.active_manifest_path,
+			"error": detail,
+		}, "error")
 		_send(connection, NetProtocol.content_state(
 			content_sync.active_version,
 			content_sync.active_fingerprint,
 			"rejected",
 			"content_unavailable",
-			String(bundle.get("error", "active content is unavailable"))
+			detail
 		))
 		return
 	_send_content_bundle(connection, bundle, "active")

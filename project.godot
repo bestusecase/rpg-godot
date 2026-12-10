@@ -31,3 +31,7 @@ common/physics_ticks_per_second=60
 
 anti_aliasing/quality/msaa_3d=2
 environment/defaults/default_clear_color=Color(0.06, 0.07, 0.1, 1)
+
+[editor]
+
+export/convert_text_resources_to_binary=false

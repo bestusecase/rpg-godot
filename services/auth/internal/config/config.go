@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,7 @@ const (
 	envShutdownTimeout = "AUTH_SHUTDOWN_TIMEOUT"
 	envJoinCode        = "AUTH_JOIN_CODE"
 	envReleaseDir      = "AUTH_RELEASE_DIR"
+	envPublicURL       = "AUTH_PUBLIC_URL"
 
 	minJoinCodeLength = 8
 	maxJoinCodeLength = 256
@@ -59,6 +61,10 @@ type Config struct {
 	ShutdownTimeout time.Duration
 	JoinCode        string
 	ReleaseDir      string
+	// PublicURL is the externally reachable portal base URL, for example
+	// https://portal.example.test. When set, verification emails include a
+	// clickable link under it. Empty keeps the code-only message.
+	PublicURL string
 }
 
 // Overrides lets command-line flags win over environment variables. Empty
@@ -71,6 +77,7 @@ type Overrides struct {
 	TLSKeyFile   string
 	JoinCode     string
 	ReleaseDir   string
+	PublicURL    string
 	// DatabaseOnly resolves the database settings for a migration-only run.
 	// The process opens no listener, so the online join code and TLS files are
 	// not required; the code-deploy orchestrator uses this to migrate a
@@ -110,6 +117,10 @@ func Load(overrides Overrides) (Config, error) {
 	if releaseDir != "" {
 		releaseDir = filepath.Clean(releaseDir)
 	}
+	publicURL := strings.TrimRight(
+		strings.TrimSpace(firstNonEmpty(overrides.PublicURL, os.Getenv(envPublicURL))),
+		"/",
+	)
 
 	shutdownTimeout, err := shutdownTimeout()
 	if err != nil {
@@ -125,6 +136,7 @@ func Load(overrides Overrides) (Config, error) {
 		ShutdownTimeout: shutdownTimeout,
 		JoinCode:        joinCode,
 		ReleaseDir:      releaseDir,
+		PublicURL:       publicURL,
 	}
 
 	if err := validate(cfg, overrides.DatabaseOnly); err != nil {
@@ -211,6 +223,19 @@ func validate(cfg Config, databaseOnly bool) error {
 		}
 		if len(cfg.JoinCode) > maxJoinCodeLength {
 			return fmt.Errorf("%s must be at most %d characters", envJoinCode, maxJoinCodeLength)
+		}
+	}
+
+	if cfg.PublicURL != "" {
+		parsed, err := url.Parse(cfg.PublicURL)
+		if err != nil || parsed.Host == "" {
+			return fmt.Errorf("%s must be an absolute http(s) URL", envPublicURL)
+		}
+		if parsed.Scheme != "https" && parsed.Scheme != "http" {
+			return fmt.Errorf("%s must use http or https", envPublicURL)
+		}
+		if parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != "" {
+			return fmt.Errorf("%s must be a base URL with no path, query, or fragment", envPublicURL)
 		}
 	}
 

@@ -336,3 +336,45 @@ func TestReleaseDirectoryIsOptionalAndMustExist(t *testing.T) {
 		t.Fatal("release directory pointing at a file was accepted")
 	}
 }
+
+func TestPublicURLIsNormalizedAndValidated(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_PUBLIC_URL", " https://portal.example.test/ ")
+
+	cfg, err := config.Load(config.Overrides{})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if want := "https://portal.example.test"; cfg.PublicURL != want {
+		t.Fatalf("PublicURL = %q, want %q", cfg.PublicURL, want)
+	}
+
+	for _, value := range []string{
+		"portal.example.test",
+		"ftp://portal.example.test",
+		"https://portal.example.test/base",
+		"https://portal.example.test/?x=1",
+	} {
+		value := value
+		t.Run(value, func(t *testing.T) {
+			clearAuthEnv(t)
+			t.Setenv("AUTH_PUBLIC_URL", value)
+			if _, err := config.Load(config.Overrides{}); err == nil {
+				t.Fatalf("Load() error = nil for %q, want validation error", value)
+			}
+		})
+	}
+}
+
+func TestPublicURLOverrideWinsOverEnvironment(t *testing.T) {
+	clearAuthEnv(t)
+	t.Setenv("AUTH_PUBLIC_URL", "https://env.example.test")
+
+	cfg, err := config.Load(config.Overrides{PublicURL: "http://127.0.0.1:8091"})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if want := "http://127.0.0.1:8091"; cfg.PublicURL != want {
+		t.Fatalf("PublicURL = %q, want %q", cfg.PublicURL, want)
+	}
+}

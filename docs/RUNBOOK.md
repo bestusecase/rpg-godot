@@ -200,6 +200,8 @@ sudoedit /etc/rpg-godot/ops.json
 The installed files contain placeholders. In particular:
 
 - `AUTH_JOIN_CODE` must be a private value of 8–256 characters.
+- `AUTH_PUBLIC_URL` is the public portal base URL used for verification links,
+  for example `https://<portal-host>`. Leave it unset to send the code only.
 - `AUTH_ADDR` stays `127.0.0.1:8081`; Caddy terminates public TLS.
 - `RPG_GODOT_PORT` and `RPG_GODOT_ADMIN_PORT` stay loopback ports `9100` and
   `9101`.

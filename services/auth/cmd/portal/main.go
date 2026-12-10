@@ -59,6 +59,7 @@ func run(args []string, logger *slog.Logger) error {
 		tlsKey      = flags.String("tls-key", "", "TLS key file (env AUTH_TLS_KEY_FILE)")
 		joinCode    = flags.String("join-code", "", "private registration join code (env AUTH_JOIN_CODE; required online)")
 		releaseDir  = flags.String("release-dir", "", "directory of signed release assets to serve (env AUTH_RELEASE_DIR)")
+		publicURL   = flags.String("public-url", "", "public portal base URL for verification links (env AUTH_PUBLIC_URL)")
 		migrateOnly = flags.Bool("migrate-only", false, "apply pending migrations and exit (code deploy)")
 		showVersion = flags.Bool("version", false, "print version and exit")
 	)
@@ -79,6 +80,7 @@ func run(args []string, logger *slog.Logger) error {
 		TLSKeyFile:   *tlsKey,
 		JoinCode:     *joinCode,
 		ReleaseDir:   *releaseDir,
+		PublicURL:    *publicURL,
 		DatabaseOnly: *migrateOnly,
 	})
 	if err != nil {
@@ -135,6 +137,7 @@ func run(args []string, logger *slog.Logger) error {
 		Logger:          logger,
 		JoinCode:        cfg.JoinCode,
 		RequireJoinCode: cfg.RequireJoinCode(),
+		PublicURL:       cfg.PublicURL,
 	})
 	if err != nil {
 		return fmt.Errorf("configure account service: %w", err)
@@ -173,6 +176,7 @@ func run(args []string, logger *slog.Logger) error {
 		Version: version,
 	}))
 	mux.Handle("/api/v1/", accountAPI)
+	mux.Handle("/verify", api.VerifyPage(accounts, logger))
 
 	if cfg.ReleaseDir != "" {
 		releaseHandler, err := releases.New(cfg.ReleaseDir, logger)

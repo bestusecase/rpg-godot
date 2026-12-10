@@ -77,6 +77,8 @@ printf '%s\n' "$PASSWORD" | player-launcher register \
 
 # Verify with the code from the email.
 player-launcher verify --token "$CODE"
+# When the portal sets AUTH_PUBLIC_URL, the same email also carries a
+# click-to-verify link; opening it verifies the account without the CLI.
 
 # Ask for a fresh code; the previous unused code stops working.
 player-launcher resend --email player@example.com

@@ -197,10 +197,7 @@ var state: int:
 
 @onready var hit_zone: HitZone = $HitZone
 @onready var visual: Node3D = $Visual
-@onready var body_mesh: MeshInstance3D = $Visual/Body
-@onready var facing_mesh: MeshInstance3D = $Visual/Facing
-@onready var sword_pivot: Node3D = $Visual/SwordPivot
-@onready var sword_mesh: MeshInstance3D = $Visual/SwordPivot/Sword
+@onready var appearance: PlayerAppearance = $Visual
 @onready var camera_yaw: Node3D = $CameraYaw
 @onready var camera_pitch: Node3D = $CameraYaw/CameraPitch
 @onready var spring_arm: SpringArm3D = $CameraYaw/CameraPitch/SpringArm3D
@@ -223,9 +220,6 @@ var _moveset: PlayerMoveSet
 var _feedback: PlayerFeedback
 var _pending_skill_set: WeaponSkillSet
 var _queued_intent: ActorIntent
-var _bow_pivot: Node3D
-var _body_material: StandardMaterial3D
-var _base_body_color := Color(0.30, 0.45, 0.72)
 var _storm_marker: Node3D
 
 
@@ -361,11 +355,7 @@ func rebind_content(registry: ContentRegistry) -> bool:
 func _ready() -> void:
 	health = max_health
 	_sync_weapon_selection()
-	_setup_visuals()
-	_feedback = PlayerFeedback.new(
-		self, visual, sword_pivot, _bow_pivot, camera, _body_material
-	)
-	_feedback.set_body_color(_base_body_color)
+	_feedback = PlayerFeedback.new(self, appearance, camera)
 	_moveset = PlayerMoveSet.new(self)
 	_moveset.health_tick = _tick_regen
 	_connect_move_set()
@@ -442,79 +432,6 @@ func _sync_weapon_ids() -> void:
 	weapon_ids.clear()
 	for weapon in weapons:
 		weapon_ids.append(weapon.id if weapon != null else &"")
-
-
-func _setup_visuals() -> void:
-	_body_material = StandardMaterial3D.new()
-	_body_material.albedo_color = _base_body_color
-	_body_material.metallic = 0.25
-	_body_material.roughness = 0.55
-	body_mesh.material_override = _body_material
-
-	var facing_mat := StandardMaterial3D.new()
-	facing_mat.albedo_color = Color(0.92, 0.75, 0.30)
-	facing_mat.roughness = 0.4
-	facing_mesh.material_override = facing_mat
-
-	var sword_mat := StandardMaterial3D.new()
-	sword_mat.albedo_color = Color(0.78, 0.82, 0.9)
-	sword_mat.metallic = 0.85
-	sword_mat.roughness = 0.25
-	sword_mesh.material_override = sword_mat
-
-	_build_bow_visual()
-
-
-func _build_bow_visual() -> void:
-	_bow_pivot = Node3D.new()
-	_bow_pivot.name = "BowPivot"
-	_bow_pivot.position = Vector3(-0.46, 1.02, 0.0)
-	visual.add_child(_bow_pivot)
-
-	var wood := StandardMaterial3D.new()
-	wood.albedo_color = Color(0.38, 0.22, 0.12)
-	wood.roughness = 0.65
-
-	var upper := MeshInstance3D.new()
-	var upper_mesh := BoxMesh.new()
-	upper_mesh.size = Vector3(0.055, 0.72, 0.055)
-	upper.mesh = upper_mesh
-	upper.position = Vector3(0.0, 0.36, 0.0)
-	upper.rotation.z = -0.26
-	upper.material_override = wood
-	_bow_pivot.add_child(upper)
-
-	var lower := MeshInstance3D.new()
-	var lower_mesh := BoxMesh.new()
-	lower_mesh.size = Vector3(0.055, 0.72, 0.055)
-	lower.mesh = lower_mesh
-	lower.position = Vector3(0.0, -0.36, 0.0)
-	lower.rotation.z = 0.26
-	lower.material_override = wood
-	_bow_pivot.add_child(lower)
-
-	var grip := MeshInstance3D.new()
-	var grip_mesh := BoxMesh.new()
-	grip_mesh.size = Vector3(0.09, 0.24, 0.10)
-	grip.mesh = grip_mesh
-	var grip_mat := StandardMaterial3D.new()
-	grip_mat.albedo_color = Color(0.20, 0.16, 0.14)
-	grip_mat.roughness = 0.85
-	grip.material_override = grip_mat
-	_bow_pivot.add_child(grip)
-
-	var string := MeshInstance3D.new()
-	var string_mesh := BoxMesh.new()
-	string_mesh.size = Vector3(0.012, 0.92, 0.012)
-	string.mesh = string_mesh
-	string.position = Vector3(0.0, 0.0, 0.12)
-	var string_mat := StandardMaterial3D.new()
-	string_mat.albedo_color = Color(0.88, 0.86, 0.78)
-	string_mat.roughness = 0.5
-	string.material_override = string_mat
-	_bow_pivot.add_child(string)
-
-	_bow_pivot.visible = false
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -786,15 +703,14 @@ func get_active_skill_set_id() -> StringName:
 	return active_set.id if active_set != null else &""
 
 
-## Applies the account's body colour to the existing body material. A standalone
+## Applies the account's body colour to the shared appearance stack. A standalone
 ## editor body keeps its default; the game server sets this from the validated
 ## character identity before the client sees the world.
 func set_body_color(color: Color) -> void:
-	_base_body_color = color
-	if _feedback != null:
-		_feedback.set_body_color(color)
-	elif _body_material != null:
-		_body_material.albedo_color = color
+	# $Visual exists as soon as the scene is instantiated, so identity can be
+	# applied before the body enters the tree.
+	var stack: PlayerAppearance = $Visual
+	stack.set_body_color(color)
 
 
 func get_skill_ratios() -> Array[float]:
@@ -1000,11 +916,11 @@ func get_combat_timer() -> float:
 
 
 func is_sword_visible() -> bool:
-	return sword_pivot.visible
+	return appearance.sword_pivot.visible
 
 
 func is_bow_visible() -> bool:
-	return _bow_pivot != null and _bow_pivot.visible
+	return appearance.bow_pivot.visible
 
 
 func flat_aim_forward() -> Vector3:

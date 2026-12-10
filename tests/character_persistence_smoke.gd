@@ -285,7 +285,7 @@ func _test_join_restores_durable_state() -> void:
 		"the saved position is restored (%.2f, %.2f)" % [position.x, position.z]
 	)
 	_check(
-		body.get("_base_body_color") == Color.from_string("#aabbcc", Color.BLACK),
+		body.appearance.get_body_color() == Color.from_string("#aabbcc", Color.BLACK),
 		"the account body colour is applied"
 	)
 	_check(body.display_name == "Ayla", "the account character name is replicated")

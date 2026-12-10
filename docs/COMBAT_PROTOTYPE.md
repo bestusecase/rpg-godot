@@ -481,7 +481,8 @@ not put the camera through floors or cliffs.
 project.godot
 scenes/town.tscn          # default town simulation + HUD + local client
 scenes/arena.tscn         # secondary arena simulation + HUD + local client
-scenes/player.tscn        # over-the-shoulder camera rig + weapon placeholder visuals
+scenes/player.tscn        # over-the-shoulder camera rig + shared appearance stack
+scenes/player_appearance.tscn  # reusable body, facing marker, sword, and bow
 scenes/enemy.tscn         # shared grunt/brute scene + NavigationAgent3D
 scenes/hud.tscn
 scripts/simulation/level_simulation.gd  # authoritative world, slots, navmesh, run flow
@@ -490,7 +491,8 @@ scripts/town.gd           # coastal site, districts, water kill plane
 scripts/building_kit.gd   # house, stall, fountain, tower, pier, tree builders
 scripts/blockout_kit.gd   # shared box, cylinder, roof, and ramp primitives
 scripts/arena.gd          # octagonal tiers, stairs, cover
-scripts/player.gd         # actor body: collision, health/regen, camera, HitZone and visual host
+scripts/player.gd         # actor body: collision, health/regen, camera, HitZone host
+scripts/player_appearance.gd  # reusable body, materials, flash, and weapon swing presentation
 scripts/player_move_set.gd # private combat runtime: combo, jump, dodge, swap, skills, storm
 scripts/actor_intent.gd   # one tick of sampled actor input (held + edge-pressed)
 scripts/actor_locomotion.gd # per-tick locomotion request applied by the actor body
@@ -499,7 +501,7 @@ scripts/combat_enums.gd   # canonical state/phase values shared by actor and run
 scripts/skill_cast.gd     # skill phase machine + behavior-handler table
 scripts/storm_aim.gd      # Arrow Storm aiming, marker, confirmation, cooldown
 scripts/target_picker.gd  # candidates, alive filter, aim assist, vertical band, LOS
-scripts/player_feedback.gd# flash, shake, weapon tweens, visual facing
+scripts/player_feedback.gd# camera shake, facing, and appearance event bridge
 scripts/player_loadout.gd # stable-ID saved equipment capture and restore
 scripts/enemy.gd          # enemy body: collision, health, HitZone host, visuals, signals, staging
 scripts/enemy_action.gd   # windup/active/recovery timeline, stun/carry, strikes and projectiles

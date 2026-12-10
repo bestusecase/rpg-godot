@@ -82,6 +82,7 @@ const ENEMY_POSITIVE_FIELDS: Array[String] = [
 	"body_height",
 	"body_radius",
 	"preferred_range",
+	"bash_range",
 	"summon_interval",
 	"projectile_speed",
 	"orb_speed",
@@ -97,6 +98,9 @@ const ENEMY_NON_NEGATIVE_FIELDS: Array[String] = [
 	"return_tolerance",
 	"weapon_length",
 	"carried_release_stun",
+	"bash_damage",
+	"bash_knockback",
+	"bash_windup_time",
 	"max_summons",
 ]
 

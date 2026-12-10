@@ -498,6 +498,10 @@ func _test_tunables(registry) -> void:
 	_check(archer != null and archer.behavior == "archer", "archer is an archer archetype")
 	_check(archer != null and archer.weapon_kind == "bow", "archer carries the bow prop")
 	_check(archer != null and archer.preferred_range == 10.0, "archer preserves its hold distance")
+	_check(archer != null and archer.bash_range == 3.0, "archer preserves its bow bash reach")
+	_check(archer != null and archer.bash_damage == 6.0, "archer preserves its bow bash damage")
+	_check(archer != null and archer.bash_knockback == 14.0, "archer preserves its bow bash shove")
+	_check(archer != null and archer.bash_windup_time == 0.2, "archer preserves its bow bash windup")
 
 	var summoner: EnemyTunables = registry.get_enemy_tunables("summoner")
 	_check(summoner != null and summoner.max_health == 150.0, "summoner tunables preserve max health")
@@ -839,6 +843,10 @@ func _test_invalid_manifests() -> void:
 			"behavior must be one of",
 			"summon_interval must be > 0",
 			"max_summons must be >= 0",
+			"bash_range must be > 0",
+			"bash_damage must be >= 0",
+			"bash_knockback must be >= 0",
+			"bash_windup_time must be >= 0",
 		]
 	)
 
@@ -1004,6 +1012,10 @@ func _write_invalid_enemy_tunables_resource() -> String:
 	invalid.behavior = "flyer"
 	invalid.summon_interval = -1.0
 	invalid.max_summons = -1
+	invalid.bash_range = 0.0
+	invalid.bash_damage = -1.0
+	invalid.bash_knockback = -1.0
+	invalid.bash_windup_time = -1.0
 	var error := ResourceSaver.save(invalid, TEMP_INVALID_ENEMY_PATH)
 	if error != OK:
 		_check(false, "could not generate invalid enemy tunables: %s" % error_string(error))

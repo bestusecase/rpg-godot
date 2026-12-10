@@ -136,10 +136,11 @@ func show_skill(skill: SkillDef, direction: Vector3) -> void:
 	_draw(shape)
 
 
-## Draws the enemy's swing volume, reading attack_range and vertical_hit_band
-## from the enemy that owns this zone.
-func show_enemy_swing(direction: Vector3) -> void:
-	_draw(_enemy_swing_shape(direction))
+## Draws the enemy's swing volume, reading vertical_hit_band from the enemy that
+## owns this zone. `range_override` lets an archetype draw a shorter strike than
+## its normal attack range; negative keeps the host's attack range.
+func show_enemy_swing(direction: Vector3, range_override: float = -1.0) -> void:
+	_draw(_enemy_swing_shape(direction, range_override))
 
 
 ## Draws the storm's ring and height-band cylinder from its SkillDef.
@@ -179,12 +180,13 @@ func query_skill(
 	return _query_shape(shape, targets, _skill_uses_root_reach(skill))
 
 
-## Ordered report for the enemy swing, reading attack_range and
-## vertical_hit_band from the enemy that owns this zone.
+## Ordered report for the enemy swing, reading vertical_hit_band from the enemy
+## that owns this zone. `range_override` must match the drawn shape; negative
+## keeps the host's attack range.
 func query_enemy_swing(
-	direction: Vector3, targets: Array
+	direction: Vector3, targets: Array, range_override: float = -1.0
 ) -> Array[Dictionary]:
-	return _query_shape(_enemy_swing_shape(direction), targets)
+	return _query_shape(_enemy_swing_shape(direction, range_override), targets)
 
 
 ## Ordered report for the storm cylinder.
@@ -367,10 +369,13 @@ func _skill_uses_root_reach(skill: SkillDef) -> bool:
 	return false
 
 
-func _enemy_swing_shape(direction: Vector3) -> Dictionary:
+func _enemy_swing_shape(
+	direction: Vector3, range_override: float = -1.0
+) -> Dictionary:
+	var reach := _host_attack_range() if range_override < 0.0 else range_override
 	return {
 		"kind": ShapeKind.HALF_CYLINDER,
-		"radius": maxf(_host_attack_range(), 0.0) + ENEMY_REACH_PADDING,
+		"radius": maxf(reach, 0.0) + ENEMY_REACH_PADDING,
 		"band": _host_vertical_band(),
 		"arc_degrees": HALF_ARC_DEGREES,
 		"direction": _flat_direction(direction),

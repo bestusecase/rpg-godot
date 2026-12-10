@@ -15,6 +15,9 @@ var state := CombatEnums.EnemyState.IDLE
 var state_timer := 0.0
 var attack_cd := 0.0
 var knockback := Vector3.ZERO
+## True while the current windup/active/recovery belongs to the archer's bow
+## bash rather than a shot. It is cleared when the action returns to chase.
+var bashing := false
 ## The player body holding this enemy while `state == CARRIED`. It is cleared
 ## on release, death, and scenario staging so a stale carrier can never keep an
 ## enemy in a carried pose.
@@ -47,12 +50,14 @@ func enter_chase() -> void:
 	if state == CombatEnums.EnemyState.CHASE:
 		return
 	state = CombatEnums.EnemyState.CHASE
+	bashing = false
 	attack_cd = maxf(attack_cd, 0.2)
 
 
 func enter_return() -> void:
 	state = CombatEnums.EnemyState.RETURN
 	state_timer = 0.0
+	bashing = false
 	body.velocity.x = 0.0
 	body.velocity.z = 0.0
 	body.hit_zone.hide_zone()
@@ -64,6 +69,7 @@ func enter_return() -> void:
 func enter_idle() -> void:
 	state = CombatEnums.EnemyState.IDLE
 	state_timer = 0.0
+	bashing = false
 	body.velocity.x = 0.0
 	body.velocity.z = 0.0
 	body.hit_zone.hide_zone()
@@ -72,6 +78,7 @@ func enter_idle() -> void:
 
 
 func start_windup() -> void:
+	bashing = false
 	state = CombatEnums.EnemyState.WINDUP
 	state_timer = body.windup_time
 	body.velocity.x = 0.0
@@ -80,9 +87,26 @@ func start_windup() -> void:
 	body.presentation.raise_weapon(body.windup_time)
 
 
+## The archer's close-range answer. It uses the same windup/active/recovery
+## timeline as a shot, but a content-defined windup and a short bash volume.
+func start_bash() -> void:
+	bashing = true
+	state = CombatEnums.EnemyState.WINDUP
+	state_timer = body.bash_windup_time
+	body.velocity.x = 0.0
+	body.velocity.z = 0.0
+	body.presentation.set_telegraph(true)
+	body.presentation.raise_weapon(body.bash_windup_time)
+
+
+func is_bashing() -> bool:
+	return bashing
+
+
 func enter_stun(duration: float, impulse: Vector3) -> void:
 	var previous := state_timer if state == CombatEnums.EnemyState.STUN else 0.0
 	state = CombatEnums.EnemyState.STUN
+	bashing = false
 	carrier = null
 	state_timer = maxf(previous, duration)
 	knockback = Vector3(impulse.x, 0.0, impulse.z)
@@ -94,6 +118,7 @@ func enter_stun(duration: float, impulse: Vector3) -> void:
 
 func enter_carry(carrier_body: Node3D = null) -> void:
 	state = CombatEnums.EnemyState.CARRIED
+	bashing = false
 	carrier = carrier_body
 	body.velocity = Vector3.ZERO
 	knockback = Vector3.ZERO
@@ -108,6 +133,7 @@ func release_from_carry(direction: Vector3, stun_time: float = -1.0) -> void:
 	if flat.length_squared() > 0.001:
 		flat = flat.normalized()
 	carrier = null
+	bashing = false
 	knockback = flat * 7.0
 	state = CombatEnums.EnemyState.STUN
 	state_timer = body.carried_release_stun if stun_time < 0.0 else stun_time
@@ -117,17 +143,18 @@ func release_from_carry(direction: Vector3, stun_time: float = -1.0) -> void:
 
 func mark_dead() -> void:
 	carrier = null
+	bashing = false
 	state = CombatEnums.EnemyState.DEAD
 
 
 func _tick_windup(delta: float) -> void:
 	if body.behavior == "archer" and body.awareness.target_is_alive():
-		# The archer side-steps while drawing but never advances or retreats.
-		var dir: Vector3 = body.awareness.flat_dir_to_target()
-		body.presentation.face_dir(dir)
-		var lateral: Vector3 = body.awareness.lateral(dir) * body.move_speed * 0.35
-		body.velocity.x = move_toward(body.velocity.x, lateral.x, 12.0 * delta)
-		body.velocity.z = move_toward(body.velocity.z, lateral.z, 12.0 * delta)
+		# The archer plants and faces the player for both a draw and a bash. The
+		# visible windup is the dodge cue, so it never drifts laterally while
+		# committed.
+		body.presentation.face_dir(body.awareness.flat_dir_to_target())
+		body.velocity.x = 0.0
+		body.velocity.z = 0.0
 	elif body.behavior == "summoner" and body.awareness.target_is_alive():
 		body.presentation.face_dir(body.awareness.flat_dir_to_target())
 		body.velocity.x = 0.0
@@ -163,6 +190,7 @@ func _tick_recover(delta: float) -> void:
 	state_timer -= delta
 	if state_timer <= 0.0:
 		state = CombatEnums.EnemyState.CHASE
+		bashing = false
 		attack_cd = body.attack_interval
 
 
@@ -181,6 +209,9 @@ func _tick_stun(delta: float) -> void:
 func strike() -> void:
 	if not body.awareness.target_is_alive():
 		return
+	if bashing:
+		_strike_bash()
+		return
 	match body.behavior:
 		"archer":
 			_fire_arrow()
@@ -191,12 +222,34 @@ func strike() -> void:
 
 
 func _strike_melee() -> void:
-	var report: Array = body.hit_zone.query_enemy_swing(body.facing_dir(), [body.awareness.target])
+	var target: Node3D = body.awareness.target
+	var report: Array = body.hit_zone.query_enemy_swing(body.facing_dir(), [target])
 	if report.is_empty():
 		return
 	if not body.awareness.has_line_of_sight():
 		return
-	body.awareness.target.take_damage(body.damage, body.global_position)
+	if target.has_method("apply_hit"):
+		target.apply_hit(body.damage, 0.0, Vector3.ZERO, "melee", body)
+	else:
+		target.take_damage(body.damage, body.global_position)
+
+
+## Low damage, strong horizontal shove, no stun, no arrow. The drawn half-
+## cylinder and this query use the same bash range.
+func _strike_bash() -> void:
+	var target: Node3D = body.awareness.target
+	var report: Array = body.hit_zone.query_enemy_swing(
+		body.facing_dir(), [target], body.bash_range
+	)
+	if report.is_empty():
+		return
+	if not body.awareness.has_line_of_sight():
+		return
+	var push: Vector3 = body.awareness.flat_dir_to_target() * body.bash_knockback
+	if target.has_method("apply_hit"):
+		target.apply_hit(body.bash_damage, 0.0, push, "bash", body)
+	else:
+		target.take_damage(body.bash_damage, body.global_position)
 
 
 ## Fires at the player's chest at release with no predictive lead. The arrow

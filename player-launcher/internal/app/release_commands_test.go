@@ -37,6 +37,9 @@ func writeCLIRelease(t *testing.T) (dir, manifestPath, signaturePath, publicKeyB
 		Compatibility: release.Compatibility{
 			MinLauncher: "0.3.0", Protocol: 1, ContentSchema: 1,
 		},
+		Endpoints: release.Endpoints{
+			Portal: "https://portal.ravine.fun", Game: "wss://game.ravine.fun",
+		},
 		Artifacts: []release.Artifact{{
 			Name: artifactName, Kind: "client", Platform: "linux", Arch: "amd64",
 			Size: int64(len(content)), SHA256: digest,

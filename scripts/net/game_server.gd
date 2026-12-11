@@ -126,7 +126,6 @@ class ReconnectReservation:
 @export var bind_address := "127.0.0.1"
 @export var port := NetProtocol.DEFAULT_PORT
 @export var handshake_timeout := NetProtocol.DEFAULT_HANDSHAKE_TIMEOUT
-@export var lobby_timeout_seconds := 300.0
 @export var tls_cert_path := ""
 @export var tls_key_path := ""
 
@@ -563,7 +562,7 @@ func _poll_connection(connection: Connection) -> void:
 		_reject(connection, "handshake_timeout", "character entry did not complete in time")
 		return
 	if connection.state == STATE_LOBBY \
-		and now - connection.entry_started_ms >= int(lobby_timeout_seconds * 1000.0):
+		and now - connection.entry_started_ms >= lobby_timeout_ms():
 		_reject(connection, "lobby_expired", "the character lobby timed out")
 		return
 
@@ -777,8 +776,8 @@ func _enter_from_lobby(connection: Connection, character_id: int) -> void:
 		# A stale token ends the lobby; a character-specific validation failure
 		# stays on the screen so the player can choose again.
 		var code := str(result.get("code", "lobby_enter_failed"))
-		if code == "invalid_lobby_token":
-			_reject(connection, code, "the character lobby expired")
+		if CharacterStore.is_lobby_refusal(code):
+			_reject(connection, code, str(result.get("message", "the character lobby is closed")))
 			return
 		_send_lobby_state(connection, {
 			"ok": false,
@@ -800,6 +799,14 @@ func _enter_from_lobby(connection: Connection, character_id: int) -> void:
 	connection.character = (character as Dictionary).duplicate(true)
 	connection.state = STATE_ENTERING
 	_accept_session(connection, {}, connection.character)
+
+
+## How long a connection may sit in the lobby. It is the store's lobby-token
+## lifetime, so the server never outlives a token it cannot refresh.
+func lobby_timeout_ms() -> int:
+	if character_store != null:
+		return character_store.lobby_ttl_ms()
+	return CharacterStore.LOBBY_TTL_MS
 
 
 ## Asks the character store to validate the game token, enforce one online

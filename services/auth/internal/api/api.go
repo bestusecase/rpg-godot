@@ -21,6 +21,7 @@ import (
 
 	"github.com/bestusecase/rpg-godot/services/auth/internal/account"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/character"
+	"github.com/bestusecase/rpg-godot/services/auth/internal/clock"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/gamesession"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/password"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/townstate"
@@ -53,7 +54,8 @@ type ErrorReporter interface {
 }
 
 // New returns the account, character, game-session, and town-state API mux.
-// Mount it at /api/v1/ on the portal mux. Character endpoints authenticate
+// Mount it at /api/v1/ on the portal mux. The clock drives lobby-token expiry
+// and pruning. Character endpoints authenticate
 // through the account session service before touching roster rows. Game entry
 // consumes a single-use handoff token before any character state is attached.
 // Town-state endpoints are service-internal: the auth listener is loopback-only
@@ -63,6 +65,7 @@ func New(
 	characters *character.Service,
 	game *gamesession.Service,
 	town *townstate.Service,
+	clk clock.Clock,
 	logger *slog.Logger,
 	reporters ...ErrorReporter,
 ) http.Handler {
@@ -75,7 +78,7 @@ func New(
 	}
 	h := &handler{
 		service: service, characters: characters, game: game, town: town,
-		lobbies: newLobbyStore(), logger: logger, reporter: reporter,
+		lobbies: newLobbyStore(clk), logger: logger, reporter: reporter,
 	}
 
 	mux := http.NewServeMux()
@@ -474,7 +477,7 @@ func (h *handler) resetComplete(w http.ResponseWriter, r *http.Request) {
 	}
 	// A reset revokes account sessions; every outstanding character lobby dies
 	// with them.
-	h.lobbies.revokeAll()
+	h.lobbies.revokeAll(lobbyReset)
 	writeJSON(w, http.StatusOK, resetCompleteResponse{
 		Status:  "password_reset",
 		Message: "Password updated. Sign in with the new password.",
@@ -521,7 +524,7 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	token := presentedToken(w, r)
 	if info, err := h.service.ValidateSession(r.Context(), token); err == nil {
 		// A logout invalidates any character lobby opened from this account.
-		h.lobbies.revokeAccount(info.AccountID)
+		h.lobbies.revokeAccount(info.AccountID, lobbyLoggedOut)
 	}
 	if err := h.service.Logout(r.Context(), token); err != nil {
 		h.writeError(w, r, "logout", err)

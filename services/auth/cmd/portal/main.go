@@ -165,7 +165,7 @@ func run(args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configure town state service: %w", err)
 	}
-	accountAPI := api.New(accounts, characters, games, towns, logger, alertManager)
+	accountAPI := api.New(accounts, characters, games, towns, clock.Real{}, logger, alertManager)
 
 	mux := http.NewServeMux()
 	mux.Handle("/health", healthHandler)

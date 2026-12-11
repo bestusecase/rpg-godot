@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -546,4 +549,24 @@ func nullString(value string) any {
 		return nil
 	}
 	return value
+}
+
+// The Godot character store and game server take their lobby timeout from one
+// constant that must equal the auth lobby lifetime.
+func TestGodotLobbyTTLMatchesTheServiceTTL(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "scripts", "net", "character_store.gd"))
+	if err != nil {
+		t.Fatalf("read character_store.gd: %v", err)
+	}
+	match := regexp.MustCompile(`const LOBBY_TTL_MS := ([0-9_]+)`).FindSubmatch(source)
+	if match == nil {
+		t.Fatal("character_store.gd declares no LOBBY_TTL_MS")
+	}
+	got, err := strconv.ParseInt(strings.ReplaceAll(string(match[1]), "_", ""), 10, 64)
+	if err != nil {
+		t.Fatalf("parse LOBBY_TTL_MS: %v", err)
+	}
+	if want := gamesession.LobbyTTL.Milliseconds(); got != want {
+		t.Fatalf("Godot LOBBY_TTL_MS = %d, want gamesession.LobbyTTL = %d", got, want)
+	}
 }

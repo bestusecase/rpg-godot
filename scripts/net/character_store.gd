@@ -24,6 +24,20 @@ const STABLE_ID_PATTERN := "^[a-z][a-z0-9_]{0,63}$"
 ## validator for real accounts; these mirror its limits so tests and screen
 ## hints cannot drift from it.
 const MAX_CHARACTERS := 3
+
+## The one lobby-token lifetime on the Godot side, in milliseconds. It mirrors
+## `gamesession.LobbyTTL` in the auth service (a Go test pins the two together);
+## the auth-backed store adopts the service's reported value instead, and the
+## game server takes its lobby timeout from `lobby_ttl_ms()`.
+const LOBBY_TTL_MS := 300_000
+
+## Stable reasons a lobby token is refused. An unknown, already-used, or
+## foreign-instance token all report `LOBBY_UNKNOWN`.
+const LOBBY_UNKNOWN := "invalid_lobby_token"
+const LOBBY_EXPIRED := "lobby_expired"
+const LOBBY_LOGGED_OUT := "lobby_logged_out"
+const LOBBY_RESET := "lobby_reset"
+const LOBBY_REFUSALS: Array[String] = [LOBBY_UNKNOWN, LOBBY_EXPIRED, LOBBY_LOGGED_OUT, LOBBY_RESET]
 const NAME_MIN_LENGTH := 3
 const NAME_MAX_LENGTH := 16
 const NAME_PATTERN := "^[\\p{L}\\p{N} '\\-\u2019]+$"
@@ -41,6 +55,12 @@ const STATE_KEYS := [
 	"deaths",
 	"played_seconds",
 ]
+
+
+## Lifetime of a lobby token in milliseconds; also the game server's lobby
+## timeout.
+func lobby_ttl_ms() -> int:
+	return LOBBY_TTL_MS
 
 
 ## True when the game server must require a game handoff token in `hello`.
@@ -155,6 +175,11 @@ static func whitelist_state(state: Dictionary) -> Dictionary:
 	cleaned["deaths"] = maxi(0, int(state.get("deaths", 0)))
 	cleaned["played_seconds"] = maxf(0.0, float(state.get("played_seconds", 0.0)))
 	return cleaned
+
+
+## True when `code` is one of the stable lobby-token refusal reasons.
+static func is_lobby_refusal(code: String) -> bool:
+	return LOBBY_REFUSALS.has(code)
 
 
 ## True when `value` passes the roster name rules after trimming.

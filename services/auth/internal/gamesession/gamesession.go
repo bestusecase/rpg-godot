@@ -44,6 +44,10 @@ const (
 	// LeaseTTL bounds how long an online character survives a crashed game
 	// server. Every save renews the lease.
 	LeaseTTL = 2 * time.Minute
+	// LobbyTTL is the one lifetime of a character-lobby token. The auth lobby
+	// enforces it on the injected clock and reports it to the game server as
+	// `expires_in_ms`, which the server uses as its lobby timeout.
+	LobbyTTL = 5 * time.Minute
 
 	// MaxDodgeCharges is the largest believable stored dodge charge count.
 	MaxDodgeCharges = 64

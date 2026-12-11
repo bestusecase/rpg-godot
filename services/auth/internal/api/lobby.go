@@ -17,26 +17,52 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bestusecase/rpg-godot/services/auth/internal/clock"
 	"github.com/bestusecase/rpg-godot/services/auth/internal/gamesession"
 )
 
-const lobbyTTL = 5 * time.Minute
+// Stable refusal reasons for a lobby token. The game server and character
+// screen key off these strings; they never change meaning. A token issued by
+// another auth instance is indistinguishable from an unknown token because the
+// lobby store is per-process memory, so both report lobbyUnknown.
+const (
+	lobbyUnknown   = "invalid_lobby_token"
+	lobbyExpired   = "lobby_expired"
+	lobbyLoggedOut = "lobby_logged_out"
+	lobbyReset     = "lobby_reset"
+)
 
-var errInvalidLobbyToken = errors.New("lobby token is invalid or expired")
+var lobbyRefusalMessages = map[string]string{
+	lobbyUnknown:   "lobby token is invalid or already used",
+	lobbyExpired:   "lobby token has expired",
+	lobbyLoggedOut: "lobby token was revoked by logout",
+	lobbyReset:     "lobby token was revoked by a password reset",
+}
+
+// lobbyRefusal is the typed error resolve returns.
+type lobbyRefusal struct{ reason string }
+
+func (e *lobbyRefusal) Error() string { return lobbyRefusalMessages[e.reason] }
 
 type lobbyEntry struct {
 	accountID int64
 	sessionID int64
 	expiresAt time.Time
+	// revoked holds the refusal reason once logout or reset killed the token.
+	revoked string
 }
 
+// lobbyStore holds lobby tokens in process memory. Every time read comes from
+// the injected clock. Expired and revoked entries are retained for one more
+// LobbyTTL so a stale token keeps its precise reason, then pruned.
 type lobbyStore struct {
 	mu      sync.Mutex
+	clock   clock.Clock
 	entries map[string]lobbyEntry
 }
 
-func newLobbyStore() *lobbyStore {
-	return &lobbyStore{entries: map[string]lobbyEntry{}}
+func newLobbyStore(c clock.Clock) *lobbyStore {
+	return &lobbyStore{clock: c, entries: map[string]lobbyEntry{}}
 }
 
 func (s *lobbyStore) issue(accountID, sessionID int64) (string, error) {
@@ -47,11 +73,12 @@ func (s *lobbyStore) issue(accountID, sessionID int64) (string, error) {
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pruneLocked(time.Now())
+	now := s.clock.Now()
+	s.pruneLocked(now)
 	s.entries[token] = lobbyEntry{
 		accountID: accountID,
 		sessionID: sessionID,
-		expiresAt: time.Now().Add(lobbyTTL),
+		expiresAt: now.Add(gamesession.LobbyTTL),
 	}
 	return token, nil
 }
@@ -59,42 +86,67 @@ func (s *lobbyStore) issue(accountID, sessionID int64) (string, error) {
 func (s *lobbyStore) resolve(token string) (lobbyEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pruneLocked(time.Now())
+	now := s.clock.Now()
+	s.pruneLocked(now)
 	entry, ok := s.entries[token]
-	if !ok || time.Now().After(entry.expiresAt) {
-		return lobbyEntry{}, errInvalidLobbyToken
+	switch {
+	case !ok:
+		return lobbyEntry{}, &lobbyRefusal{lobbyUnknown}
+	case entry.revoked != "":
+		return lobbyEntry{}, &lobbyRefusal{entry.revoked}
+	case !now.Before(entry.expiresAt):
+		return lobbyEntry{}, &lobbyRefusal{lobbyExpired}
 	}
 	return entry, nil
 }
 
-func (s *lobbyStore) revoke(token string) {
+// consume ends a lobby after a successful entry. A used token is unknown.
+func (s *lobbyStore) consume(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.entries, token)
 }
 
-func (s *lobbyStore) revokeAccount(accountID int64) {
+func (s *lobbyStore) revokeAccount(accountID int64, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for token, entry := range s.entries {
-		if entry.accountID == accountID {
-			delete(s.entries, token)
+		if entry.accountID == accountID && entry.revoked == "" {
+			entry.revoked = reason
+			s.entries[token] = entry
 		}
 	}
 }
 
-func (s *lobbyStore) revokeAll() {
+func (s *lobbyStore) revokeAll(reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries = map[string]lobbyEntry{}
+	for token, entry := range s.entries {
+		if entry.revoked == "" {
+			entry.revoked = reason
+			s.entries[token] = entry
+		}
+	}
 }
 
 func (s *lobbyStore) pruneLocked(now time.Time) {
 	for token, entry := range s.entries {
-		if now.After(entry.expiresAt) {
+		if now.After(entry.expiresAt.Add(gamesession.LobbyTTL)) {
 			delete(s.entries, token)
 		}
 	}
+}
+
+func writeLobbyRefusal(w http.ResponseWriter, err error) {
+	reason := lobbyUnknown
+	var refusal *lobbyRefusal
+	if errors.As(err, &refusal) {
+		reason = refusal.reason
+	}
+	writeJSON(w, http.StatusUnauthorized, errorResponse{
+		Status: reason,
+		Error:  lobbyRefusalMessages[reason],
+	})
 }
 
 type lobbyOpenRequest struct {
@@ -110,6 +162,8 @@ type lobbyResponse struct {
 	Limit      int                 `json:"limit"`
 	LobbyToken string              `json:"lobby_token,omitempty"`
 	AccountID  int64               `json:"account_id,omitempty"`
+	// ExpiresInMS is the lobby lifetime at open, in milliseconds.
+	ExpiresInMS int64 `json:"expires_in_ms,omitempty"`
 }
 
 type lobbyEnterRequest struct {
@@ -160,6 +214,7 @@ func (h *handler) openLobby(w http.ResponseWriter, r *http.Request) {
 	}
 	response.LobbyToken = token
 	response.AccountID = principal.AccountID
+	response.ExpiresInMS = gamesession.LobbyTTL.Milliseconds()
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -261,7 +316,7 @@ func (h *handler) deleteLobbyCharacter(w http.ResponseWriter, r *http.Request) {
 }
 
 // enterLobby consumes the lobby token and attaches the chosen character. A
-// reused or expired token is refused with a stable code.
+// reused, expired, or revoked token is refused with a stable typed reason.
 func (h *handler) enterLobby(w http.ResponseWriter, r *http.Request) {
 	if !requirePost(w, r) {
 		return
@@ -280,10 +335,7 @@ func (h *handler) enterLobby(w http.ResponseWriter, r *http.Request) {
 	token := presentedToken(w, r)
 	entry, err := h.lobbies.resolve(token)
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, errorResponse{
-			Status: "invalid_lobby_token",
-			Error:  "lobby token is invalid or expired",
-		})
+		writeLobbyRefusal(w, err)
 		return
 	}
 	// Choosing a character from the screen also persists the account's saved
@@ -306,7 +358,7 @@ func (h *handler) enterLobby(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, "game-lobby-enter", err)
 		return
 	}
-	h.lobbies.revoke(token)
+	h.lobbies.consume(token)
 	writeJSON(w, http.StatusOK, gameEnterResponse{
 		Status:    "entered",
 		Token:     session.Token,
@@ -320,10 +372,7 @@ func (h *handler) enterLobby(w http.ResponseWriter, r *http.Request) {
 func (h *handler) authorizeLobby(w http.ResponseWriter, r *http.Request) (lobbyEntry, bool) {
 	entry, err := h.lobbies.resolve(presentedToken(w, r))
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, errorResponse{
-			Status: "invalid_lobby_token",
-			Error:  "lobby token is invalid or expired",
-		})
+		writeLobbyRefusal(w, err)
 		return lobbyEntry{}, false
 	}
 	return entry, true

@@ -91,8 +91,9 @@ func enter(request: Dictionary) -> Dictionary:
 	)
 
 
-const LOBBY_TTL_MS := 300_000
-
+## Injected time source (Callable returning Unix milliseconds). Unset reads the
+## system clock; tests install a fake and advance it instead of sleeping.
+var clock_ms := Callable()
 var lobby_tokens: Dictionary = {}
 var lobby_calls := 0
 
@@ -112,28 +113,39 @@ func begin_lobby(request: Dictionary) -> Dictionary:
 	_next_token += 1
 	lobby_tokens[token] = {
 		"account_id": account_id,
-		"expires_at_ms": _now_ms() + LOBBY_TTL_MS,
+		"expires_at_ms": _now_ms() + lobby_ttl_ms(),
 	}
 	var state := _lobby_state(account_id)
 	state["ok"] = true
 	state["lobby_token"] = token
 	state["account_id"] = account_id
+	state["expires_in_ms"] = lobby_ttl_ms()
 	return state
+
+
+## Models logout (one account) or password reset (`account_id` 0 revokes every
+## lobby). A revoked token keeps its reason until it would have been pruned.
+func revoke_lobbies(account_id: int, reason: String) -> void:
+	for token in lobby_tokens.keys():
+		var entry: Dictionary = lobby_tokens[token]
+		if (account_id == 0 or int(entry.get("account_id", 0)) == account_id) \
+			and str(entry.get("revoked", "")).is_empty():
+			entry["revoked"] = reason
 
 
 func lobby_list(lobby_token: String) -> Dictionary:
 	lobby_calls += 1
 	var lobby := _lobby(lobby_token)
-	if lobby.is_empty():
-		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	if lobby.has("code"):
+		return lobby
 	return _lobby_state(int(lobby.get("account_id", 0)))
 
 
 func lobby_create(lobby_token: String, name: String, body_color: String) -> Dictionary:
 	lobby_calls += 1
 	var lobby := _lobby(lobby_token)
-	if lobby.is_empty():
-		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	if lobby.has("code"):
+		return lobby
 	var account_id := int(lobby.get("account_id", 0))
 	var clean_name := name.strip_edges()
 	if not CharacterStore.is_valid_character_name(clean_name):
@@ -162,8 +174,8 @@ func lobby_create(lobby_token: String, name: String, body_color: String) -> Dict
 func lobby_select(lobby_token: String, character_id: int) -> Dictionary:
 	lobby_calls += 1
 	var lobby := _lobby(lobby_token)
-	if lobby.is_empty():
-		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	if lobby.has("code"):
+		return lobby
 	var account_id := int(lobby.get("account_id", 0))
 	var record: Variant = characters.get(character_id)
 	if typeof(record) != TYPE_DICTIONARY or int(record.get("account_id", 0)) != account_id:
@@ -175,8 +187,8 @@ func lobby_select(lobby_token: String, character_id: int) -> Dictionary:
 func lobby_delete(lobby_token: String, character_id: int, typed_name: String) -> Dictionary:
 	lobby_calls += 1
 	var lobby := _lobby(lobby_token)
-	if lobby.is_empty():
-		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	if lobby.has("code"):
+		return lobby
 	var account_id := int(lobby.get("account_id", 0))
 	var record: Variant = characters.get(character_id)
 	if typeof(record) != TYPE_DICTIONARY or int(record.get("account_id", 0)) != account_id:
@@ -192,8 +204,8 @@ func lobby_delete(lobby_token: String, character_id: int, typed_name: String) ->
 func lobby_enter(lobby_token: String, character_id: int) -> Dictionary:
 	lobby_calls += 1
 	var lobby := _lobby(lobby_token)
-	if lobby.is_empty():
-		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	if lobby.has("code"):
+		return lobby
 	lobby_tokens.erase(lobby_token)
 	return _attach_character(int(lobby.get("account_id", 0)), character_id)
 
@@ -242,14 +254,33 @@ func _attach_character(account_id: int, requested_character_id: int) -> Dictiona
 	}
 
 
+## Returns the live lobby entry, or a failure dictionary (has `code`) with the
+## stable refusal reason. Expired and revoked entries are kept for one more TTL
+## so a stale token keeps its precise reason, then pruned.
 func _lobby(lobby_token: String) -> Dictionary:
+	var now := _now_ms()
+	for token in lobby_tokens.keys():
+		if now >= int(lobby_tokens[token].get("expires_at_ms", 0)) + lobby_ttl_ms():
+			lobby_tokens.erase(token)
 	var entry: Variant = lobby_tokens.get(lobby_token)
 	if typeof(entry) != TYPE_DICTIONARY:
-		return {}
-	if int(entry.get("expires_at_ms", 0)) <= _now_ms():
-		lobby_tokens.erase(lobby_token)
-		return {}
+		return _lobby_failure(LOBBY_UNKNOWN)
+	var revoked := str(entry.get("revoked", ""))
+	if not revoked.is_empty():
+		return _lobby_failure(revoked)
+	if now >= int(entry.get("expires_at_ms", 0)):
+		return _lobby_failure(LOBBY_EXPIRED)
 	return entry
+
+
+func _lobby_failure(code: String) -> Dictionary:
+	var messages := {
+		LOBBY_UNKNOWN: "lobby token is invalid or already used",
+		LOBBY_EXPIRED: "lobby token has expired",
+		LOBBY_LOGGED_OUT: "lobby token was revoked by logout",
+		LOBBY_RESET: "lobby token was revoked by a password reset",
+	}
+	return _failure(code, str(messages.get(code, "lobby token is invalid")))
 
 
 func _lobby_state(account_id: int) -> Dictionary:
@@ -394,4 +425,6 @@ func _public_character(record: Dictionary) -> Dictionary:
 
 
 func _now_ms() -> int:
+	if clock_ms.is_valid():
+		return int(clock_ms.call())
 	return int(Time.get_unix_time_from_system() * 1000.0)

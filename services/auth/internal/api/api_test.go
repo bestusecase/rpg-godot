@@ -99,7 +99,7 @@ func newFixtureMode(t *testing.T, reporter api.ErrorReporter, useTLS bool, mutat
 		t.Fatalf("townstate.New() error = %v", err)
 	}
 
-	handler := api.New(service, characters, games, towns, nil, reporter)
+	handler := api.New(service, characters, games, towns, fakeClock, nil, reporter)
 	var server *httptest.Server
 	if useTLS {
 		server = httptest.NewTLSServer(handler)

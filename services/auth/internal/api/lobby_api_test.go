@@ -3,7 +3,89 @@ package api_test
 import (
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/bestusecase/rpg-godot/services/auth/internal/gamesession"
 )
+
+// openTestLobby registers an account, creates one character, and opens a lobby.
+func (f *fixture) openTestLobby(t *testing.T, emailAddress string) (sessionToken, lobbyToken string, opened map[string]any) {
+	t.Helper()
+	sessionToken = f.characterSessionToken(t, emailAddress)
+	f.createCharacter(t, sessionToken, "Ayla", "#aabbcc")
+	status, _, body := f.post(t, "/api/v1/game/lobby", map[string]any{
+		"game_token": f.issueGameToken(t, sessionToken), "protocol": 1,
+	}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("open lobby = %d (body %s)", status, body)
+	}
+	opened = decodeBody(t, body)
+	return sessionToken, opened["lobby_token"].(string), opened
+}
+
+func (f *fixture) expectLobbyRefusal(t *testing.T, lobbyToken, wantCode string) {
+	t.Helper()
+	status, _, body := f.authedPost(t, "/api/v1/game/lobby/list", lobbyToken, struct{}{})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("refused lobby = %d (body %s), want 401", status, body)
+	}
+	if got := decodeBody(t, body)["status"]; got != wantCode {
+		t.Fatalf("lobby refusal = %v, want %s", got, wantCode)
+	}
+}
+
+func TestLobbyTokenExpiresOnTheInjectedClock(t *testing.T) {
+	f := newFixture(t)
+	_, lobbyToken, opened := f.openTestLobby(t, "expiry@example.com")
+	if got := int64(opened["expires_in_ms"].(float64)); got != gamesession.LobbyTTL.Milliseconds() {
+		t.Fatalf("expires_in_ms = %d, want the single lobby TTL %d", got, gamesession.LobbyTTL.Milliseconds())
+	}
+
+	f.clock.Advance(gamesession.LobbyTTL - time.Second)
+	if status, _, body := f.authedPost(t, "/api/v1/game/lobby/list", lobbyToken, struct{}{}); status != http.StatusOK {
+		t.Fatalf("lobby just before expiry = %d (body %s)", status, body)
+	}
+	f.clock.Advance(2 * time.Second)
+	f.expectLobbyRefusal(t, lobbyToken, "lobby_expired")
+
+	// Entry is refused with the same reason and the retained record is pruned
+	// by the same clock, after which the token is simply unknown.
+	status, _, body := f.authedPost(t, "/api/v1/game/lobby/enter", lobbyToken, map[string]any{"protocol": 1})
+	if status != http.StatusUnauthorized || decodeBody(t, body)["status"] != "lobby_expired" {
+		t.Fatalf("enter with an expired lobby = %d %s", status, body)
+	}
+	f.clock.Advance(2 * gamesession.LobbyTTL)
+	f.expectLobbyRefusal(t, lobbyToken, "invalid_lobby_token")
+}
+
+func TestLobbyTokenRevokedByLogoutHasItsOwnReason(t *testing.T) {
+	f := newFixture(t)
+	sessionToken, lobbyToken, _ := f.openTestLobby(t, "logout-reason@example.com")
+	if status, _, body := f.authedPost(t, "/api/v1/logout", sessionToken, struct{}{}); status != http.StatusOK {
+		t.Fatalf("logout = %d (body %s)", status, body)
+	}
+	f.expectLobbyRefusal(t, lobbyToken, "lobby_logged_out")
+}
+
+func TestLobbyTokenRevokedByPasswordResetHasItsOwnReason(t *testing.T) {
+	f := newFixture(t)
+	_, lobbyToken, _ := f.openTestLobby(t, "reset-reason@example.com")
+	if status, _, body := f.requestReset(t, "reset-reason@example.com", "203.0.113.20"); status != http.StatusAccepted {
+		t.Fatalf("reset request = %d (body %s)", status, body)
+	}
+	code := resetCode(t, f.mail.Messages()[len(f.mail.Messages())-1])
+	if status, _, body := f.completeReset(t, code, "replacement password", "203.0.113.20"); status != http.StatusOK {
+		t.Fatalf("reset complete = %d (body %s)", status, body)
+	}
+	f.expectLobbyRefusal(t, lobbyToken, "lobby_reset")
+}
+
+func TestLobbyTokenFromAnotherInstanceIsUnknown(t *testing.T) {
+	first := newFixture(t)
+	second := newFixture(t)
+	_, lobbyToken, _ := first.openTestLobby(t, "foreign@example.com")
+	second.expectLobbyRefusal(t, lobbyToken, "invalid_lobby_token")
+}
 
 func TestCharacterLobbyLifecycle(t *testing.T) {
 	f := newFixture(t)
@@ -114,8 +196,8 @@ func TestCharacterLobbyLifecycle(t *testing.T) {
 	status, _, body = f.authedPost(t, "/api/v1/game/lobby/enter", lobbyToken, map[string]any{
 		"character_id": first, "protocol": 1,
 	})
-	if status != http.StatusUnauthorized {
-		t.Fatalf("reused lobby token = %d (body %s), want 401", status, body)
+	if status != http.StatusUnauthorized || decodeBody(t, body)["status"] != "invalid_lobby_token" {
+		t.Fatalf("reused lobby token = %d (body %s), want 401 invalid_lobby_token", status, body)
 	}
 }
 
@@ -167,7 +249,7 @@ func TestLogoutInvalidatesAnOpenLobby(t *testing.T) {
 	if status != http.StatusUnauthorized {
 		t.Fatalf("lobby after logout = %d (body %s), want 401", status, body)
 	}
-	if decodeBody(t, body)["status"] != "invalid_lobby_token" {
+	if decodeBody(t, body)["status"] != "lobby_logged_out" {
 		t.Fatalf("lobby-after-logout status = %v", decodeBody(t, body)["status"])
 	}
 }

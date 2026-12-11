@@ -627,9 +627,32 @@ the roster limit, a wrong typed deletion name, an already-online character, and
 an expired lobby return stable codes that the in-game screen shows inline.
 Deleting requires the typed character name and frees the slot immediately.
 `lobby_enter` consumes the lobby token and then follows the normal welcome,
-world-state, lease, and one-online-character path. A reused, expired, or unknown
-lobby token is refused. The client never receives the account session token,
-the lobby token, or the portal URL.
+world-state, lease, and one-online-character path. The client never receives the
+account session token, the lobby token, or the portal URL.
+
+### Lobby token lifecycle
+
+The lobby token is timed only by the auth service's injected clock, never by
+wall-clock reads. One lifetime, `gamesession.LobbyTTL` (five minutes), drives the
+auth lobby, the in-memory store (`CharacterStore.LOBBY_TTL_MS`, pinned to it by a
+Go test), and the game server's lobby timeout (`GameServer.lobby_timeout_ms()`
+takes the store's `lobby_ttl_ms()`; the auth-backed store adopts the
+`expires_in_ms` the service reports). The unit is milliseconds everywhere.
+
+A stale token is refused with one stable reason, carried in `lobby_state.code` or
+a `reject` for entry:
+
+| Code | Cause |
+| --- | --- |
+| `lobby_expired` | The TTL elapsed |
+| `lobby_logged_out` | The account logged out |
+| `lobby_reset` | A password reset revoked the lobby |
+| `invalid_lobby_token` | Unknown, already used, or issued by another auth instance |
+
+A token from a second auth instance is indistinguishable from an unknown one
+because the store is per-process memory. Tests advance the injected clock
+(`services/auth` `lobby_api_test.go`, `tests/lobby_lifecycle_smoke.gd`) rather
+than sleeping.
 
 ## Per-player temporary death and waypoint respawn
 

@@ -19,6 +19,8 @@ const REQUEST_TIMEOUT := 5.0
 var base_url := ""
 var server_id := ""
 
+var _lobby_ttl_ms := LOBBY_TTL_MS
+
 
 func _init(auth_base_url: String = "", game_server_id: String = "") -> void:
 	base_url = auth_base_url.trim_suffix("/")
@@ -55,6 +57,10 @@ func save(run_token: String, state: Dictionary) -> Dictionary:
 	return await _state_call("/api/v1/game/save", run_token, {"state": state})
 
 
+func lobby_ttl_ms() -> int:
+	return _lobby_ttl_ms
+
+
 func begin_lobby(request: Dictionary) -> Dictionary:
 	var response := await _post("/api/v1/game/lobby", "", {
 		"game_token": str(request.get("game_token", "")),
@@ -64,6 +70,10 @@ func begin_lobby(request: Dictionary) -> Dictionary:
 	if not bool(response.get("ok", false)):
 		return response
 	var body: Dictionary = response["body"]
+	# The auth service owns the lobby lifetime; adopt what it reports.
+	var reported_ttl_ms := int(body.get("expires_in_ms", 0))
+	if reported_ttl_ms > 0:
+		_lobby_ttl_ms = reported_ttl_ms
 	return {
 		"ok": true,
 		"lobby_token": str(body.get("lobby_token", "")),

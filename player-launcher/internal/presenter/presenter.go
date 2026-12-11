@@ -65,6 +65,10 @@ type Ports struct {
 	// Launch starts the installed game client with a short-lived handoff token
 	// and the signed game endpoint. It returns when the child exits.
 	Launch func(ctx context.Context, sessionToken, endpoint, clientPath string, onProgress func()) error
+	// OnGameStarted and OnGameExited let a window hide and reappear around the
+	// child process. They are optional.
+	OnGameStarted func()
+	OnGameExited  func()
 	// GameEndpoint is the signed wss:// address.
 	GameEndpoint string
 	// ClientPath is the installed client binary.
@@ -97,6 +101,15 @@ func (p *Presenter) Snapshot() Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.snapshot
+}
+
+// SetGameEndpoint updates the signed game address after the release check. A
+// compliant launcher never accepts a player-entered address.
+func (p *Presenter) SetGameEndpoint(endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	p.ports.GameEndpoint = endpoint
 }
 
 // Start loads the saved session and begins the signed-release check. The GUI
@@ -202,15 +215,18 @@ func (p *Presenter) Play(ctx context.Context) error {
 	if p.ports.ClientPath != nil {
 		clientPath, _ = p.ports.ClientPath()
 	}
-	done := make(chan struct{})
-	go func() {
-		_ = p.ports.Launch(ctx, token, p.ports.GameEndpoint, clientPath, func() {})
-		close(done)
-	}()
-	<-done
+	if p.ports.OnGameStarted != nil {
+		p.ports.OnGameStarted()
+	}
+	// Launch blocks for the life of the child process. The GUI dispatches this
+	// call from its own goroutine so the window can hide.
+	err := p.ports.Launch(ctx, token, p.ports.GameEndpoint, clientPath, func() {})
+	if p.ports.OnGameExited != nil {
+		p.ports.OnGameExited()
+	}
 	p.finishGame()
 	p.RetryUpdate(ctx)
-	return nil
+	return err
 }
 
 // GameExited returns the launcher to Ready and re-checks the release feed, as

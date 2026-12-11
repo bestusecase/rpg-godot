@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/presenter"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/release"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/shell"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/update"
@@ -25,10 +27,13 @@ import (
 // It lives outside the fyne build tag so the wiring is tested without a display.
 type windowConfig struct {
 	SessionPath string
-	AuthURL     string
-	GameURL     string
-	ReleaseURL  string
-	Client      string
+	// ReleaseURL is the development release-feed override; empty uses the
+	// production feed. Whatever the feed, the portal and game addresses come
+	// only from its verified signed manifest.
+	ReleaseURL string
+	// Client is an explicit installed-client path; the release check replaces it
+	// with the verified install.
+	Client string
 	// Credentials is the operating-system credential store: the only place a
 	// remembered password may be written.
 	Credentials credential.Store
@@ -39,8 +44,10 @@ type windowConfig struct {
 	// operating system may report the running path with a "(deleted)" suffix.
 	// Defaults to os.Executable.
 	Executable string
-	// OnGameEndpoint is told about the signed game address after a release check.
-	OnGameEndpoint func(string)
+	// TrustedKeys and HTTPClient are test seams; production leaves them nil and
+	// uses the embedded trust store and the default client.
+	TrustedKeys []release.TrustedKey
+	HTTPClient  *http.Client
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -50,9 +57,10 @@ type windowConfig struct {
 type windowRuntime struct {
 	cfg windowConfig
 
-	mu          sync.Mutex
+	mu sync.Mutex
+	// authURL is the verified portal address; empty until a release check (or
+	// the verified cache) supplies it.
 	authURL     string
-	gameURL     string
 	client      string
 	loginExpiry time.Time
 	// swapPending is true when a Windows helper restarts the launcher itself
@@ -64,6 +72,9 @@ func (w *windowRuntime) auth() (*auth.Client, error) {
 	w.mu.Lock()
 	url := w.authURL
 	w.mu.Unlock()
+	if url == "" {
+		return nil, presenter.ErrNoEndpoints
+	}
 	return auth.New(url)
 }
 
@@ -77,13 +88,20 @@ func (w *windowRuntime) now() time.Time {
 // newWindowPorts wires the presenter's ports to the auth client, the private
 // session file, the credential store, the signed updater, and the launcher.
 func newWindowPorts(cfg windowConfig) presenter.Ports {
+	return newWindowRuntime(cfg).ports()
+}
+
+func newWindowRuntime(cfg windowConfig) *windowRuntime {
 	if cfg.Executable == "" {
 		cfg.Executable, _ = os.Executable()
 	}
-	w := &windowRuntime{cfg: cfg, authURL: cfg.AuthURL, gameURL: cfg.GameURL, client: cfg.Client}
+	return &windowRuntime{cfg: cfg, client: cfg.Client}
+}
+
+func (w *windowRuntime) ports() presenter.Ports {
+	cfg := w.cfg
 	return presenter.Ports{
 		LauncherVersion: Version,
-		GameEndpoint:    cfg.GameURL,
 		LoadSession:     w.loadSession,
 		SaveSession:     w.saveSession,
 		ClearSession:    func() error { return session.Remove(cfg.SessionPath) },
@@ -230,36 +248,26 @@ func (w *windowRuntime) saveCredential(ctx context.Context, email, password stri
 
 func (w *windowRuntime) updateConfig() update.Config {
 	return update.Config{
-		ReleaseBaseURL: w.cfg.ReleaseURL,
-		Executable:     w.cfg.Executable,
-		CurrentVersion: Version,
-		Protocol:       SupportedProtocol,
-		ContentSchema:  SupportedContentSchema,
-		WithClient:     true,
+		ReleaseBaseURL:    w.cfg.ReleaseURL,
+		Executable:        w.cfg.Executable,
+		CurrentVersion:    Version,
+		Protocol:          SupportedProtocol,
+		ContentSchema:     SupportedContentSchema,
+		WithClient:        true,
+		RememberEndpoints: true,
+		TrustedKeys:       w.cfg.TrustedKeys,
+		Client:            w.cfg.HTTPClient,
 	}
 }
 
-// record keeps what a release result teaches the window: the signed endpoints,
-// the installed client, and whether a helper will restart the launcher.
-func (w *windowRuntime) record(result update.Result) presenter.UpdateResult {
-	w.mu.Lock()
-	if result.ClientPath != "" {
-		w.client = result.ClientPath
+// record keeps what a release result teaches the window and maps it for the
+// presenter. The endpoints are validated as absolute https and wss before the
+// window will use them.
+func (w *windowRuntime) record(result update.Result) (presenter.UpdateResult, error) {
+	if err := release.ValidateEndpoints(result.Endpoints); err != nil {
+		return presenter.UpdateResult{}, err
 	}
-	if result.Endpoints.Portal != "" {
-		w.authURL = result.Endpoints.Portal
-	}
-	if result.Endpoints.Game != "" {
-		w.gameURL = result.Endpoints.Game
-	}
-	if result.Pending {
-		w.swapPending = true
-	}
-	game := result.Endpoints.Game
-	w.mu.Unlock()
-	if game != "" && w.cfg.OnGameEndpoint != nil {
-		w.cfg.OnGameEndpoint(game)
-	}
+	w.adopt(result.Endpoints, result.ClientPath, result.Pending)
 	return presenter.UpdateResult{
 		ClientCurrent:    result.ClientCurrent,
 		ClientInstalled:  result.ClientInstalled,
@@ -269,12 +277,51 @@ func (w *windowRuntime) record(result update.Result) presenter.UpdateResult {
 		LauncherRequired: result.LauncherRequired,
 		LauncherVersion:  result.Version,
 		Installed:        result.Installed,
+		Endpoints:        presenter.Endpoints{Portal: result.Endpoints.Portal, Game: result.Endpoints.Game},
+	}, nil
+}
+
+func (w *windowRuntime) adopt(endpoints release.Endpoints, clientPath string, pending bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.authURL = endpoints.Portal
+	if clientPath != "" {
+		w.client = clientPath
+	}
+	if pending {
+		w.swapPending = true
 	}
 }
 
+// checkUpdate runs the signed release check. When it fails, the last verified
+// manifest in the install root supplies the endpoints and the recorded client,
+// so Play can go on with a warning; with no verified cache nothing is returned
+// and Play stays disabled.
 func (w *windowRuntime) checkUpdate(ctx context.Context) (presenter.UpdateResult, error) {
-	result, err := update.Check(ctx, w.updateConfig())
-	return w.record(result), err
+	config := w.updateConfig()
+	result, err := update.Check(ctx, config)
+	if err == nil {
+		mapped, mapErr := w.record(result)
+		if mapErr == nil {
+			return mapped, nil
+		}
+		err = mapErr
+	}
+	cached, cacheErr := update.LoadCached(config)
+	if cacheErr != nil {
+		return presenter.UpdateResult{}, err
+	}
+	clientPath := ""
+	if cached.ClientVerified {
+		clientPath = cached.ClientPath
+	}
+	w.adopt(cached.Endpoints, clientPath, false)
+	return presenter.UpdateResult{
+		ClientInstalled: cached.ClientVerified,
+		ClientVersion:   cached.Version,
+		Endpoints:       presenter.Endpoints{Portal: cached.Endpoints.Portal, Game: cached.Endpoints.Game},
+		EndpointsCached: true,
+	}, err
 }
 
 // installUpdate stages the signed release: it installs a missing or stale
@@ -286,7 +333,7 @@ func (w *windowRuntime) installUpdate(ctx context.Context, report func(float64, 
 		return presenter.UpdateResult{}, err
 	}
 	report(1.0, "Ready")
-	return w.record(result), nil
+	return w.record(result)
 }
 
 // resolveCompatibility installs the signed release for the contract a rejecting
@@ -305,7 +352,7 @@ func (w *windowRuntime) resolveCompatibility(ctx context.Context, rejection pres
 		return presenter.UpdateResult{}, err
 	}
 	report(1.0, "Ready")
-	return w.record(result), nil
+	return w.record(result)
 }
 
 // restart starts the replacement launcher. On Windows a staged swap is finished

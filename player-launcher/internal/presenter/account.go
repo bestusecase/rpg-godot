@@ -206,6 +206,9 @@ func plausibleEmail(email string) bool {
 // describeAccountError turns a port error into plain language and the input it
 // belongs to. It never includes request input, so a password cannot leak.
 func describeAccountError(op accountOperation, err error) (message, field string) {
+	if errors.Is(err, ErrNoEndpoints) {
+		return "The launcher has not verified the server address yet. Wait for the update check to finish, or choose Retry.", ""
+	}
 	var apiErr *auth.APIError
 	if !errors.As(err, &apiErr) {
 		return "Cannot reach the server. Check your internet connection and try again.", ""

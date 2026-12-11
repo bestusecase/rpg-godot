@@ -123,6 +123,16 @@ var (
 	versionTag    = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
 )
 
+// ValidateEndpoints requires an absolute https portal and an absolute wss game
+// address. The launcher applies it to every endpoint pair before using it,
+// whether it came from a fresh manifest or the verified cache.
+func ValidateEndpoints(endpoints Endpoints) error {
+	if err := validateEndpoint(endpoints.Portal, "https", "portal"); err != nil {
+		return err
+	}
+	return validateEndpoint(endpoints.Game, "wss", "game")
+}
+
 func validateEndpoint(raw, scheme, name string) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -245,10 +255,7 @@ func ValidateManifest(manifest Manifest) error {
 		return fmt.Errorf("compatibility content_schema %d does not match game content_schema %d",
 			manifest.Compatibility.ContentSchema, manifest.Game.ContentSchema)
 	}
-	if err := validateEndpoint(manifest.Endpoints.Portal, "https", "portal"); err != nil {
-		return err
-	}
-	if err := validateEndpoint(manifest.Endpoints.Game, "wss", "game"); err != nil {
+	if err := ValidateEndpoints(manifest.Endpoints); err != nil {
 		return err
 	}
 	if manifest.SignatureFile == "" {

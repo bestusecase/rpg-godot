@@ -26,7 +26,17 @@ const (
 	SessionExpired
 )
 
+// Endpoints are the signed portal (https) and game (wss) addresses. They only
+// ever come from a verified release manifest, fresh or cached.
+type Endpoints struct {
+	Portal string
+	Game   string
+}
+
 var (
+	// ErrNoEndpoints is returned by account ports while no verified portal
+	// address is known yet.
+	ErrNoEndpoints = errors.New("no verified server address")
 	// ErrNoCredential is returned by Ports.LoadCredential when no password is
 	// remembered.
 	ErrNoCredential = errors.New("no remembered password")
@@ -53,6 +63,13 @@ type Snapshot struct {
 	Playing     bool
 	Progress    float64
 	Stage       string
+	// EndpointsReady is true when verified portal and game addresses are known;
+	// EndpointsCached when they are the last verified pair after a failed check.
+	// Play needs them. RetryAvailable is true when Retry can help: the check
+	// failed or no verified address is known.
+	EndpointsReady  bool
+	EndpointsCached bool
+	RetryAvailable  bool
 	// RestartAvailable is true when a newer launcher is staged and an optional
 	// Restart action should be offered; Play stays available. Restarting is true
 	// while a restart is under way, and QuitRequested tells the window to close
@@ -103,6 +120,10 @@ type UpdateResult struct {
 	LauncherRequired bool
 	LauncherVersion  string
 	Installed        bool
+	// Endpoints are the verified addresses; EndpointsCached is true when they
+	// are the last verified pair because the fresh check failed.
+	Endpoints       Endpoints
+	EndpointsCached bool
 }
 
 // CompatibilityRejection is returned by Ports.Launch when the game exited
@@ -173,8 +194,6 @@ type Ports struct {
 	// after it ended, so a window can hide and reappear. They are optional.
 	OnGameStarted func()
 	OnGameExited  func()
-	// GameEndpoint is the signed wss:// address.
-	GameEndpoint string
 	// ClientPath is the installed client binary.
 	ClientPath func() (string, bool)
 }
@@ -183,11 +202,12 @@ type Ports struct {
 type Presenter struct {
 	ports Ports
 
-	mu       sync.Mutex
-	snapshot Snapshot
-	token    string
-	clientOK bool
-	screen   Screen
+	mu        sync.Mutex
+	snapshot  Snapshot
+	token     string
+	clientOK  bool
+	screen    Screen
+	endpoints Endpoints
 	// lastInstalled records whether the most recent install changed anything.
 	lastInstalled bool
 }
@@ -220,15 +240,6 @@ func (p *Presenter) snapshotLocked() Snapshot {
 	return snapshot
 }
 
-// SetGameEndpoint updates the signed game address after the release check. A
-// compliant launcher never accepts a player-entered address.
-func (p *Presenter) SetGameEndpoint(endpoint string) {
-	if endpoint == "" {
-		return
-	}
-	p.ports.GameEndpoint = endpoint
-}
-
 // Start loads the saved session and begins the signed-release check. The GUI
 // opens immediately; callers may render the signed-in or signed-out screen
 // while Startup runs in the background.
@@ -237,9 +248,12 @@ func (p *Presenter) Start(ctx context.Context) {
 	p.snapshot.Checking = true
 	p.snapshot.PrimaryLabel = "Checking for updates"
 	p.mu.Unlock()
+	// The signed manifest is the only source of the portal address, so it is
+	// checked before any account call such as validating a saved session.
+	result, err := p.fetchUpdate(ctx)
 	p.restoreAccount(ctx)
 	p.refreshGate()
-	p.checkAndInstall(ctx, true)
+	p.applyUpdate(ctx, result, err, true)
 }
 
 // SignIn authenticates, stores the opaque session, and runs the existing update
@@ -319,6 +333,7 @@ func (p *Presenter) Play(ctx context.Context) error {
 		return errors.New("play is not available")
 	}
 	token := p.token
+	endpoint := p.endpoints.Game
 	p.snapshot.Playing = true
 	p.snapshot.PrimaryLabel = "Playing"
 	p.mu.Unlock()
@@ -342,7 +357,7 @@ func (p *Presenter) Play(ctx context.Context) error {
 	}
 	// Launch blocks for the life of the child process. The GUI dispatches this
 	// call from its own goroutine so the window can hide.
-	err := p.ports.Launch(ctx, token, p.ports.GameEndpoint, clientPath, onStarted)
+	err := p.ports.Launch(ctx, token, endpoint, clientPath, onStarted)
 	// Back to Ready first, so the window reappears in its final state.
 	p.finishGame()
 	if started && p.ports.OnGameExited != nil {
@@ -376,6 +391,33 @@ func (p *Presenter) finishGame() {
 }
 
 func (p *Presenter) checkAndInstall(ctx context.Context, install bool) {
+	result, err := p.fetchUpdate(ctx)
+	p.applyUpdate(ctx, result, err, install)
+}
+
+// fetchUpdate runs the release check and records the verified endpoints it
+// returned, fresh or cached.
+func (p *Presenter) fetchUpdate(ctx context.Context) (UpdateResult, error) {
+	if p.ports.CheckUpdate == nil {
+		return UpdateResult{}, nil
+	}
+	result, err := p.ports.CheckUpdate(ctx)
+	p.adoptEndpoints(result)
+	return result, err
+}
+
+func (p *Presenter) adoptEndpoints(result UpdateResult) {
+	if result.Endpoints.Portal == "" || result.Endpoints.Game == "" {
+		return
+	}
+	p.mu.Lock()
+	p.endpoints = result.Endpoints
+	p.snapshot.EndpointsReady = true
+	p.snapshot.EndpointsCached = result.EndpointsCached
+	p.mu.Unlock()
+}
+
+func (p *Presenter) applyUpdate(ctx context.Context, result UpdateResult, err error, install bool) {
 	if p.ports.CheckUpdate == nil {
 		p.mu.Lock()
 		p.snapshot.Checking = false
@@ -385,16 +427,20 @@ func (p *Presenter) checkAndInstall(ctx context.Context, install bool) {
 		p.refreshGate()
 		return
 	}
-	result, err := p.ports.CheckUpdate(ctx)
 	if err != nil {
 		p.mu.Lock()
 		p.snapshot.Checking = false
 		p.snapshot.Updating = false
 		p.snapshot.ClientVersion = result.ClientVersion
-		p.clientOK = result.ClientInstalled
-		if result.ClientInstalled {
-			p.snapshot.Warning = "Update check failed; the installed client is still playable."
-		} else {
+		// Play survives a failed check only on a verified client and the last
+		// verified endpoints; without both there is nothing safe to connect to.
+		p.clientOK = result.ClientInstalled && p.endpoints.Game != ""
+		switch {
+		case p.clientOK:
+			p.snapshot.Warning = "Update check failed; playing with the last verified client and servers."
+		case p.endpoints.Game == "":
+			p.snapshot.Error = "Update check failed and no verified server address is saved: " + userMessage(err) + ". Retry when you are online."
+		default:
 			p.snapshot.Error = "Update check failed: " + userMessage(err)
 		}
 		p.mu.Unlock()
@@ -467,6 +513,9 @@ func (p *Presenter) runInstall(ctx context.Context, clientWasCurrent bool, run f
 		p.snapshot.Error = ""
 	}
 	p.mu.Unlock()
+	if err == nil {
+		p.adoptEndpoints(result)
+	}
 	p.refreshGate()
 	if err == nil {
 		p.settleLauncher(ctx, result)
@@ -562,10 +611,12 @@ func (p *Presenter) resolveCompatibility(ctx context.Context, rejection Compatib
 func (p *Presenter) refreshGate() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	canPlay := p.snapshot.SignedIn && p.clientOK && !p.snapshot.Checking &&
+	canPlay := p.snapshot.SignedIn && p.clientOK && p.endpoints.Game != "" && !p.snapshot.Checking &&
 		!p.snapshot.Updating && !p.snapshot.Playing &&
 		!p.snapshot.Restarting && !p.snapshot.QuitRequested
 	p.snapshot.PlayEnabled = canPlay
+	p.snapshot.RetryAvailable = !p.snapshot.Checking && !p.snapshot.Updating && !p.snapshot.Playing &&
+		!p.snapshot.Restarting && (p.snapshot.Error != "" || p.endpoints.Game == "")
 	switch {
 	case p.snapshot.Restarting || p.snapshot.QuitRequested:
 		p.snapshot.PrimaryLabel = "Restarting"

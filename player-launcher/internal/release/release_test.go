@@ -411,3 +411,27 @@ func download(t *testing.T, url string) ([]byte, error) {
 type httpError struct{ status int }
 
 func (e *httpError) Error() string { return http.StatusText(e.status) }
+
+func TestValidateEndpointsRequiresAbsoluteHTTPSAndWSS(t *testing.T) {
+	good := Endpoints{Portal: "https://portal.example.test", Game: "wss://game.example.test"}
+	if err := ValidateEndpoints(good); err != nil {
+		t.Fatalf("ValidateEndpoints(good) = %v", err)
+	}
+	cases := map[string]Endpoints{
+		"http portal":       {Portal: "http://portal.example.test", Game: good.Game},
+		"ws game":           {Portal: good.Portal, Game: "ws://game.example.test"},
+		"relative portal":   {Portal: "/portal", Game: good.Game},
+		"missing game":      {Portal: good.Portal},
+		"credentials":       {Portal: "https://user:pw@portal.example.test", Game: good.Game},
+		"swapped schemes":   {Portal: good.Game, Game: good.Portal},
+		"hostless portal":   {Portal: "https:///path", Game: good.Game},
+		"fragment in game":  {Portal: good.Portal, Game: "wss://game.example.test/#x"},
+		"empty everything":  {},
+		"scheme-less games": {Portal: good.Portal, Game: "game.example.test"},
+	}
+	for name, endpoints := range cases {
+		if err := ValidateEndpoints(endpoints); err == nil {
+			t.Errorf("%s: ValidateEndpoints accepted %+v", name, endpoints)
+		}
+	}
+}

@@ -26,10 +26,9 @@ import (
 func guiCommand(ctx context.Context, args []string, options Options, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("player-launcher gui", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	authURL := flags.String("auth-url", "https://portal.ravine.fun", "portal endpoint")
-	gameURL := flags.String("game-url", "wss://game.ravine.fun", "game endpoint")
 	sessionFile := flags.String("session-file", "", "override the per-user session file")
-	releaseURL := flags.String("release-url", "", "override the signed release feed")
+	releaseURL := flags.String("release-url", os.Getenv(releaseURLEnv),
+		"development release feed (env "+releaseURLEnv+"); its manifest is still signature-verified")
 	clientPath := flags.String("client", "", "installed game client executable")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -55,20 +54,13 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 	var view *guiView
 	ports := newWindowPorts(windowConfig{
 		SessionPath: path,
-		AuthURL:     *authURL,
-		GameURL:     *gameURL,
 		ReleaseURL:  *releaseURL,
 		Client:      installedClient,
 		Credentials: options.CredentialStore,
 		Stdout:      stdout,
 		Stderr:      stderr,
-		OnGameEndpoint: func(endpoint string) {
-			if view != nil {
-				view.presenter.SetGameEndpoint(endpoint)
-			}
-		},
 	})
-	view = &guiView{authURL: *authURL}
+	view = &guiView{}
 	ports.OnGameStarted = func() { view.hide() }
 	ports.OnGameExited = func() { view.show() }
 	view.presenter = presenter.New(ports)
@@ -78,7 +70,6 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 
 type guiView struct {
 	presenter *presenter.Presenter
-	authURL   string
 
 	app    fyne.App
 	window fyne.Window
@@ -87,6 +78,8 @@ type guiView struct {
 
 	signInEmail, signInPassword                            *widget.Entry
 	remember                                               *widget.Check
+	signInStatus                                           *widget.Label
+	signInRetry                                            *widget.Button
 	signInNotice, signInError                              *widget.Label
 	signUpEmail, signUpPassword, signUpConfirm, signUpJoin *widget.Entry
 	signUpError                                            *widget.Label
@@ -176,6 +169,16 @@ func (v *guiView) build() {
 	v.remember = widget.NewCheck("Remember my password on this computer", func(checked bool) {
 		v.presenter.SetRememberPassword(checked)
 	})
+	// The portal address is verified by the release check; until it is, the
+	// reason and a Retry action are shown here.
+	v.signInStatus = widget.NewLabel("")
+	v.signInStatus.Wrapping = fyne.TextWrapWord
+	v.signInRetry = widget.NewButton("RETRY", func() {
+		go func() {
+			v.presenter.RetryUpdate(context.Background())
+			fyne.Do(v.render)
+		}()
+	})
 	toSignUp := widget.NewButton("CREATE ACCOUNT", func() {
 		v.presenter.ShowSignUp()
 		v.render()
@@ -197,9 +200,11 @@ func (v *guiView) build() {
 			widget.NewFormItem("Password", v.signInPassword),
 		),
 		v.remember,
+		v.signInStatus,
 		v.signInError,
 		container.NewHBox(signIn, toSignUp, toVerify),
 		toForgot,
+		v.signInRetry,
 	)
 
 	v.signUpEmail = widget.NewEntry()
@@ -425,6 +430,23 @@ func (v *guiView) render() {
 	} else {
 		v.restart.Hide()
 	}
+	status := snapshot.Stage
+	if snapshot.Warning != "" {
+		status = snapshot.Warning
+	}
+	if snapshot.Error != "" {
+		status = snapshot.Error
+	}
+	if snapshot.EndpointsReady && snapshot.Error == "" && snapshot.Warning == "" {
+		v.signInStatus.SetText("")
+	} else {
+		v.signInStatus.SetText(status)
+	}
+	if snapshot.RetryAvailable && !snapshot.SignedIn {
+		v.signInRetry.Show()
+	} else {
+		v.signInRetry.Hide()
+	}
 	v.remember.SetChecked(snapshot.RememberPassword)
 	if snapshot.PasswordRemembered {
 		v.forget.Show()
@@ -441,13 +463,6 @@ func (v *guiView) render() {
 		v.progress.SetValue(snapshot.Progress)
 	} else {
 		v.progress.Hide()
-	}
-	status := snapshot.Stage
-	if snapshot.Warning != "" {
-		status = snapshot.Warning
-	}
-	if snapshot.Error != "" {
-		status = snapshot.Error
 	}
 	v.status.SetText(status)
 }

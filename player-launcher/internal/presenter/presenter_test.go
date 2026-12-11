@@ -27,7 +27,7 @@ func TestSavedSessionAutoSignsInAndSavedClientEnablesPlay(t *testing.T) {
 		},
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
 			checked = true
-			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, ClientVersion: "0.2.0"}, nil
+			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, ClientVersion: "0.2.0"}, nil
 		},
 	})
 	p.Start(context.Background())
@@ -79,7 +79,7 @@ func TestUpdateProgressAndReadyTransition(t *testing.T) {
 	p := presenter.New(presenter.Ports{
 		LauncherVersion: "0.2.0",
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
-			return presenter.UpdateResult{ClientCurrent: false, ClientInstalled: true}, nil
+			return presenter.UpdateResult{ClientCurrent: false, ClientInstalled: true, Endpoints: testEndpoints}, nil
 		},
 		InstallUpdate: func(_ context.Context, report func(float64, string)) (presenter.UpdateResult, error) {
 			report(0.25, "Downloading")
@@ -88,7 +88,7 @@ func TestUpdateProgressAndReadyTransition(t *testing.T) {
 			progress <- 0.75
 			report(1.0, "Ready")
 			close(done)
-			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true}, nil
+			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, Installed: true}, nil
 		},
 	})
 	p.Start(context.Background())
@@ -113,7 +113,7 @@ func TestUpdateFailureWithInstalledClientKeepsPlay(t *testing.T) {
 			return "p@example.com", "token", presenter.SessionSaved
 		},
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
-			return presenter.UpdateResult{ClientInstalled: true, ClientVersion: "0.2.0"}, errors.New("offline")
+			return presenter.UpdateResult{ClientInstalled: true, Endpoints: testEndpoints, ClientVersion: "0.2.0"}, errors.New("offline")
 		},
 	})
 	p.Start(context.Background())
@@ -141,7 +141,7 @@ func TestUpdateFailureWithoutClientDisablesPlayAndRetryRecovers(t *testing.T) {
 			if attempts == 1 {
 				return presenter.UpdateResult{}, errors.New("unreachable")
 			}
-			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true}, nil
+			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints}, nil
 		},
 	})
 	p.Start(context.Background())
@@ -167,12 +167,11 @@ func TestPlayGatesAndGameExitRechecks(t *testing.T) {
 		},
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
 			checks++
-			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true}, nil
+			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints}, nil
 		},
-		GameEndpoint: "wss://game.ravine.fun",
 		Launch: func(_ context.Context, token, endpoint, clientPath string, _ func()) error {
 			launched = true
-			if token != "token" || endpoint != "wss://game.ravine.fun" {
+			if token != "token" || endpoint != testEndpoints.Game {
 				return errors.New("bad launch arguments")
 			}
 			return nil

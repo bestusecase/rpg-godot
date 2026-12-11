@@ -19,6 +19,7 @@ import (
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential/credentialtest"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/presenter"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/release"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/update"
 )
@@ -85,13 +86,19 @@ func newFakePortal(t *testing.T) *fakePortal {
 	return portal
 }
 
+// testWindowPorts stands in for a verified release check that supplied the
+// portal address: a loopback test portal cannot be an https manifest endpoint.
+func testWindowPorts(portal *fakePortal, cfg windowConfig) presenter.Ports {
+	runtime := newWindowRuntime(cfg)
+	runtime.authURL = portal.server.URL
+	return runtime.ports()
+}
+
 func newTestWindow(t *testing.T, portal *fakePortal, store credential.Store) (*presenter.Presenter, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "state", "session.json")
-	ports := newWindowPorts(windowConfig{
+	ports := testWindowPorts(portal, windowConfig{
 		SessionPath: path,
-		AuthURL:     portal.server.URL,
-		GameURL:     "wss://game.example.test",
 		Credentials: store,
 		Stdout:      io.Discard,
 		Stderr:      io.Discard,
@@ -296,12 +303,14 @@ func TestWindowGameRejectionRunsTheCompatibilityUpdatePath(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "session.json")
 	var resolved []presenter.CompatibilityRejection
-	ports := newWindowPorts(windowConfig{
-		SessionPath: path, AuthURL: portal.server.URL, GameURL: "wss://game.example.test",
-		Credentials: credentialtest.New(), Stdout: io.Discard, Stderr: io.Discard,
+	ports := testWindowPorts(portal, windowConfig{
+		SessionPath: path, Credentials: credentialtest.New(), Stdout: io.Discard, Stderr: io.Discard,
 	})
 	ports.CheckUpdate = func(context.Context) (presenter.UpdateResult, error) {
-		return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true}, nil
+		return presenter.UpdateResult{
+			ClientCurrent: true, ClientInstalled: true,
+			Endpoints: presenter.Endpoints{Portal: "https://portal.example.test", Game: "wss://game.example.test"},
+		}, nil
 	}
 	ports.ClientPath = func() (string, bool) { return "/opt/game/client", true }
 	ports.ResolveCompatibility = func(_ context.Context, rejection presenter.CompatibilityRejection, _ func(float64, string)) (presenter.UpdateResult, error) {
@@ -333,10 +342,14 @@ func TestWindowGameRejectionRunsTheCompatibilityUpdatePath(t *testing.T) {
 
 func TestWindowRecordsWhatTheReleaseResultTeaches(t *testing.T) {
 	w := &windowRuntime{}
-	got := w.record(update.Result{
+	got, err := w.record(update.Result{
 		Version: "0.2.0", ClientCurrent: true, ClientInstalled: true, ClientPath: "/opt/game/client",
 		LauncherNewer: true, LauncherStaged: true, LauncherRequired: true, Installed: true, Pending: true,
+		Endpoints: release.Endpoints{Portal: "https://portal.example.test", Game: "wss://game.example.test"},
 	})
+	if err != nil {
+		t.Fatalf("record() error = %v", err)
+	}
 	if !got.LauncherNewer || !got.LauncherStaged || !got.LauncherRequired || !got.Installed || got.LauncherVersion != "0.2.0" {
 		t.Fatalf("mapped result = %+v", got)
 	}

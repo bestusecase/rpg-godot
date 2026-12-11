@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -158,12 +159,15 @@ func selfTestSessionLifecycle(check func(name string, passed bool)) {
 	check("logout forgets the remembered password", remembered == nil && p.Snapshot().Screen == presenter.ScreenSignIn)
 
 	selfTestUpdateStates(check)
+	selfTestEndpoints(check)
 }
 
 // selfTestUpdateStates covers the launcher update states with scripted ports.
 func selfTestUpdateStates(check func(name string, passed bool)) {
 	ctx := context.Background()
+	endpoints := presenter.Endpoints{Portal: "https://portal.example.test", Game: "wss://game.example.test"}
 	staged := presenter.UpdateResult{
+		Endpoints:     endpoints,
 		ClientCurrent: true, ClientInstalled: true, Installed: true,
 		LauncherNewer: true, LauncherStaged: true, LauncherVersion: "0.2.0",
 	}
@@ -181,18 +185,43 @@ func selfTestUpdateStates(check func(name string, passed bool)) {
 		})
 	}
 
-	p := build(presenter.UpdateResult{}, presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true})
+	p := build(presenter.UpdateResult{Endpoints: endpoints}, presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true})
 	p.Start(ctx)
 	check("update installs a missing client when the launcher is current", p.Snapshot().PlayEnabled)
 
-	p = build(presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true}, staged)
+	p = build(presenter.UpdateResult{Endpoints: endpoints, ClientCurrent: true, ClientInstalled: true, LauncherNewer: true}, staged)
 	p.Start(ctx)
 	check("update offers Restart for an optional launcher and keeps Play",
 		p.Snapshot().RestartAvailable && p.Snapshot().PlayEnabled && restarts == 0)
 
 	required := staged
 	required.LauncherRequired = true
-	p = build(presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true, LauncherRequired: true}, required)
+	p = build(presenter.UpdateResult{Endpoints: endpoints, ClientCurrent: true, ClientInstalled: true, LauncherNewer: true, LauncherRequired: true}, required)
 	p.Start(ctx)
 	check("update restarts automatically for a required launcher", restarts == 1 && p.Snapshot().QuitRequested)
+}
+
+// selfTestEndpoints covers Play gating on the last verified endpoints.
+func selfTestEndpoints(check func(name string, passed bool)) {
+	ctx := context.Background()
+	endpoints := presenter.Endpoints{Portal: "https://portal.example.test", Game: "wss://game.example.test"}
+	build := func(result presenter.UpdateResult) *presenter.Presenter {
+		return presenter.New(presenter.Ports{
+			LoadSession: func() (string, string, presenter.SessionState) {
+				return "player@example.test", "self-test-session", presenter.SessionSaved
+			},
+			CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
+				return result, errors.New("release feed unreachable")
+			},
+		})
+	}
+	p := build(presenter.UpdateResult{ClientInstalled: true, Endpoints: endpoints, EndpointsCached: true})
+	p.Start(ctx)
+	check("endpoints failed check keeps Play with cached verified endpoints and client",
+		p.Snapshot().PlayEnabled && p.Snapshot().Warning != "")
+
+	p = build(presenter.UpdateResult{})
+	p.Start(ctx)
+	check("endpoints failed check with no verified cache disables Play and offers Retry",
+		!p.Snapshot().PlayEnabled && p.Snapshot().RetryAvailable)
 }

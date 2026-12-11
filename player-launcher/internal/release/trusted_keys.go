@@ -2,17 +2,13 @@ package release
 
 // DefaultTrustedKeys is the trust anchor embedded in the launcher.
 //
-// The placeholder below is the public half of the RFC 8032 ed25519 test
-// vector (whose private half is public and therefore worthless). It is marked
-// TestOnly so Verify refuses to trust a release signed with it. Before the
-// first public release, an operator must rotate in the real public key with
-// scripts/release/operator-setup.sh; see docs/RELEASES.md. Rotating replaces
-// this entry with a production key whose private half exists only in the
-// protected RELEASE_SIGNING_KEY secret.
+// Provisioned by scripts/release/operator-setup.sh. The private half of each
+// key exists only in the protected RELEASE_SIGNING_KEY secret; this file
+// contains public keys only. Keep an older key listed while launchers that
+// trust it are still supported, then remove it during the next rotation.
 var DefaultTrustedKeys = []TrustedKey{
 	{
-		ID:        "dev-placeholder",
-		PublicKey: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
-		TestOnly:  true,
+		ID:        "release-2026",
+		PublicKey: "Q3y3U3cWUEVsB5Enbe5TF0kGmh8lVMWwQxmaHQsf7Do=",
 	},
 }

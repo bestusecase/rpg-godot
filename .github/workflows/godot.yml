@@ -245,18 +245,22 @@ jobs:
       - name: Linux client build identity
         run: |
           set -o pipefail
+          version="$(sed -n 's/^const BUILD_VERSION := "\(.*\)"$/\1/p' scripts/build_info.gd)"
+          test -n "$version"
           ./build/linux-client/RpgGodot.x86_64 --headless -- --print-build-info \
             | tee linux-client-build-info.log
-          grep -q '"build":"0.1.0"' linux-client-build-info.log
+          grep -q "\"build\":\"$version\"" linux-client-build-info.log
           grep -q '"mode":"client"' linux-client-build-info.log
           grep -q '"protocol":1}' linux-client-build-info.log
 
       - name: Linux dedicated server build identity
         run: |
           set -o pipefail
+          version="$(sed -n 's/^const BUILD_VERSION := "\(.*\)"$/\1/p' scripts/build_info.gd)"
+          test -n "$version"
           ./build/linux-server/rpg-godot-server.x86_64 --headless -- --print-build-info \
             | tee linux-server-build-info.log
-          grep -q '"build":"0.1.0"' linux-server-build-info.log
+          grep -q "\"build\":\"$version\"" linux-server-build-info.log
           grep -q '"mode":"dedicated_server"' linux-server-build-info.log
           grep -q '"protocol":1}' linux-server-build-info.log
 
@@ -382,7 +386,9 @@ jobs:
           $output = Get-Content -Path $outFile -Raw
           Write-Host $output
           if ($proc.ExitCode -ne 0) { throw "Windows client exited with $($proc.ExitCode)" }
-          if ($output -notmatch '"build":"0.1.0"') { throw "Windows client did not report build 0.1.0" }
+          $version = (Select-String -Path "scripts\build_info.gd" -Pattern '^const BUILD_VERSION := "(.+)"$').Matches[0].Groups[1].Value
+          if (-not $version) { throw "could not read BUILD_VERSION" }
+          if ($output -notmatch ('"build":"' + [regex]::Escape($version) + '"')) { throw "Windows client did not report build $version" }
           if ($output -notmatch '"mode":"client"') { throw "Windows client did not report client mode" }
           if ($output -notmatch '"protocol":1}') { throw "Windows client did not report protocol 1" }
           $output | Out-File -FilePath "windows-client-build-info.log" -Encoding utf8

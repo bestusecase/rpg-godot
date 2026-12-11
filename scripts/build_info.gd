@@ -9,7 +9,7 @@ extends Node
 ##   ./rpg-godot-server.x86_64 --headless -- --print-build-info
 ##   ./rpg-godot.x86_64 --headless -- --print-build-info
 
-const BUILD_VERSION := "0.1.0"
+const BUILD_VERSION := "0.1.1"
 const PROTOCOL_VERSION := 1
 
 const MODE_CLIENT := "client"

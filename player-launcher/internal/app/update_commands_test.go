@@ -147,7 +147,7 @@ func TestUpdateCommandInstallsAndRollsBack(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("rollback exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "rollback: restored launcher 0.1.0") {
+	if !strings.Contains(stdout.String(), "rollback: restored launcher "+Version) {
 		t.Fatalf("rollback output = %q", stdout.String())
 	}
 	if got := readFile(t, executable); got != "cli-old-launcher" {
@@ -171,7 +171,7 @@ func TestUpdateCheckDoesNotTouchTheLauncher(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("exit = %d, stderr = %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "update available: 0.1.0 -> 0.2.0") {
+	if !strings.Contains(stdout.String(), "update available: "+Version+" -> 0.2.0") {
 		t.Fatalf("output = %q", stdout.String())
 	}
 	if got := readFile(t, executable); got != "cli-old-launcher" {

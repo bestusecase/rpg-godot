@@ -73,8 +73,8 @@ if [[ -z "$REPO" ]]; then
   REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 fi
 
-cd "$ROOT"
-PUBLIC_KEY="$(go run ./player-launcher/cmd/release-tool public-key --key-file "$KEY_FILE")"
+cd "$ROOT/player-launcher"
+PUBLIC_KEY="$(go run ./cmd/release-tool public-key --key-file "$KEY_FILE")"
 if [[ -z "$PUBLIC_KEY" ]]; then
   echo "could not derive a public key; is the file an ed25519 private key?" >&2
   exit 1

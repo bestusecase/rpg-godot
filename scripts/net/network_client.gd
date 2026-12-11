@@ -636,7 +636,10 @@ func _handle_welcome(message: Dictionary) -> void:
 			content_version = server_version
 			content_fingerprint = server_fingerprint
 	joined.emit(message)
-	if sync_content and content_version.is_empty():
+	# The lobby welcome has no actor yet. The server only accepts content
+	# requests once a character is in the world, and pushes content itself on
+	# entry, so ask after the entry welcome instead.
+	if sync_content and content_version.is_empty() and int(message.get("actor_id", -1)) >= 0:
 		_request_content()
 
 

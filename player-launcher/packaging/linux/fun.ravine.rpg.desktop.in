@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=RPG
+GenericName=RPG launcher
+Comment=Sign in, update, and play the RPG
+Exec=@EXEC@ gui
+TryExec=@TRYEXEC@
+Icon=fun.ravine.rpg
+Terminal=false
+Categories=Game;RolePlaying;
+Keywords=rpg;game;launcher;
+StartupNotify=true
+StartupWMClass=fun.ravine.rpg

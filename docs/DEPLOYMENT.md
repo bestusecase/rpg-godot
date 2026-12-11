@@ -298,13 +298,20 @@ while the authoritative player count is a known zero. Follow this sequence:
      --artifact-dir /srv/rpg-releases/v0.2.0
    ```
 
-4. Start the deploy only in a quiet window:
+4. Start the deploy only in a quiet window. The `offsite_backup` stage reads
+   S3 credentials from `/etc/rpg-godot/backup.env`, which a plain `sudo` shell
+   does not load. Run the command under `systemd-run` with the same env files as
+   the service units so the secret carrier is present:
 
    ```sh
-   sudo /usr/local/bin/ops deploy code \
-     --config /etc/rpg-godot/ops.json \
-     --release-dir /srv/rpg-releases/v0.2.0 \
-     --yes
+   sudo systemd-run --wait --pipe --unit=rpg-godot-code-deploy \
+     --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+     --property=EnvironmentFile=/etc/rpg-godot/backup.env \
+     --property=EnvironmentFile=/etc/rpg-godot/alert.env \
+     /usr/local/bin/ops deploy code \
+       --config /etc/rpg-godot/ops.json \
+       --release-dir /srv/rpg-releases/v0.2.0 \
+       --yes
    ```
 
 The orchestrator performs this state machine:
@@ -680,13 +687,22 @@ PASS/FAIL/SKIP report plus JSON:
 ```sh
 scripts/acceptance/vps.sh --self-test     # no VPS required
 scripts/acceptance/vps.sh --dry-run       # print the planned live checks
-sudo scripts/acceptance/vps.sh \
+sudo systemd-run --wait --pipe --unit=rpg-godot-acceptance \
+  --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+  --property=EnvironmentFile=/etc/rpg-godot/backup.env \
+  --property=EnvironmentFile=/etc/rpg-godot/alert.env \
+  /bin/bash "$PWD/scripts/acceptance/vps.sh" \
   --config /etc/rpg-godot/ops.json \
   --release-dir /srv/rpg-releases/<tag> \
   --portal-url https://<portal-host>/health \
   --game-url https://<game-host>/ \
   --json-out /var/lib/rpg-godot/acceptance/vps-<tag>.json
 ```
+
+The env files are required because the report includes the encrypted backup
+restore drill, which reads the S3 credentials and key path the service units
+load. Running the harness from a bare root shell makes that check fail at
+credential lookup.
 
 It runs `ops status`, the player-count and content-version checks, the deploy
 journal check, the code-deploy confirmation gate, an opt-in occupied-guard

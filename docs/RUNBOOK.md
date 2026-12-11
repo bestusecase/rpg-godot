@@ -527,11 +527,19 @@ count refuses. An unreachable socket or a missing count is treated as occupied,
 never as zero.
 
 ```sh
-sudo /usr/local/bin/ops deploy code \
-  --config /etc/rpg-godot/ops.json \
-  --release-dir /srv/rpg-releases/<release-tag> \
-  --yes
+sudo systemd-run --wait --pipe --unit=rpg-godot-code-deploy \
+  --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+  --property=EnvironmentFile=/etc/rpg-godot/backup.env \
+  --property=EnvironmentFile=/etc/rpg-godot/alert.env \
+  /usr/local/bin/ops deploy code \
+    --config /etc/rpg-godot/ops.json \
+    --release-dir /srv/rpg-releases/<release-tag> \
+    --yes
 ```
+
+The env files are part of the command: the `offsite_backup` stage reads the S3
+credentials from `/etc/rpg-godot/backup.env`, and a bare `sudo` shell does not
+load them.
 
 While anyone is connected, expect exit code `2` and a report with
 `status: refused` and `stage: guard`. No service is stopped and no binary is
@@ -548,7 +556,11 @@ sudo /usr/local/bin/ops status --config /etc/rpg-godot/ops.json --json
 The acceptance harness can exercise this refusal without performing a deploy:
 
 ```sh
-sudo scripts/acceptance/vps.sh \
+sudo systemd-run --wait --pipe --unit=rpg-godot-acceptance \
+  --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+  --property=EnvironmentFile=/etc/rpg-godot/backup.env \
+  --property=EnvironmentFile=/etc/rpg-godot/alert.env \
+  /bin/bash "$PWD/scripts/acceptance/vps.sh" \
   --config /etc/rpg-godot/ops.json \
   --release-dir /srv/rpg-releases/<release-tag> \
   --check-occupied-guard
@@ -575,11 +587,18 @@ real deploy path.
 4. Start the deploy in a quiet window:
 
    ```sh
-   sudo /usr/local/bin/ops deploy code \
-     --config /etc/rpg-godot/ops.json \
-     --release-dir /srv/rpg-releases/<release-tag> \
-     --yes
+   sudo systemd-run --wait --pipe --unit=rpg-godot-code-deploy \
+     --property=EnvironmentFile=/etc/rpg-godot/ops.env \
+     --property=EnvironmentFile=/etc/rpg-godot/backup.env \
+     --property=EnvironmentFile=/etc/rpg-godot/alert.env \
+     /usr/local/bin/ops deploy code \
+       --config /etc/rpg-godot/ops.json \
+       --release-dir /srv/rpg-releases/<release-tag> \
+       --yes
    ```
+
+   The env files carry the S3 credentials the mandatory off-site backup stage
+   needs; a plain `sudo` command stops at that stage.
 
 The orchestrator performs guard → autosave barrier → `VACUUM INTO` snapshot →
 mandatory encrypted off-site backup → stop services → back up installed

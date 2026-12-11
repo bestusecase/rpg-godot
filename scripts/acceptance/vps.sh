@@ -467,7 +467,7 @@ check_confirmation_gate() {
 		fail deploy.confirmation_gate "ops deploy code ran without --yes; investigate immediately"
 		return 0
 	fi
-	if [[ $code -eq 3 ]] && grep -q "without --yes" "$err" 2>/dev/null; then
+	if [[ $code -eq 3 ]] && { grep -q "without --yes" "$out" 2>/dev/null || grep -q "without --yes" "$err" 2>/dev/null; }; then
 		pass deploy.confirmation_gate "code deploy refuses without --yes (exit 3)"
 		return 0
 	fi

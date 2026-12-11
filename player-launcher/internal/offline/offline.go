@@ -1,7 +1,7 @@
 // Package offline runs the local single-player stack.
 //
 // Offline play is deliberately the same architecture as online play: an
-// auth/portal service owns the account, character, town, and archive database,
+// auth/portal service owns the account, character, and town database,
 // and the authoritative Godot server validates a single-use game token before
 // attaching a character. The only differences are that every listener binds to
 // IPv4 loopback, the ports are chosen locally, and the database lives under a

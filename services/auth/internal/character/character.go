@@ -4,9 +4,7 @@
 // The package owns character policy. HTTP handlers only authenticate the
 // account, parse transport input, and map errors. Names are validated here,
 // stored with a case-folded companion value for uniqueness, and a deletion
-// writes an audit row in the same transaction that removes the character. A
-// deletion never writes to the public dead archive; character death is a
-// separate game event.
+// writes an audit row in the same transaction that removes the character.
 package character
 
 import (
@@ -26,8 +24,6 @@ import (
 const (
 	// MaxCharacters is the number of living characters one account may own.
 	MaxCharacters = 3
-	// ArchiveLimit is the global number of dead-archive records retained.
-	ArchiveLimit = 50
 	// MinNameLength is the shortest allowed name, counted in characters.
 	MinNameLength = 3
 	// MaxNameLength is the longest allowed name, counted in characters.
@@ -85,14 +81,6 @@ type Roster struct {
 	Characters []Character
 	SelectedID int64
 	Limit      int
-}
-
-// DeadCharacter is one public dead-archive record. The archive deliberately
-// carries no account, character id, cause, killer, or location, so every player
-// can read it.
-type DeadCharacter struct {
-	Name   string
-	DiedAt time.Time
 }
 
 // Options constructs a Service.
@@ -179,45 +167,6 @@ func (s *Service) List(ctx context.Context, accountID int64) (Roster, error) {
 		return Roster{}, fmt.Errorf("list living characters: %w", err)
 	}
 	return roster, nil
-}
-
-// Archive returns the public dead archive, newest death first. It exposes only
-// the display name and death time. The schema trigger keeps the table at
-// ArchiveLimit rows, so the query needs no account filter or extra retention
-// logic.
-func (s *Service) Archive(ctx context.Context) ([]DeadCharacter, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT name, died_at
-		FROM dead_characters
-		ORDER BY died_at DESC, id DESC
-		LIMIT ?`,
-		ArchiveLimit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list dead characters: %w", err)
-	}
-	defer rows.Close()
-
-	archive := make([]DeadCharacter, 0, ArchiveLimit)
-	for rows.Next() {
-		var (
-			entry  DeadCharacter
-			diedAt string
-		)
-		if err := rows.Scan(&entry.Name, &diedAt); err != nil {
-			return nil, fmt.Errorf("read dead character: %w", err)
-		}
-		parsed, err := parseTimestamp(diedAt)
-		if err != nil {
-			return nil, fmt.Errorf("parse character death time: %w", err)
-		}
-		entry.DiedAt = parsed
-		archive = append(archive, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list dead characters: %w", err)
-	}
-	return archive, nil
 }
 
 // Create validates and adds a living character. The first character for an
@@ -309,8 +258,7 @@ func (s *Service) Select(ctx context.Context, accountID, characterID int64) (Cha
 // have to reproduce typographic case exactly, but the name must still be typed.
 //
 // Deletion frees the account slot, removes the saved selection through the
-// schema cascade, and writes an audit row in the same transaction. It never
-// writes a dead_characters archive record.
+// schema cascade, and writes an audit row in the same transaction.
 func (s *Service) Delete(ctx context.Context, accountID, characterID int64, typedName string) (Character, error) {
 	if err := s.allowMutation(accountID); err != nil {
 		return Character{}, err
@@ -359,8 +307,8 @@ func (s *Service) Delete(ctx context.Context, accountID, characterID int64, type
 		return Character{}, fmt.Errorf("commit character deletion: %w", err)
 	}
 
-	// The character name is public archive material, not a secret. Logging the
-	// account and id makes the deletion traceable next to the audit row.
+	// The character name is not a secret. Logging the account and id makes the
+	// deletion traceable next to the audit row.
 	s.logger.Info("character deleted",
 		"account_id", accountID,
 		"character_id", character.ID,

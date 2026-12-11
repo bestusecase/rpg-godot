@@ -68,28 +68,6 @@ func leave(run_token: String, state: Dictionary) -> Dictionary:
 	return await _state_call("/api/v1/game/leave", run_token, {"state": state})
 
 
-## Permanently archives the attached character. The auth service deletes the
-## living row, the online lease, and inserts one public archive record in one
-## transaction. The request is idempotent when retried after a lost response.
-func death(run_token: String, character_id: int) -> Dictionary:
-	var response := await _post("/api/v1/game/death", run_token, {
-		"character_id": character_id,
-	})
-	if not bool(response.get("ok", false)):
-		return response
-	var body: Dictionary = response["body"]
-	if str(body.get("status", "")) != "dead":
-		return _failure("invalid_auth_response", "death response is not archived")
-	return {
-		"ok": true,
-		"character": {
-			"id": character_id,
-			"name": str(body.get("name", "")),
-			"died_at": str(body.get("died_at", "")),
-		},
-	}
-
-
 func describe() -> Dictionary:
 	return {
 		"kind": "http",

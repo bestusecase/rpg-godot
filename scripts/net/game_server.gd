@@ -85,11 +85,9 @@ class Connection:
 	var save_pending := false
 	var switch_pending := false
 	var session_deaths := 0
-	# Permanent per-player death. The character is removed from the living
-	# roster and archived; the dead body is gone while the dying client alone
-	# receives the menu. The lease is already released, so no later save,
-	# leave, or reconnect can resurrect the character.
-	var character_dead := false
+	# Temporary per-player death. The character row, lease, and roster slot all
+	# survive; only the body is detached while the dying client alone sees the
+	# respawn screen. Saves during this window use the pre-death durable state.
 	var awaiting_respawn := false
 	var death_state: Dictionary = {}
 	var death_captured_ms := 0
@@ -303,7 +301,6 @@ func start(config: Dictionary = {}) -> Error:
 
 	# A dedicated server treats every player death as temporary: the town and
 	# the other players keep simulating even when no player body is alive.
-	simulation.end_run_on_last_player_death = false
 
 	bind_address = str(config.get("bind", bind_address))
 	port = int(config.get("port", port))
@@ -758,34 +755,46 @@ func _resume_character(
 	connection.session_deaths = 0
 	connection.entered_ms = now
 	connection.last_save_ms = now
-	connection.character_dead = false
-	connection.awaiting_respawn = false
-	connection.death_state = {}
-	connection.death_captured_ms = 0
+	connection.awaiting_respawn = reservation.awaiting_respawn
+	connection.death_state = (
+		reservation.state.duplicate(true) if reservation.awaiting_respawn else {}
+	)
+	connection.death_captured_ms = now
 	connection.input_state = null
 
-	var binding := _spawn_character_body(
-		connection,
-		identity,
-		position,
-		state,
-		reservation.actor_id
-	)
-	if binding == null:
-		if connection.body != null and is_instance_valid(connection.body):
-			simulation.despawn_player_slot(connection.slot)
-			if connection.body.get_parent() == simulation:
-				simulation.remove_child(connection.body)
-			connection.body.queue_free()
-			connection.body = null
-		connection.state = STATE_ENTERING
-		connection.slot = -1
-		connection.run_token = ""
-		connection.character = {}
-		_reject(
-			connection, "invalid_character_state", "the reserved character could not be restored"
+	var binding: ActorRegistry.Binding = null
+	if connection.awaiting_respawn:
+		# Reconnect inside the grace window restores the awaiting-respawn state
+		# and the death screen instead of choosing a waypoint for the player.
+		# The reserved body identity is retired; the next respawn issues a new
+		# stable actor through the normal spawn path.
+		connection.body = null
+		connection.actor_id = reservation.actor_id
+		if reservation.actor_id > 0:
+			actors.forget_reconnect_reservation(reservation.actor_id)
+	else:
+		binding = _spawn_character_body(
+			connection,
+			identity,
+			position,
+			state,
+			reservation.actor_id
 		)
-		return
+		if binding == null:
+			if connection.body != null and is_instance_valid(connection.body):
+				simulation.despawn_player_slot(connection.slot)
+				if connection.body.get_parent() == simulation:
+					simulation.remove_child(connection.body)
+				connection.body.queue_free()
+				connection.body = null
+			connection.state = STATE_ENTERING
+			connection.slot = -1
+			connection.run_token = ""
+			connection.character = {}
+			_reject(
+				connection, "invalid_character_state", "the reserved character could not be restored"
+			)
+			return
 
 	_sessions[connection.id] = connection
 	# Single use: the old capability is consumed before the new one is issued.
@@ -809,7 +818,20 @@ func _resume_character(
 	connection.ready_for_state = true
 	_content_after_join(connection)
 	_metrics["world_states_sent"] = int(_metrics["world_states_sent"]) + 1
-	_broadcast_actor_event("spawn", actors.record(binding), [connection.id], true)
+	if connection.awaiting_respawn:
+		_player_death_seq += 1
+		_send(connection, NetProtocol.player_death(
+			_player_death_seq,
+			connection.actor_id,
+			connection.slot,
+			"combat",
+			_character_identity(connection),
+			true,
+			false,
+			simulation.get_respawn_waypoints() if simulation != null else []
+		))
+	else:
+		_broadcast_actor_event("spawn", actors.record(binding), [connection.id], true)
 
 	var info := {
 		"connection": connection.id,
@@ -928,9 +950,25 @@ func _expire_reservation(token_hash: String) -> void:
 		"character_id": reservation.character_id,
 	}))
 	if character_store != null and not reservation.run_token.is_empty():
+		# A dead reservation that outlives the grace window is treated as
+		# respawned at the default/current waypoint with full health. No dead
+		# durable state may survive a session.
+		var final_state := reservation.state.duplicate(true)
+		if reservation.awaiting_respawn:
+			final_state["health"] = simulation.get_player_max_health()
+			var waypoint_position := (
+				simulation.get_respawn_waypoint_position(
+					simulation.get_default_respawn_waypoint_id()
+				)
+			)
+			if waypoint_position.is_finite():
+				final_state["position"] = [
+					snappedf(waypoint_position.x, 0.01),
+					snappedf(waypoint_position.y, 0.01),
+					snappedf(waypoint_position.z, 0.01),
+				]
 		# Persist a safe final position so a later fresh entry never restores a
 		# spot the reconnect validator would reject.
-		var final_state := reservation.state.duplicate(true)
 		if reservation.slot >= 0:
 			var safe_position := _validated_reconnect_position(
 				final_state, reservation.slot, false
@@ -1350,7 +1388,7 @@ func _handle_active_message(connection: Connection, message: Dictionary) -> void
 			_switch_character(connection, int(message.get("character_id", 0)))
 			return
 		"respawn":
-			_respawn_character(connection)
+			_respawn_character(connection, str(message.get("waypoint_id", "")))
 			return
 		"content_request":
 			_send_current_content(connection)
@@ -1521,10 +1559,10 @@ func _save_character(connection: Connection, explicit: bool) -> void:
 ## Saves the outgoing body and attaches the selected character atomically in the
 ## store. The local body is replaced only after the store reports success.
 func _switch_character(connection: Connection, character_id: int) -> void:
-	if connection.character_dead:
+	if connection.awaiting_respawn:
 		_send(connection, NetProtocol.character_switched(
-			false, {}, -1, -1, "permanent_death",
-			"this character has died permanently; return to the character menu"
+			false, {}, -1, -1, "not_available_while_dead",
+			"respawn before switching characters"
 		))
 		return
 	if character_store == null or connection.run_token.is_empty():
@@ -1576,7 +1614,6 @@ func _switch_character(connection: Connection, character_id: int) -> void:
 	connection.character_id = int(connection.character.get("id", character_id))
 	connection.name = str(connection.character.get("name", connection.name))
 	connection.session_deaths = 0
-	connection.character_dead = false
 	connection.awaiting_respawn = false
 	connection.death_state = {}
 	connection.death_captured_ms = 0
@@ -2453,22 +2490,20 @@ func _on_simulation_player_died(player: PlayerCharacter) -> void:
 			NetProtocol.ACTOR_KIND_PLAYER, player, player.player_slot
 		)
 		return
-	if connection.character_dead:
+	if connection.awaiting_respawn:
 		return
 
 	connection.session_deaths += 1
-	connection.character_dead = true
-	connection.awaiting_respawn = false
-	connection.death_state = {}
-	connection.death_captured_ms = 0
+	# Capture the durable pre-death baseline before the body disappears. The
+	# dead body's zero health and death position must never become the saved
+	# state, so this reads the last saved character state and adds lifetime
+	# counters only.
+	connection.death_state = _capture_death_state(connection)
+	connection.death_captured_ms = Time.get_ticks_msec()
+	connection.awaiting_respawn = true
 	var dying_actor := connection.actor_id
 	var cause := String(player.death_cause)
 	var character_id := connection.character_id
-	var run_token := connection.run_token
-	# Stop every save/leave path before awaiting the archive transaction. A
-	# disconnect during the store call must not race a clean leave against the
-	# permanent death.
-	connection.run_token = ""
 
 	var binding := actors.get_by_node(player)
 	var despawn_record := actors.record(binding) if binding != null else {}
@@ -2476,37 +2511,27 @@ func _on_simulation_player_died(player: PlayerCharacter) -> void:
 	if binding != null:
 		actors.unregister(dying_actor)
 	# Every client removes the dead player's actor. Only the dying client gets
-	# the death/menu message, so nobody else is interrupted or shown a menu.
+	# the death/respawn screen, so nobody else is interrupted or shown a menu.
 	_broadcast_actor_event("despawn", despawn_record)
 
-	# One transaction removes the living character and inserts exactly one
-	# archive record. The store retries idempotently, and the schema cap evicts
-	# the oldest record when the fifty-first arrives.
-	var archived := false
-	if character_store != null and not run_token.is_empty():
-		var result: Dictionary = await character_store.death(run_token, character_id)
-		archived = bool(result.get("ok", false))
-		if not archived:
-			printerr("SERVER DEATH ARCHIVE FAIL ", JSON.stringify({
-				"connection": connection.id,
-				"character_id": character_id,
-				"code": str(result.get("code", "archive_failed")),
-			}))
+	# The character, its lease, and its roster slot survive. Saves during the
+	# respawn window use death_state above instead of the detached body.
 	connection.last_save_ms = Time.get_ticks_msec()
 	connection.save_pending = false
 
 	if not _connections.has(connection.id):
 		return
 	_player_death_seq += 1
+	var waypoints := simulation.get_respawn_waypoints() if simulation != null else []
 	_send(connection, NetProtocol.player_death(
 		_player_death_seq,
 		dying_actor,
 		connection.slot,
 		cause,
 		_character_identity(connection),
+		not waypoints.is_empty(),
 		false,
-		false,
-		archived
+		waypoints
 	))
 	_metrics["player_deaths"] = int(_metrics["player_deaths"]) + 1
 	_metrics["character_deaths"] = int(_metrics["character_deaths"]) + 1
@@ -2517,13 +2542,29 @@ func _on_simulation_player_died(player: PlayerCharacter) -> void:
 		"cause": cause,
 		"death_id": _player_death_seq,
 		"character_id": character_id,
-		"archived": archived,
+		"waypoints": waypoints.size(),
 	}))
 
 
-## Frees the authoritative body after a permanent death. The living character
-## and online lease are already gone, so only the connection's admission slot
-## remains for the menu/leave path.
+## Durable state captured at the moment of death. The last saved baseline is
+## kept (health and position included) and only lifetime counters advance, so a
+## save, lease release, or character switch while dead never persists a dead
+## body or the death position.
+func _capture_death_state(connection: Connection) -> Dictionary:
+	var base := CharacterStore.whitelist_state(
+		(connection.character.get("state", {}) as Dictionary)
+	)
+	var now := Time.get_ticks_msec()
+	base["deaths"] = int(base.get("deaths", 0)) + connection.session_deaths
+	base["played_seconds"] = (
+		float(base.get("played_seconds", 0.0))
+		+ maxf(0.0, float(now - connection.entered_ms) / 1000.0)
+	)
+	return CharacterStore.whitelist_state(base)
+
+
+## Frees the authoritative body while the character, lease, and admission slot
+## remain reserved for the respawn screen.
 func _remove_dead_player_body(connection: Connection) -> void:
 	var body: PlayerCharacter = connection.body
 	if body != null and is_instance_valid(body):
@@ -2541,21 +2582,30 @@ func _remove_dead_player_body(connection: Connection) -> void:
 	connection.actor_id = -1
 
 
-## Permanent death has no respawn path. A stale menu asking anyway gets a stable
-## refusal and stays out of the world.
-func _respawn_character(connection: Connection) -> void:
-	if connection.character_dead:
-		_send(connection, NetProtocol.player_respawned(
-			false, -1, -1, Vector3.ZERO, {},
-			"permanent_death", "this character has died permanently"
-		))
-		return
+## Respawns the attached character at a server-validated waypoint. An empty ID
+## asks for the default/current waypoint; every other ID must resolve through
+## live content. The client only chooses the ID, never health or placement.
+func _respawn_character(connection: Connection, waypoint_id := "") -> void:
 	if not connection.awaiting_respawn:
 		_send(connection, NetProtocol.player_respawned(
 			false, -1, -1, Vector3.ZERO, {},
 			"not_dead", "this character is not waiting to respawn"
 		))
 		return
+	var chosen := waypoint_id
+	if chosen.is_empty() and simulation != null:
+		chosen = simulation.get_default_respawn_waypoint_id()
+	var spawn_position := (
+		simulation.get_respawn_waypoint_position(chosen) if simulation != null
+		else Vector3.INF
+	)
+	if not spawn_position.is_finite():
+		_send(connection, NetProtocol.player_respawned(
+			false, -1, -1, Vector3.ZERO, {},
+			"unknown_waypoint", "the requested respawn waypoint is not available"
+		))
+		return
+
 	var slot := connection.slot
 	if slot < 0:
 		slot = _first_free_slot()
@@ -2566,27 +2616,26 @@ func _respawn_character(connection: Connection) -> void:
 		))
 		return
 
-	# The dead body is already gone; clear any stale binding and respawn the
-	# same attached character through the normal authoritative spawn path.
+	# The dead body is already gone; respawn the same attached character through
+	# the normal authoritative spawn path, then place it at the waypoint.
 	connection.slot = slot
-	connection.awaiting_respawn = false
 	var binding := _spawn_character_body(connection, connection.character)
 	if binding == null:
-		connection.awaiting_respawn = true
 		_send(connection, NetProtocol.player_respawned(
 			false, -1, -1, Vector3.ZERO, {},
 			"invalid_character_state", "the character could not be respawned"
 		))
 		return
 	var body: PlayerCharacter = connection.body
-	var spawn_position := simulation.get_player_spawn_position(slot)
 	if body != null and is_instance_valid(body):
-		# Respawn placement is server-owned: never restore the death position or
-		# a dead health value.
+		# Placement and health are server-owned: never restore the death
+		# position or a dead health value.
 		body.global_position = spawn_position
 		body.velocity = Vector3.ZERO
 		body.health = body.max_health
 		body.health_changed.emit(body.health, body.max_health)
+		_apply_spawn_protection(body)
+	connection.awaiting_respawn = false
 	connection.death_state = {}
 	connection.death_captured_ms = 0
 
@@ -2601,13 +2650,34 @@ func _respawn_character(connection: Connection) -> void:
 	_send(connection, _build_world_state())
 	connection.ready_for_state = true
 	_broadcast_actor_event("spawn", actors.record(binding), [connection.id])
+	# Persist full health at the chosen waypoint immediately, so a crash right
+	# after respawning cannot restore the pre-death body position.
+	_save_character(connection, false)
 	_metrics["player_respawns"] = int(_metrics["player_respawns"]) + 1
 	print("SERVER PLAYER RESPAWN ", JSON.stringify({
 		"connection": connection.id,
 		"slot": slot,
 		"actor_id": connection.actor_id,
 		"character_id": connection.character_id,
+		"waypoint": chosen,
 	}))
+
+
+## Brief post-respawn invulnerability from live content. The timer is cosmetic
+## client-side safety only; the authoritative flag lives on the server body.
+func _apply_spawn_protection(body: PlayerCharacter) -> void:
+	var duration_ms := 0
+	if simulation != null and simulation.town_rules != null:
+		duration_ms = simulation.town_rules.respawn_invulnerability_ms
+	if duration_ms <= 0:
+		return
+	body.invulnerable = true
+	var tree := get_tree()
+	if tree == null:
+		return
+	await tree.create_timer(float(duration_ms) / 1000.0).timeout
+	if is_instance_valid(body) and body.is_alive():
+		body.invulnerable = false
 
 
 func _connection_for_slot(slot: int) -> Connection:
@@ -2753,12 +2823,10 @@ func _detach_character(connection: Connection, allow_grace := true) -> void:
 	# body that left the active slot array is still reachable through the
 	# connection's body or death state.
 	var final_state := _capture_character_state(connection)
-	# A permanently dead character has nothing to resume: its roster row and
-	# lease are gone. Do not reserve the slot for a reconnect that the auth
-	# service would reject.
+	# A temporarily dead character still has a living roster row and lease, so
+	# its slot and state are reserved for the reconnect grace window.
 	var reserved := (
 		allow_grace
-		and not connection.character_dead
 		and reconnect_grace_ms > 0
 		and not connection.reconnect_token_hash.is_empty()
 	)
@@ -2790,7 +2858,6 @@ func _detach_character(connection: Connection, allow_grace := true) -> void:
 	)
 	connection.character = {}
 	connection.run_token = ""
-	connection.character_dead = false
 	connection.awaiting_respawn = false
 	connection.death_state = {}
 	connection.death_captured_ms = 0

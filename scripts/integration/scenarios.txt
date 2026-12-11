@@ -24,14 +24,15 @@ net	net.shared_combat_targeting	120s	.	"$GODOT_BIN" --headless --path "$ROOT" re
 net	net.projectile_authority	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/projectile_smoke.tscn	Server-owned arrows, cover, first hit, and shared projectile state
 net	net.bow_skills	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/bow_skills_smoke.tscn	Server-authoritative bow skills, cooldowns, status, and Arrow Storm
 net	net.greatsword_skills	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/greatsword_skills_smoke.tscn	Server-authoritative greatsword kit, weakness, stun, carry
-net	net.per_player_death	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/death_flow_smoke.tscn	One player dies without pausing the town; others keep playing
+net	net.per_player_death	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/death_flow_smoke.tscn	Death keeps the character and roster; respawn returns the same character at the town waypoint
 net	net.reconnect_grace	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/reconnect_grace_smoke.tscn	Ten-second slot reservation, ephemeral reconnect, offline invulnerability
 net	net.town_clear_respawn	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/town_clear_smoke.tscn	Shared clear countdown and timed roster respawn across reconnect
 net	net.actor_replication	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/actor_replication_smoke.tscn	Stable actor IDs, lifecycle events, and late-join world state
+net	net.online_world	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/online_world_smoke.tscn	Presentation-only town, local prediction, remote bodies, and death/respawn
 
 # --- Auth/portal: real HTTPS + temporary SQLite + Fake email ----------------
 
-auth	auth.https_api_journey	300s	services/auth	go test ./internal/api -count=1 -v	HTTPS registration, verification, login, reset, sessions, characters, permadeath, archive cap
+auth	auth.https_api_journey	300s	services/auth	go test ./internal/api -count=1 -v	HTTPS registration, verification, login, reset, sessions, characters, and game save/switch/leave
 auth	auth.account_sessions	180s	services/auth	go test ./internal/account -count=1 -v	Join-code policy, token expiry, sessions, reset, rate limits
 auth	auth.character_roster	180s	services/auth	go test ./internal/character -count=1 -v	Three-character cap, unique names, typed deletion, ownership isolation
 auth	auth.database_migrations	180s	services/auth	go test ./internal/database -count=1 -v	WAL/foreign keys, migrations, checksums, archive cap, transactions
@@ -42,8 +43,8 @@ auth	auth.offline_parity	180s	services/auth	go test . -count=1 -v	Online/offline
 
 persistence	persistence.character_restart_offline	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/character_persistence_smoke.tscn	Character save/rejoin/server restart plus offline cooldown and health regeneration
 persistence	persistence.town_timeline_restart	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/town_persistence_smoke.tscn	Town clear deadline and roster survive a server restart
-persistence	persistence.gamesession_restart	180s	services/auth	go test ./internal/gamesession -run 'TestSavePersistsDurableStateAcrossRestartAndTimeJump|TestEnterUsesSelectionAndEnforcesOneOnlineCharacter|TestDieArchivesExactlyOnceAndFreesTheLease' -count=1 -v	Durable state across a reopened database and one-online lease rules
-persistence	persistence.transactional_archive	180s	services/auth	go test ./internal/api -run 'TestGameSaveSwitchLeavePersistsDurableState|TestGameDeathRemovesTheCharacterAndPublishesOnlyNameAndTime|TestDeadArchiveKeepsTheNewestFiftyAndEvictsTheOldest|TestArchiveEntryHasOnlyNameAndDeathTime' -count=1 -v	Atomic save/switch/death and exactly-once archive updates
+persistence	persistence.gamesession_restart	180s	services/auth	go test ./internal/gamesession -run 'TestSavePersistsDurableStateAcrossRestartAndTimeJump|TestEnterUsesSelectionAndEnforcesOneOnlineCharacter|TestSwitchSavesOutgoingCharacterBeforeAttachingSelected' -count=1 -v	Durable state across a reopened database and one-online lease rules
+persistence	persistence.transactional_character	180s	services/auth	go test ./internal/api -run 'TestGameSaveSwitchLeavePersistsDurableState|TestGameEndpointsRejectInvalidStateAndRunToken' -count=1 -v	Atomic save/switch/leave of the living character
 persistence	persistence.backup_restore	240s	services/ops	go test ./internal/backup -run 'TestBackupIncludesUncheckpointedWAL|TestEncryptionRoundTripAndRestoreDrill|TestLiveRestoreReplacesTargetAndKeepsSafetyCopy|TestWrongKeyFailsClearlyAndAlerts|TestCorruptBackupFailsClearlyAndAlerts|TestRestoreDrillReportsManifestMismatch' -count=1 -v	Encrypted backup round trip, restore drill, live restore, and corrupt/wrong-key refusal
 
 # --- Content: packs, scalar updates, staging, agreement, rollback ------------

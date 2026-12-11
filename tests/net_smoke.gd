@@ -840,15 +840,24 @@ func _test_character_protocol() -> void:
 		"a rejected switch reports ok false"
 	)
 
+	var waypoints := [{
+		"id": "town_spawn",
+		"name": "Town Spawn",
+		"position": [44.0, 0.05, 14.0],
+	}]
 	var death := NetProtocol.player_death(3, 21, 0, "harbour", {
 		"id": 7, "name": "Ayla", "body_color": "#aabbcc",
-	}, false, false, true)
-	_check(death["t"] == "player_death", "permanent death menus use their own message type")
-	_check(death["ch"] == NetProtocol.CHANNEL_RELIABLE, "permanent death menus are reliable")
-	_check(death["death_id"] == 3 and death["cause"] == "harbour", "the death menu carries id and cause")
-	_check(not death["can_respawn"], "the permanent death menu offers no respawn")
-	_check(not death["can_switch"], "the permanent death menu sends the player to the character menu")
-	_check(death["archived"], "the death menu reports the archive transaction")
+	}, true, false, waypoints)
+	_check(death["t"] == "player_death", "temporary death screens use their own message type")
+	_check(death["ch"] == NetProtocol.CHANNEL_RELIABLE, "temporary death screens are reliable")
+	_check(death["death_id"] == 3 and death["cause"] == "harbour", "the death screen carries id and cause")
+	_check(death["can_respawn"], "the temporary death screen offers a respawn")
+	_check(not death["can_switch"], "the death screen does not offer a character switch")
+	_check(
+		death["waypoints"][0]["id"] == "town_spawn",
+		"the death screen carries the server-owned waypoint list"
+	)
+	_check(not death.has("archived"), "the death screen no longer reports a dead archive")
 	_check(
 		NetProtocol.player_death(4, 21, 0, "not_a_cause")["cause"] == "combat",
 		"an unknown death cause falls back to combat"

@@ -1,0 +1,290 @@
+class_name OnlineWorldPresentation
+extends Node
+
+## Presentation-only driver for the online client (#236).
+##
+## It owns no authority. The town scene is loaded in `presentation_only` mode:
+## geometry, environment, and content anchors are shared with local play, while
+## the local simulation, AI, damage, and progression are disabled. This adapter
+## maps replicated actor lifecycle, snapshots, and local prediction onto scene
+## nodes. Server snapshots always win; local prediction is cosmetic.
+
+const NAME_LABEL_HEIGHT := 2.15
+
+var simulation: LevelSimulation
+var client: NetworkClient
+var hud: Hud
+
+var local_body: PlayerCharacter
+var local_actor_id := -1
+var _enemies: Dictionary = {}
+var _remote_players: Dictionary = {}
+
+var _bound_health := false
+var _bound_skills := false
+
+
+func setup(world: LevelSimulation, network_client: NetworkClient, target_hud: Hud) -> void:
+	simulation = world
+	client = network_client
+	hud = target_hud
+	if client == null:
+		return
+	client.joined.connect(_on_joined)
+	client.world_state_applied.connect(_on_world_state_applied)
+	client.snapshot_applied.connect(_on_snapshot_applied)
+	client.actor_spawned.connect(_on_actor_spawned)
+	client.actor_died.connect(_on_actor_died)
+	client.actor_despawned.connect(_on_actor_despawned)
+	client.prediction_updated.connect(_on_prediction_updated)
+	client.player_death_received.connect(_on_local_death)
+	client.player_respawned.connect(_on_local_respawned)
+
+
+func _process(_delta: float) -> void:
+	if client == null or simulation == null:
+		return
+	if local_body != null and is_instance_valid(local_body):
+		var predicted: Dictionary = client.get_prediction_state()
+		var raw: Variant = predicted.get("render_position", predicted.get("position", null))
+		if raw is Vector3 and (raw as Vector3).is_finite():
+			local_body.global_position = raw
+			var yaw := float(predicted.get("yaw", 0.0))
+			if is_finite(yaw):
+				local_body.rotation.y = yaw
+	var now := Time.get_ticks_msec()
+	_update_enemy_positions(now)
+	_update_remote_positions(now)
+
+
+func _on_joined(welcome: Dictionary) -> void:
+	var slot := int(welcome.get("slot", -1))
+	local_actor_id = int(welcome.get("actor_id", -1))
+	if simulation != null and slot >= 0:
+		var origin := simulation.get_player_spawn_position(slot)
+		local_body = simulation.spawn_player_slot(slot, origin, true)
+		if local_body != null:
+			local_body.display_name = String(welcome.get("character", {}).get("name", "Player"))
+			local_body.camera.current = true
+			var colour := String(welcome.get("character", {}).get("body_color", ""))
+			if not colour.is_empty():
+				local_body.set_body_color(Color.from_string(colour, Color(0.30, 0.45, 0.72)))
+	if hud != null:
+		hud.hide_death()
+		_bind_hud()
+
+
+func _bind_hud() -> void:
+	if hud == null or local_body == null:
+		return
+	if not _bound_health:
+		local_body.health_changed.connect(hud.set_health)
+		_bound_health = true
+	if not _bound_skills:
+		local_body.skill_state_changed.connect(hud.set_skill_state)
+		local_body.dodge_state_changed.connect(hud.set_dodge_state)
+		local_body.skill_set_changed.connect(_on_skill_set_changed)
+		_bound_skills = true
+	hud.set_local_identity(local_body.display_name)
+	hud.setup_skills(local_body.skill_set)
+	hud.set_health(local_body.health, local_body.max_health)
+	hud.set_skill_state(local_body.get_skill_ratios(), local_body.get_skill_remaining())
+	hud.set_dodge_state(
+		local_body.get_dodge_charges(),
+		local_body.dodge_max_charges,
+		local_body.get_dodge_recharge_ratio()
+	)
+
+
+func _on_skill_set_changed(new_set: WeaponSkillSet) -> void:
+	if hud == null or local_body == null:
+		return
+	hud.rebind_skills(new_set, local_body.get_skill_ratios(), local_body.get_skill_remaining())
+
+
+func _on_world_state_applied(_state: Dictionary) -> void:
+	_sync_actors()
+
+
+func _on_snapshot_applied(_snapshot: Dictionary) -> void:
+	_sync_actors()
+	if hud != null:
+		var local := client.get_local_presence()
+		if not local.is_empty():
+			hud.set_health(float(local.get("health", 100.0)), float(local.get("max_health", 100.0)))
+		hud.set_presence(client.get_teammates())
+
+
+func _sync_actors() -> void:
+	for actor_id in client.get_actor_ids():
+		var actor := client.get_actor(actor_id)
+		if actor == null:
+			continue
+		if actor_id == local_actor_id:
+			continue
+		match actor.kind:
+			NetProtocol.ACTOR_KIND_PLAYER:
+				if not _remote_players.has(actor_id):
+					_spawn_remote_player(actor)
+			NetProtocol.ACTOR_KIND_ENEMY:
+				if not _enemies.has(actor_id):
+					_spawn_enemy(actor)
+
+
+func _on_actor_spawned(message: Dictionary) -> void:
+	var record: Dictionary = message.get("actor", {})
+	var actor_id := int(record.get("actor_id", -1))
+	if actor_id <= 0 or actor_id == local_actor_id:
+		return
+	var actor := client.get_actor(actor_id)
+	if actor == null:
+		return
+	match actor.kind:
+		NetProtocol.ACTOR_KIND_PLAYER:
+			if not _remote_players.has(actor_id):
+				_spawn_remote_player(actor)
+		NetProtocol.ACTOR_KIND_ENEMY:
+			if not _enemies.has(actor_id):
+				_spawn_enemy(actor)
+
+
+func _on_actor_died(message: Dictionary) -> void:
+	var record: Dictionary = message.get("actor", {})
+	var actor_id := int(record.get("actor_id", -1))
+	var enemy: EnemyCharacter = _enemies.get(actor_id, null)
+	if enemy != null and is_instance_valid(enemy):
+		# Let the shared death tween play, then remove the presentation body.
+		await get_tree().create_timer(0.6).timeout
+		if is_instance_valid(enemy):
+			enemy.queue_free()
+		_enemies.erase(actor_id)
+
+
+func _on_actor_despawned(message: Dictionary) -> void:
+	var record: Dictionary = message.get("actor", {})
+	var actor_id := int(record.get("actor_id", -1))
+	if _enemies.has(actor_id):
+		var enemy: EnemyCharacter = _enemies[actor_id]
+		if is_instance_valid(enemy):
+			enemy.queue_free()
+		_enemies.erase(actor_id)
+	if _remote_players.has(actor_id):
+		var remote: PlayerCharacter = _remote_players[actor_id]
+		if is_instance_valid(remote):
+			remote.queue_free()
+		_remote_players.erase(actor_id)
+
+
+func _on_prediction_updated(state: Dictionary) -> void:
+	if local_body == null or not is_instance_valid(local_body):
+		return
+	var raw: Variant = state.get("render_position", state.get("position", null))
+	if raw is Vector3 and (raw as Vector3).is_finite():
+		local_body.global_position = raw
+
+
+func _on_local_death(event: Dictionary) -> void:
+	if local_body != null and is_instance_valid(local_body):
+		local_body.visible = false
+		local_body.set_physics_process(false)
+	if hud != null:
+		var waypoints: Array = event.get("waypoints", [])
+		var focus := Vector3.ZERO
+		if not waypoints.is_empty():
+			var raw: Variant = (waypoints[0] as Dictionary).get("position", [])
+			if raw is Array and (raw as Array).size() == 3:
+				var values: Array = raw
+				focus = Vector3(float(values[0]), float(values[1]), float(values[2]))
+		hud.show_death(waypoints, focus, 70.0)
+
+
+func _on_local_respawned(event: Dictionary) -> void:
+	if not bool(event.get("ok", false)):
+		return
+	on_local_respawned(event)
+
+
+func on_local_respawned(event: Dictionary) -> void:
+	var position_raw: Variant = event.get("position", [])
+	var position := Vector3.ZERO
+	if position_raw is Array and (position_raw as Array).size() == 3:
+		var values: Array = position_raw
+		position = Vector3(float(values[0]), float(values[1]), float(values[2]))
+	if local_body == null or not is_instance_valid(local_body):
+		var slot := int(client.welcome.get("slot", -1))
+		if simulation != null and slot >= 0:
+			local_body = simulation.spawn_player_slot(slot, position, true)
+	else:
+		local_body.global_position = position
+		local_body.visible = true
+		local_body.health = local_body.max_health
+		local_body.health_changed.emit(local_body.health, local_body.max_health)
+		local_body.set_physics_process(true)
+	if local_body != null:
+		local_body.camera.current = true
+	local_actor_id = int(event.get("actor_id", local_actor_id))
+	if hud != null:
+		hud.hide_death()
+
+
+func _spawn_remote_player(actor: ClientActorRegistry.Actor) -> void:
+	var body := simulation.spawn_presentation_player(
+		"RemotePlayer%d" % actor.actor_id, ""
+	)
+	if body == null:
+		return
+	body.global_position = actor.position
+	var label := Label3D.new()
+	label.name = "Nameplate"
+	label.text = actor.player_name if not actor.player_name.is_empty() else "Player"
+	label.position = Vector3(0.0, NAME_LABEL_HEIGHT, 0.0)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.font_size = 42
+	label.outline_size = 8
+	label.modulate = Color(0.92, 0.97, 1.0)
+	body.add_child(label)
+	_remote_players[actor.actor_id] = body
+
+
+func _spawn_enemy(actor: ClientActorRegistry.Actor) -> void:
+	var content_id := actor.content_id
+	if content_id.is_empty():
+		content_id = "grunt"
+	var enemy := simulation.spawn_presentation_enemy(
+		"OnlineEnemy%d" % actor.actor_id, actor.position, content_id
+	)
+	if enemy == null:
+		return
+	enemy.health = actor.health if actor.health >= 0.0 else enemy.max_health
+	if enemy.presentation != null:
+		enemy.presentation.update_health_bar()
+	_enemies[actor.actor_id] = enemy
+
+
+func _update_enemy_positions(now_ms: int) -> void:
+	for actor_id in _enemies.keys():
+		var enemy: EnemyCharacter = _enemies.get(actor_id, null)
+		if enemy == null or not is_instance_valid(enemy):
+			_enemies.erase(actor_id)
+			continue
+		var interpolation := client.get_interpolation(actor_id, now_ms)
+		var position: Variant = interpolation.get("position", null)
+		if position is Vector3 and (position as Vector3).is_finite():
+			enemy.global_position = position
+		var actor := client.get_actor(actor_id)
+		if actor != null and actor.health >= 0.0 and not is_equal_approx(enemy.health, actor.health):
+			enemy.health = actor.health
+			if enemy.presentation != null:
+				enemy.presentation.update_health_bar()
+
+
+func _update_remote_positions(now_ms: int) -> void:
+	for actor_id in _remote_players.keys():
+		var body: PlayerCharacter = _remote_players.get(actor_id, null)
+		if body == null or not is_instance_valid(body):
+			_remote_players.erase(actor_id)
+			continue
+		var interpolation := client.get_interpolation(actor_id, now_ms)
+		var position: Variant = interpolation.get("position", null)
+		if position is Vector3 and (position as Vector3).is_finite():
+			body.global_position = position

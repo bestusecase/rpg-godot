@@ -510,9 +510,8 @@ func _test_hotbar_and_cooldowns() -> void:
 
 
 func _test_death_closes_screen() -> void:
-	# A death that does not end the run still closes the modal sheet and
-	# restores the normal HUD.
-	arena.end_run_on_last_player_death = false
+	# Death is temporary in every mode: it still closes the modal sheet and
+	# restores the normal HUD behind the respawn screen.
 	if hud.is_equipment_open():
 		await _press_key(KEY_I)
 	_check(not hud.is_equipment_open(), "the screen is closed before the death check")
@@ -520,13 +519,13 @@ func _test_death_closes_screen() -> void:
 	_check(hud.is_equipment_open(), "the screen opens before a non-ending death")
 	player.take_damage(player.max_health * 2.0)
 	await _wait(0.1)
-	_check(not arena.ended, "the non-ending death leaves the run running")
+	_check(not arena.ended, "death leaves the run running")
 	_check(not hud.is_equipment_open(), "death closes the equipment screen")
 	_check(not player.modal_input, "death clears the modal input flag")
 	_check(hud.health_bar.visible, "death restores the normal HUD widgets")
 	_check(hud.hotbar.visible, "death restores the hotbar")
+	_check(hud.is_death_visible(), "death opens the respawn screen")
 
-	arena.end_run_on_last_player_death = true
 	arena.reset()
 	await _wait(0.15)
 	player = arena.get_node_or_null("Player") as PlayerCharacter
@@ -540,16 +539,17 @@ func _test_death_closes_screen() -> void:
 func _test_run_end_and_reset_close_screen() -> void:
 	if hud.is_equipment_open():
 		await _press_key(KEY_I)
-	_check(not hud.is_equipment_open(), "the screen is closed before the run-end check")
+	_check(not hud.is_equipment_open(), "the screen is closed before the death check")
 	await _press_key(KEY_I)
-	_check(hud.is_equipment_open(), "the screen opens before the run ends")
+	_check(hud.is_equipment_open(), "the screen opens before the lethal hit")
 	player.take_damage(player.max_health * 2.0)
 	await _wait(0.1)
-	_check(arena.ended, "the lethal hit ends the local run")
-	_check(not hud.is_equipment_open(), "run end closes the equipment screen")
-	_check(not player.modal_input, "run end clears the modal input flag")
-	_check(hud.health_bar.visible, "run end restores the normal HUD widgets")
-	_check(hud.hotbar.visible, "run end restores the hotbar")
+	_check(not arena.ended, "the lethal hit stays a temporary death")
+	_check(hud.is_death_visible(), "the lethal hit opens the respawn screen")
+	_check(not hud.is_equipment_open(), "death closes the equipment screen")
+	_check(not player.modal_input, "death clears the modal input flag")
+	_check(hud.health_bar.visible, "death restores the normal HUD widgets")
+	_check(hud.hotbar.visible, "death restores the hotbar")
 
 	arena.reset()
 	await _wait(0.15)
@@ -559,6 +559,7 @@ func _test_run_end_and_reset_close_screen() -> void:
 		return
 	hud = arena.get_node_or_null("HUD") as Hud
 	presentation = arena.get_node_or_null("LocalClient") as LocalPresentation
+	_check(not hud.is_death_visible(), "reset hides the death screen")
 	for enemy in get_tree().get_nodes_in_group("enemies"):
 		enemy.set_physics_process(false)
 

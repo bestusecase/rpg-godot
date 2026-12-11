@@ -1,0 +1,10 @@
+[gd_resource type="Resource" script_class="RespawnWaypointDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/respawn_waypoint_def.gd" id="1_waypoint"]
+
+[resource]
+script = ExtResource("1_waypoint")
+id = &"town_spawn"
+display_name = "Town Spawn"
+post_id = &"player_east_gate"
+halo_scene_path = "res://scenes/respawn_waypoint.tscn"

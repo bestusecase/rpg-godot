@@ -9,6 +9,8 @@ var client: NetworkClient
 var connect_url := ""
 var rejected := false
 var hud: Hud
+var world: LevelSimulation
+var world_presentation: OnlineWorldPresentation
 var projectile_presentation: ClientProjectilePresentation
 var storm_presentation: ClientStormPresentation
 ## One automatic resume attempt per process, using the ephemeral token from the
@@ -38,10 +40,25 @@ func _ready() -> void:
 
 	hud = Hud.new()
 	add_child(hud)
+	if not hud.respawn_requested.is_connected(_on_respawn_requested):
+		hud.respawn_requested.connect(_on_respawn_requested)
+	if not hud.status_retry_requested.is_connected(_on_status_retry):
+		hud.status_retry_requested.connect(_on_status_retry)
+	if not hud.status_quit_requested.is_connected(_on_status_quit):
+		hud.status_quit_requested.connect(_on_status_quit)
+
+	# Reuse the town geometry and environment in presentation-only mode. Local
+	# simulation, authored enemies, AI, damage, and progression never run.
+	world = load("res://scenes/net/online_world.tscn").instantiate() as LevelSimulation
+	if world != null:
+		add_child(world)
 
 	client = NetworkClient.new()
 	client.client_name = _name_from_args()
 	add_child(client)
+	world_presentation = OnlineWorldPresentation.new()
+	add_child(world_presentation)
+	world_presentation.setup(world, client, hud)
 	# Draw smooth server-owned arrow tracers. The node never resolves hits; it
 	# only samples the authoritative interpolation and predicted launch model.
 	projectile_presentation = ClientProjectilePresentation.new()
@@ -75,7 +92,8 @@ func _ready() -> void:
 	})
 	if error != OK:
 		printerr("CLIENT CONFIG FAIL: ", error_string(error))
-		get_tree().quit(2)
+		if hud != null:
+			hud.show_status("CANNOT REACH THE TOWN", error_string(error), true)
 		return
 	print("CLIENT READY ", JSON.stringify({"url": connect_url}))
 
@@ -155,19 +173,35 @@ func _on_prediction_updated(_state: Dictionary) -> void:
 	pass
 
 
-## Only the dying client receives this. A playable client returns to its
-## character menu here; the headless shell prints the event and keeps the
-## connection alive so the town and teammates continue without interruption.
+## Only the dying client receives this. The shared HUD shows the red death
+## screen; the local simulation is not running client-side, so the server owns
+## the respawn placement and the client only echoes the chosen waypoint ID.
 func _on_player_death(event: Dictionary) -> void:
+	var waypoints: Array = event.get("waypoints", [])
+	var focus := Vector3.ZERO
+	if not waypoints.is_empty():
+		var raw: Variant = (waypoints[0] as Dictionary).get("position", [])
+		if typeof(raw) == TYPE_ARRAY and (raw as Array).size() == 3:
+			var values: Array = raw
+			focus = Vector3(float(values[0]), float(values[1]), float(values[2]))
+	if hud != null:
+		hud.show_death(waypoints, focus, 70.0)
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	print(
 		"CLIENT PLAYER DEATH ",
 		JSON.stringify({
 			"death_id": event.get("death_id", 0),
 			"cause": event.get("cause", ""),
 			"can_respawn": event.get("can_respawn", false),
-			"archived": event.get("archived", false),
+			"waypoints": waypoints.size(),
 		})
 	)
+
+
+func _on_respawn_requested(waypoint_id: String) -> void:
+	if client != null:
+		client.request_respawn(waypoint_id)
 
 
 func _on_player_respawned(event: Dictionary) -> void:
@@ -177,6 +211,12 @@ func _on_player_respawned(event: Dictionary) -> void:
 			JSON.stringify({"code": event.get("code", ""), "message": event.get("message", "")})
 		)
 		return
+	if hud != null:
+		hud.hide_death()
+	if world_presentation != null:
+		world_presentation.on_local_respawned(event)
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	print(
 		"CLIENT PLAYER RESPAWNED ",
 		JSON.stringify({
@@ -200,7 +240,33 @@ func _on_rejected(code: String, message: String) -> void:
 				continue
 			details[key] = client.rejection[key]
 	printerr("CLIENT REJECTED ", JSON.stringify(details))
-	get_tree().quit(1)
+	if NetProtocol.is_update_required(code):
+		# Incompatibility quits so the launcher can run a compatibility update.
+		get_tree().quit(1)
+		return
+	if hud != null:
+		var title := "CANNOT ENTER THE TOWN"
+		if code == "server_full":
+			title = "THE TOWN IS FULL"
+		elif code == "character_online":
+			title = "CHARACTER ALREADY ONLINE"
+		elif code == "invalid_game_token" or code == "session_expired":
+			title = "SESSION EXPIRED"
+			hud.show_status(title, message + "\nSign in again from the launcher.", false)
+			return
+		hud.show_status(title, message, code == "server_full")
+	else:
+		get_tree().quit(1)
+
+
+func _on_status_retry() -> void:
+	if hud != null:
+		hud.hide_status()
+	get_tree().reload_current_scene()
+
+
+func _on_status_quit() -> void:
+	get_tree().quit(0)
 
 
 func _on_disconnected(code: int, reason: String) -> void:
@@ -224,6 +290,13 @@ func _on_disconnected(code: int, reason: String) -> void:
 		)
 		if client.reconnect() == OK:
 			return
+	if not rejected and hud != null:
+		hud.show_status(
+			"DISCONNECTED FROM THE TOWN",
+			"The connection dropped. Retry, or quit and relaunch from the launcher.",
+			true
+		)
+		return
 	get_tree().quit(1 if rejected else 0)
 
 

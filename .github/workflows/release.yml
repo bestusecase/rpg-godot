@@ -1,7 +1,8 @@
 name: Signed release
 
-# A version tag builds the Windows client, Linux client, Linux server, and Go
-# player launcher, signs a release manifest, publishes the artifacts to a
+# A version tag builds the Windows client, Linux client, Linux server, and the
+# Go player launcher (the Fyne window on Windows and Linux, plus the versioned
+# Linux install package), signs a release manifest, publishes the artifacts to a
 # GitHub Release, and then downloads that release back and verifies it with the
 # public key embedded in the launcher.
 #
@@ -22,6 +23,7 @@ on:
       - 'services/auth/internal/config/**'
       - 'services/auth/cmd/portal/**'
       - 'scripts/release/**'
+      - 'player-launcher/packaging/**'
       - '.github/workflows/release.yml'
   workflow_dispatch:
     inputs:
@@ -46,7 +48,7 @@ permissions:
 jobs:
   release-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -70,6 +72,25 @@ jobs:
           cd ../services/auth
           go test ./internal/releases ./internal/config
 
+      - name: Headless CLI and self-test still build without Fyne
+        run: |
+          set -euo pipefail
+          cd player-launcher
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/player-launcher-headless" ./cmd/player-launcher
+          "$RUNNER_TEMP/player-launcher-headless" --self-test
+          if "$RUNNER_TEMP/player-launcher-headless" gui -h; then
+            echo "::error::the headless build unexpectedly contains the launcher window"
+            exit 1
+          fi
+
+      - name: Install X11/OpenGL development packages
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc libgl1-mesa-dev libwayland-dev libxkbcommon-dev \
+            wayland-protocols xorg-dev
+
       - name: Sign and verify a test release end to end
         run: |
           set -euo pipefail
@@ -77,6 +98,16 @@ jobs:
           mkdir -p "$dir/artifacts" "$dir/out"
           printf 'windows client rehearsal\n' > "$dir/artifacts/RpgGodot-windows-x86_64.exe"
           printf 'linux client rehearsal\n' > "$dir/artifacts/RpgGodot-linux-x86_64"
+
+          # The real Fyne launcher, so the rehearsal packages and verifies the
+          # same kind of file the release does.
+          (cd player-launcher && CGO_ENABLED=1 go build -tags fyne -trimpath -ldflags "-s -w" \
+            -o "$dir/artifacts/RpgGodotLauncher-linux-amd64" ./cmd/player-launcher)
+          launcher_version="$("$dir/artifacts/RpgGodotLauncher-linux-amd64" --version | awk '{print $2}')"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" scripts/release/package-linux-launcher.sh \
+            --binary "$dir/artifacts/RpgGodotLauncher-linux-amd64" \
+            --version "$launcher_version" --out "$dir/artifacts"
+          package="RpgGodotLauncher-linux-x86_64-${launcher_version}.tar.gz"
           openssl genpkey -algorithm ED25519 -out "$dir/test-key.pem"
           chmod 600 "$dir/test-key.pem"
 
@@ -92,6 +123,8 @@ jobs:
             --min-launcher 0.0.0-rehearsal \
             --artifact "RpgGodot-windows-x86_64.exe,client,windows,amd64,$dir/artifacts/RpgGodot-windows-x86_64.exe" \
             --artifact "RpgGodot-linux-x86_64,client,linux,amd64,$dir/artifacts/RpgGodot-linux-x86_64" \
+            --artifact "RpgGodotLauncher-linux-amd64,launcher,linux,amd64,$dir/artifacts/RpgGodotLauncher-linux-amd64" \
+            --artifact "$package,package,linux,amd64,$dir/artifacts/$package" \
             --out "$dir/out" \
             --key-file "$dir/test-key.pem" \
             --key-id test-rehearsal
@@ -102,6 +135,11 @@ jobs:
             --signature "$dir/out/release-manifest.json.sig" \
             --artifact-dir "$dir/artifacts" \
             --public-key "$public_key"
+
+          # The signed manifest names the package, and the package really is the
+          # window build at the signed launcher's version.
+          grep -q "\"name\": *\"$package\"" "$dir/out/release-manifest.json"
+          ../scripts/release/check-linux-package.sh "$dir/artifacts/$package" --version "$launcher_version"
 
   build-linux:
     if: github.event_name != 'pull_request'
@@ -123,6 +161,14 @@ jobs:
             /tmp/godot-${{ env.GODOT_VERSION }}
             ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
           key: godot-${{ env.GODOT_VERSION }}-${{ env.GODOT_LINUX_SHA256 }}-${{ env.GODOT_TEMPLATES_SHA256 }}
+
+      - name: Install X11/OpenGL development packages for the launcher window
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc libgl1-mesa-dev libwayland-dev libxkbcommon-dev \
+            wayland-protocols xorg-dev
 
       - name: Install pinned Godot editor and export templates
         run: |
@@ -186,8 +232,10 @@ jobs:
           json.dump(info, open(out, "w", encoding="utf-8"), sort_keys=True)
           PY
 
+          # The release launcher is the Fyne window build (cgo). The same file
+          # is the self-update `launcher` artifact and the one in the package.
           cd player-launcher
-          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
+          CGO_ENABLED=1 go build -tags fyne -trimpath -ldflags "-s -w" \
             -o ../release/RpgGodotLauncher-linux-amd64 ./cmd/player-launcher
           launcher_version="$(../release/RpgGodotLauncher-linux-amd64 --version | awk '{print $2}')"
           if [[ "$launcher_version" != "$version" ]]; then
@@ -195,6 +243,11 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$launcher_version" > ../build-info/launcher-linux-version.txt
+
+          # Fails the release if the executable is the CLI stub, not the window.
+          cd ..
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" scripts/release/package-linux-launcher.sh \
+            --binary release/RpgGodotLauncher-linux-amd64 --version "$version" --out release
 
       - name: Upload Linux release inputs
         uses: actions/upload-artifact@v4
@@ -204,6 +257,7 @@ jobs:
             release/RpgGodot-linux-x86_64
             release/RpgGodotServer-linux-x86_64
             release/RpgGodotLauncher-linux-amd64
+            release/RpgGodotLauncher-linux-x86_64-*.tar.gz
             build-info/linux.json
             build-info/launcher-linux-version.txt
           if-no-files-found: error
@@ -293,20 +347,35 @@ jobs:
           if ($info.protocol -le 0) { throw "build info has no positive protocol version" }
           $info | ConvertTo-Json -Compress | Out-File -FilePath "build-info/windows.json" -Encoding utf8
 
-      - name: Build Windows launcher
+      # Fyne needs cgo, so the Windows window build needs a C toolchain. This is
+      # a portable executable with no installer.
+      - name: Install MinGW-w64 C toolchain for the launcher window
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Build Windows launcher (Fyne window)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $version = $env:RELEASE_TAG -replace '^v',''
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin;$env:PATH"
           Push-Location player-launcher
-          $env:CGO_ENABLED = "0"
+          $env:CGO_ENABLED = "1"
+          $env:CC = "gcc"
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
-          go build -trimpath -ldflags "-s -w" -o ../release/RpgGodotLauncher-windows-amd64.exe ./cmd/player-launcher
+          go build -tags fyne -trimpath -ldflags "-s -w" -o ../release/RpgGodotLauncher-windows-amd64.exe ./cmd/player-launcher
           if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
           Pop-Location
           $launcherVersion = (& "release\RpgGodotLauncher-windows-amd64.exe" --version).Split(' ')[1]
           if ($launcherVersion -ne $version) { throw "launcher version $launcherVersion does not match tag version $version" }
+          # The CLI stub rejects `gui`; the window build parses -h and exits 0 without opening a window.
+          & "release\RpgGodotLauncher-windows-amd64.exe" gui -h *> $null
+          if ($LASTEXITCODE -ne 0) { throw "the Windows launcher is the CLI stub, not the window build" }
           $launcherVersion | Out-File -FilePath "build-info/launcher-windows-version.txt" -Encoding ascii
 
       - name: Upload Windows release inputs
@@ -402,6 +471,7 @@ jobs:
             --artifact "RpgGodotServer-linux-x86_64,server,linux,amd64,../release/RpgGodotServer-linux-x86_64" \
             --artifact "RpgGodotLauncher-windows-amd64.exe,launcher,windows,amd64,../release/RpgGodotLauncher-windows-amd64.exe" \
             --artifact "RpgGodotLauncher-linux-amd64,launcher,linux,amd64,../release/RpgGodotLauncher-linux-amd64" \
+            --artifact "RpgGodotLauncher-linux-x86_64-${version}.tar.gz,package,linux,amd64,../release/RpgGodotLauncher-linux-x86_64-${version}.tar.gz" \
             --out ../release \
             --key-id "$key_id"
 
@@ -413,6 +483,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          package="release/RpgGodotLauncher-linux-x86_64-${RELEASE_TAG#v}.tar.gz"
           arguments=(
             "$RELEASE_TAG"
             release/RpgGodot-windows-x86_64.exe
@@ -420,6 +491,7 @@ jobs:
             release/RpgGodotServer-linux-x86_64
             release/RpgGodotLauncher-windows-amd64.exe
             release/RpgGodotLauncher-linux-amd64
+            "$package"
             release/release-manifest.json
             release/release-manifest.json.sig
             --title "RPG Godot ${RELEASE_TAG#v}"
@@ -435,6 +507,7 @@ jobs:
               release/RpgGodotServer-linux-x86_64 \
               release/RpgGodotLauncher-windows-amd64.exe \
               release/RpgGodotLauncher-linux-amd64 \
+              "$package" \
               release/release-manifest.json \
               release/release-manifest.json.sig \
               --clobber
@@ -467,6 +540,23 @@ jobs:
 
       - name: Verify the downloaded signed manifest and artifacts
         run: scripts/release/verify-release.sh downloaded
+
+      - name: Install window runtime libraries
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxcursor1 libxrandr2 libxinerama1 libxi6 libxxf86vm1
+
+      - name: Check the downloaded Linux package against the signed launcher
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          package="downloaded/RpgGodotLauncher-linux-x86_64-${version}.tar.gz"
+          scripts/release/check-linux-package.sh "$package" --version "$version"
+          scratch="$(mktemp -d)"
+          tar -xzf "$package" -C "$scratch"
+          cmp "$scratch/RpgGodotLauncher-linux-x86_64-${version}/player-launcher" \
+            downloaded/RpgGodotLauncher-linux-amd64
 
       - name: Check the downloaded game build matches the manifest
         run: |

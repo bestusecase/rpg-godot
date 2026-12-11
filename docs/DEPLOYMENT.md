@@ -732,6 +732,14 @@ menu entry, icon, command link) is documented in
 server install above: it needs no root and touches only the user's XDG
 directories, or the `--prefix` root.
 
+Tagged releases publish it as `RpgGodotLauncher-linux-x86_64-<version>.tar.gz`
+next to the signed manifest. Operators who mirror releases (the portal's
+`AUTH_RELEASE_DIR`, or any static host) must copy the tarball with the other
+assets: its SHA-256 is in the signed `release-manifest.json`, so a mirror cannot
+alter it unnoticed. Players check the download with `player-launcher release
+verify --artifact-dir .`. The package, its checks and its trust path are in
+[`RELEASES.md`](RELEASES.md#launcher-builds-and-the-linux-package).
+
 ## Not exposed
 
 - No public deployment webhook or activation HTTP endpoint.

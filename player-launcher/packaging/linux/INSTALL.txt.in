@@ -1,0 +1,47 @@
+RPG launcher @VERSION@ for Linux x86_64
+======================================
+
+This package installs the launcher window for one user. It needs no root.
+
+1. Extract it anywhere and open a terminal in the extracted directory:
+
+     tar -xzf RpgGodotLauncher-linux-x86_64-@VERSION@.tar.gz
+     cd RpgGodotLauncher-linux-x86_64-@VERSION@
+
+2. Check the files (optional but cheap):
+
+     sha256sum -c SHA256SUMS
+
+3. Install:
+
+     ./install.sh --command-link
+
+   Without --prefix this uses ~/.local/share (menu entry, icon and the managed
+   launcher folder) and ~/.local/bin (the optional "player-launcher" command).
+   --prefix <dir> puts everything under <dir> instead. Run ./install.sh --help
+   for all options.
+
+4. Start "RPG" from your application menu, or run: player-launcher gui
+
+Upgrading: run ./install.sh from a newer package. The launcher path, menu entry
+and any task-bar pin stay the same, and the update state is kept. The launcher
+also updates itself from signed releases.
+
+Uninstalling: the installer prints the command, which is
+
+     ~/.local/share/rpg-godot/launcher/install.sh --uninstall
+
+It removes the launcher, its managed folder, the menu entry, the icon and the
+command link. Game saves and your own files are kept. It does not touch the
+system credential store; run "player-launcher credential forget" first to
+delete a remembered password.
+
+The window needs the usual desktop libraries (X11 and OpenGL, for example
+libgl1 and libx11-6 on Debian and Ubuntu).
+
+Trust: this tarball's SHA-256 is listed in the signed release manifest
+(release-manifest.json, signed with the release key). Verify the download with
+the launcher you already trust:
+
+     player-launcher release verify --manifest release-manifest.json \
+       --signature release-manifest.json.sig --artifact-dir .

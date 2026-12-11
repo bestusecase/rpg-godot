@@ -879,7 +879,16 @@ go test ./...
 go build -o player-launcher ./cmd/player-launcher
 GOOS=windows GOARCH=amd64 go build -o player-launcher.exe ./cmd/player-launcher
 ./player-launcher --self-test
+
+# The window build (what releases ship) needs cgo and, on Linux, the X11/OpenGL
+# development packages; the commands above never do.
+go build -tags fyne -o player-launcher-gui ./cmd/player-launcher
 ```
+
+`go test ./packaging/...` runs the installer and the release packaging scripts
+(reproducible tarball, stub and version refusal, tamper detection) with a fake
+launcher executable. `scripts/release/package-linux-launcher.sh` and
+`check-linux-package.sh` are described in [`RELEASES.md`](RELEASES.md#launcher-builds-and-the-linux-package).
 
 The Go tests include a fake Godot process (the test binary re-executed as a
 helper) that records its own `argv` and environment, reads the descriptor,

@@ -156,4 +156,43 @@ func selfTestSessionLifecycle(check func(name string, passed bool)) {
 	check("remember password stores through the credential port only", remembered != nil)
 	p.Logout(ctx)
 	check("logout forgets the remembered password", remembered == nil && p.Snapshot().Screen == presenter.ScreenSignIn)
+
+	selfTestUpdateStates(check)
+}
+
+// selfTestUpdateStates covers the launcher update states with scripted ports.
+func selfTestUpdateStates(check func(name string, passed bool)) {
+	ctx := context.Background()
+	staged := presenter.UpdateResult{
+		ClientCurrent: true, ClientInstalled: true, Installed: true,
+		LauncherNewer: true, LauncherStaged: true, LauncherVersion: "0.2.0",
+	}
+	restarts := 0
+	build := func(checkResult, installResult presenter.UpdateResult) *presenter.Presenter {
+		return presenter.New(presenter.Ports{
+			LoadSession: func() (string, string, presenter.SessionState) {
+				return "player@example.test", "self-test-session", presenter.SessionSaved
+			},
+			CheckUpdate: func(context.Context) (presenter.UpdateResult, error) { return checkResult, nil },
+			InstallUpdate: func(context.Context, func(float64, string)) (presenter.UpdateResult, error) {
+				return installResult, nil
+			},
+			Restart: func(context.Context) error { restarts++; return nil },
+		})
+	}
+
+	p := build(presenter.UpdateResult{}, presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true})
+	p.Start(ctx)
+	check("update installs a missing client when the launcher is current", p.Snapshot().PlayEnabled)
+
+	p = build(presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true}, staged)
+	p.Start(ctx)
+	check("update offers Restart for an optional launcher and keeps Play",
+		p.Snapshot().RestartAvailable && p.Snapshot().PlayEnabled && restarts == 0)
+
+	required := staged
+	required.LauncherRequired = true
+	p = build(presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true, LauncherRequired: true}, required)
+	p.Start(ctx)
+	check("update restarts automatically for a required launcher", restarts == 1 && p.Snapshot().QuitRequested)
 }

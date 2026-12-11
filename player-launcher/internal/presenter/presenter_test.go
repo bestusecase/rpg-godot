@@ -81,14 +81,14 @@ func TestUpdateProgressAndReadyTransition(t *testing.T) {
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
 			return presenter.UpdateResult{ClientCurrent: false, ClientInstalled: true}, nil
 		},
-		InstallUpdate: func(_ context.Context, report func(float64, string)) error {
+		InstallUpdate: func(_ context.Context, report func(float64, string)) (presenter.UpdateResult, error) {
 			report(0.25, "Downloading")
 			progress <- 0.25
 			report(0.75, "Verifying")
 			progress <- 0.75
 			report(1.0, "Ready")
 			close(done)
-			return nil
+			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true}, nil
 		},
 	})
 	p.Start(context.Background())

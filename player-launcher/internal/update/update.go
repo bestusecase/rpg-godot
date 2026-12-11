@@ -135,6 +135,15 @@ type Result struct {
 	ClientInstalled bool
 	// Endpoints are the signed portal and game addresses from the manifest.
 	Endpoints release.Endpoints
+	// LauncherNewer is true when the signed launcher is newer than the running
+	// one. LauncherStaged is true when that launcher is already on disk (or
+	// pending a swap) and only needs a restart. LauncherRequired is true when
+	// the running launcher is below the release's minimum launcher, so the
+	// restart cannot be put off. Installed is true when this call changed files.
+	LauncherNewer    bool
+	LauncherStaged   bool
+	LauncherRequired bool
+	Installed        bool
 }
 
 type candidate struct {
@@ -174,10 +183,37 @@ func Update(ctx context.Context, config Config) (Result, error) {
 	if config.WithClient && candidate.client != nil {
 		clientCurrent, clientInstalled, clientPath = config.clientArtifactCurrent(*candidate.client)
 	}
+	launcherNewer := !upToDate
+	launcherStaged, swapPending := false, false
+	if launcherNewer {
+		launcherStaged, swapPending = config.launcherStaged(candidate)
+	}
+	launcherRequired := launcherNewer && config.launcherRequired(manifest)
+	describe := func(result Result) Result {
+		result.LauncherNewer = launcherNewer
+		result.LauncherStaged = launcherStaged
+		result.LauncherRequired = launcherRequired
+		return result
+	}
+	if launcherStaged && clientCurrent {
+		progressf(config.Progress, "update: launcher %s is already installed; restart the launcher to use it\n",
+			manifest.Launcher.Version)
+		return describe(Result{
+			Version:         manifest.Launcher.Version,
+			CurrentVersion:  config.CurrentVersion,
+			Tag:             manifest.Tag,
+			InstallDir:      config.InstallDir,
+			ClientPath:      clientPath,
+			ClientCurrent:   clientCurrent,
+			ClientInstalled: clientInstalled,
+			Endpoints:       manifest.Endpoints,
+			Pending:         swapPending,
+		}), nil
+	}
 	if upToDate && clientCurrent {
 		progressf(config.Progress, "update: launcher %s and client are up to date (latest %s)\n",
 			config.CurrentVersion, manifest.Launcher.Version)
-		return Result{
+		return describe(Result{
 			UpToDate:        true,
 			Version:         manifest.Launcher.Version,
 			CurrentVersion:  config.CurrentVersion,
@@ -187,12 +223,12 @@ func Update(ctx context.Context, config Config) (Result, error) {
 			ClientCurrent:   clientCurrent,
 			ClientInstalled: clientInstalled,
 			Endpoints:       manifest.Endpoints,
-		}, nil
+		}), nil
 	}
 	if config.CheckOnly {
 		progressf(config.Progress, "update: update available: %s -> %s (tag %s); run 'player-launcher update' to install\n",
 			config.CurrentVersion, manifest.Launcher.Version, manifest.Tag)
-		return Result{
+		return describe(Result{
 			Available:       true,
 			Version:         manifest.Launcher.Version,
 			CurrentVersion:  config.CurrentVersion,
@@ -202,9 +238,15 @@ func Update(ctx context.Context, config Config) (Result, error) {
 			ClientCurrent:   clientCurrent,
 			ClientInstalled: clientInstalled,
 			Endpoints:       manifest.Endpoints,
-		}, nil
+		}), nil
 	}
-	return config.install(ctx, candidate)
+	result, err := config.install(ctx, candidate, launcherStaged)
+	if err != nil {
+		return Result{}, err
+	}
+	// A successful install puts the newer launcher on disk (or pending a swap).
+	launcherStaged = launcherNewer
+	return describe(result), nil
 }
 
 // Rollback restores the retained previous build after verifying its recorded
@@ -418,6 +460,47 @@ func (c *Config) clientArtifactCurrent(artifact release.Artifact) (bool, bool, s
 	return false, false, ""
 }
 
+// launcherRequired reports whether the running launcher is below the minimum
+// the release supports, which makes the restart non-optional.
+func (c *Config) launcherRequired(manifest release.Manifest) bool {
+	for _, minimum := range []string{manifest.Compatibility.MinLauncher, manifest.Launcher.MinVersion} {
+		if comparison, err := compareVersions(c.CurrentVersion, minimum); err == nil && comparison < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// launcherStaged reports whether this exact signed launcher is already
+// installed (or pending a swap), so the running process only needs a restart.
+// pending is true when a Windows helper still has to swap the file in.
+func (c *Config) launcherStaged(candidate *candidate) (staged, pending bool) {
+	state, err := loadState(c.InstallDir)
+	if err != nil || state.Current == nil {
+		return false, false
+	}
+	current := state.Current
+	if current.Version != candidate.verified.Manifest.Launcher.Version ||
+		current.ManifestSHA256 != candidate.manifestSHA256 {
+		return false, false
+	}
+	if state.Pending {
+		return true, true
+	}
+	for _, component := range current.Components {
+		if component.Kind != "launcher" {
+			continue
+		}
+		path, err := safeJoin(c.InstallDir, component.Entry)
+		if err != nil {
+			return false, false
+		}
+		digest, err := release.SHA256File(path)
+		return err == nil && digest == candidate.launcher.SHA256, false
+	}
+	return false, false
+}
+
 func (c *Config) checkManifest(manifest release.Manifest) (bool, error) {
 	if manifest.Tag != "v"+manifest.Version {
 		return false, fmt.Errorf("%w: tag %q does not match version %q", ErrManifest, manifest.Tag, manifest.Version)
@@ -469,7 +552,7 @@ func (c *Config) checkManifest(manifest release.Manifest) (bool, error) {
 	return false, nil
 }
 
-func (c *Config) install(ctx context.Context, candidate *candidate) (Result, error) {
+func (c *Config) install(ctx context.Context, candidate *candidate, launcherStaged bool) (Result, error) {
 	root := c.InstallDir
 	updateRoot := filepath.Join(root, updateDirName)
 	releasesRoot := filepath.Join(updateRoot, "releases")
@@ -547,9 +630,14 @@ func (c *Config) install(ctx context.Context, candidate *candidate) (Result, err
 	if err != nil {
 		return Result{}, err
 	}
-	previous, err := c.snapshotPrevious(root, oldState, candidate.client)
-	if err != nil {
-		return Result{}, err
+	previous := oldState.Previous
+	if !launcherStaged {
+		// A launcher that is already staged is the build to roll back from, not
+		// to retain; snapshotting it would replace the real previous build.
+		previous, err = c.snapshotPrevious(root, oldState, candidate.client)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	current, err := c.buildRecord(root, versionDir, candidate)
 	if err != nil {
@@ -592,9 +680,13 @@ func (c *Config) install(ctx context.Context, candidate *candidate) (Result, err
 		Tag:             current.Tag,
 		InstallDir:      root,
 		Pending:         newState.Pending,
+		Installed:       true,
+		ClientCurrent:   true,
+		Endpoints:       candidate.verified.Manifest.Endpoints,
 	}
 	if candidate.client != nil {
 		result.ClientPath = filepath.Join(root, candidate.client.Name)
+		result.ClientInstalled = true
 	}
 	if newState.Pending {
 		progressf(c.Progress, "update: staged launcher %s; it will replace the running launcher when this process exits\n", current.Version)

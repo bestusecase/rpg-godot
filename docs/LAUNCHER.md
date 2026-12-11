@@ -273,6 +273,31 @@ The window uses the same private session file and credential store as the CLI.
 - The session file keeps the expiry the service issued, not a launcher-side
   guess.
 
+### Window update states
+
+The window checks the signed release feed at startup and again whenever it
+reappears after the game. The presenter owns the states; Fyne renders them.
+
+| Situation | What the window does |
+| --------- | -------------------- |
+| Client missing or stale, launcher current | Downloads and installs the verified client, then shows Ready. The launcher version does not matter. |
+| Newer launcher, running launcher still meets the release minimum (**optional**) | Stages the launcher (downloaded, verified, installed on disk), shows **Restart**, and keeps Play available. |
+| Newer launcher, running launcher below `compatibility.min_launcher` or `launcher.min_version` (**required**) | Stages the launcher and **restarts automatically**; Play is disabled meanwhile. |
+| Launcher already staged | Not installed again; the same optional/required rule applies. |
+| Staging the optional launcher fails | A warning; Play keeps working with the verified client. |
+| Client install fails | An error and Retry; Play stays disabled. |
+| Game rejected by the server (`CLIENT REJECTED`, update required) | Runs the update path for the server's required protocol and content schema, restarting if the launcher needs it. With no matching signed release it says so and points to the server operator. No dialog. |
+
+**Restart** starts the replacement launcher from the install path captured at
+startup and then closes the window. On Windows a staged swap is completed by the
+helper, which restarts the launcher after this process exits, so the window only
+closes. A failed restart is shown inline and the window stays open.
+
+**Hide and reappear.** The window hides only after the game client completes the
+local handshake (`launcher.Config.OnStarted`), so a failed launch stays visible
+with its error. When the child exits the snapshot returns to Ready, the window
+reappears, and the release check runs again.
+
 ## Handoff protocol
 
 The launcher never passes a password or token to Godot in `argv` or the

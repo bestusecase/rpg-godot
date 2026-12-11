@@ -42,6 +42,10 @@ type Config struct {
 	// Env replaces the child environment when non-nil. Nil inherits os.Environ.
 	Env []string
 
+	// OnStarted runs once, after the child has completed the local handshake.
+	// It lets a window hide only when the game really started. Optional.
+	OnStarted func()
+
 	// Handoff overrides handoff timing. Zero values use secure defaults.
 	Handoff handoff.Options
 }
@@ -132,6 +136,9 @@ func Run(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("local handoff failed: %w", err)
 		}
 		logger.Printf("handoff accepted")
+		if cfg.OnStarted != nil {
+			cfg.OnStarted()
+		}
 		select {
 		case err := <-processResult:
 			return reportExit(logger, err)
@@ -149,6 +156,9 @@ func Run(ctx context.Context, cfg Config) error {
 			if handoffErr != nil {
 				logger.Printf("handoff failed")
 				return fmt.Errorf("local handoff failed: %w", handoffErr)
+			}
+			if cfg.OnStarted != nil {
+				cfg.OnStarted()
 			}
 			return reportExit(logger, err)
 		case <-time.After(processExitHandshakeGrace):

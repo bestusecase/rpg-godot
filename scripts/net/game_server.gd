@@ -96,6 +96,7 @@ class Connection:
 	# respawn screen. Saves during this window use the pre-death durable state.
 	var awaiting_respawn := false
 	var death_state: Dictionary = {}
+	var death_equipment: Array[String] = []
 	var death_captured_ms := 0
 	# Only the hash of the ephemeral reconnect capability is kept. The plaintext
 	# token is sent once in `welcome` and never logged or stored.
@@ -119,6 +120,7 @@ class ReconnectReservation:
 	var run_token := ""
 	var character: Dictionary = {}
 	var state: Dictionary = {}
+	var death_equipment: Array[String] = []
 	var name := ""
 	var awaiting_respawn := false
 
@@ -910,6 +912,9 @@ func _resume_character(
 	connection.death_state = (
 		reservation.state.duplicate(true) if reservation.awaiting_respawn else {}
 	)
+	connection.death_equipment = []
+	if reservation.awaiting_respawn:
+		connection.death_equipment = reservation.death_equipment.duplicate()
 	connection.death_captured_ms = now
 	connection.input_state = null
 
@@ -1051,6 +1056,7 @@ func _reserve_reconnect(connection: Connection, final_state: Dictionary) -> void
 		reservation.character["state"] = final_state.duplicate(true)
 	reservation.name = connection.name
 	reservation.awaiting_respawn = connection.awaiting_respawn
+	reservation.death_equipment = connection.death_equipment.duplicate()
 	_reservations[reservation.token_hash] = reservation
 	if reservation.slot >= 0:
 		_reservation_by_slot[reservation.slot] = reservation.token_hash
@@ -1767,6 +1773,7 @@ func _switch_character(connection: Connection, character_id: int) -> void:
 	connection.session_deaths = 0
 	connection.awaiting_respawn = false
 	connection.death_state = {}
+	connection.death_equipment = []
 	connection.death_captured_ms = 0
 	var binding := _spawn_character_body(connection, connection.character)
 	if binding == null:
@@ -2650,6 +2657,7 @@ func _on_simulation_player_died(player: PlayerCharacter) -> void:
 	# state, so this reads the last saved character state and adds lifetime
 	# counters only.
 	connection.death_state = _capture_death_state(connection)
+	connection.death_equipment = player.capture_equipment_ids()
 	connection.death_captured_ms = Time.get_ticks_msec()
 	connection.awaiting_respawn = true
 	var dying_actor := connection.actor_id
@@ -2697,21 +2705,26 @@ func _on_simulation_player_died(player: PlayerCharacter) -> void:
 	}))
 
 
-## Durable state captured at the moment of death. The last saved baseline is
-## kept (health and position included) and only lifetime counters advance, so a
-## save, lease release, or character switch while dead never persists a dead
+## Durable state captured at the moment of death. Cooldown and dodge deadlines
+## come from the dying body so the dead time counts toward them; health and
+## position keep the last living save, and lifetime counters advance. A save,
+## lease release, or character switch while dead therefore never persists a dead
 ## body or the death position.
 func _capture_death_state(connection: Connection) -> Dictionary:
 	var base := CharacterStore.whitelist_state(
 		(connection.character.get("state", {}) as Dictionary)
 	)
+	var state := base
+	var body: PlayerCharacter = connection.body
+	if body != null and is_instance_valid(body):
+		state = body.capture_death_state(clock.now_ms(), base)
 	var now := Time.get_ticks_msec()
-	base["deaths"] = int(base.get("deaths", 0)) + connection.session_deaths
-	base["played_seconds"] = (
+	state["deaths"] = int(base.get("deaths", 0)) + connection.session_deaths
+	state["played_seconds"] = (
 		float(base.get("played_seconds", 0.0))
 		+ maxf(0.0, float(now - connection.entered_ms) / 1000.0)
 	)
-	return CharacterStore.whitelist_state(base)
+	return CharacterStore.whitelist_state(state)
 
 
 ## Frees the authoritative body while the character, lease, and admission slot
@@ -2770,7 +2783,15 @@ func _respawn_character(connection: Connection, waypoint_id := "") -> void:
 	# The dead body is already gone; respawn the same attached character through
 	# the normal authoritative spawn path, then place it at the waypoint.
 	connection.slot = slot
-	var binding := _spawn_character_body(connection, connection.character)
+	# Make the death-time state the new baseline: it carries the pre-death
+	# cooldowns and dodge deadlines (so the dead time has already counted), the
+	# lifetime deaths, and the playtime including the dead time.
+	var respawn_state := _capture_character_state(connection)
+	connection.character["state"] = respawn_state
+	connection.session_deaths = 0
+	var binding := _spawn_character_body(
+		connection, connection.character, Vector3.INF, respawn_state
+	)
 	if binding == null:
 		_send(connection, NetProtocol.player_respawned(
 			false, -1, -1, Vector3.ZERO, {},
@@ -2785,10 +2806,12 @@ func _respawn_character(connection: Connection, waypoint_id := "") -> void:
 		body.velocity = Vector3.ZERO
 		body.health = body.max_health
 		body.health_changed.emit(body.health, body.max_health)
+		body.restore_equipment_ids(connection.death_equipment)
 		if simulation != null:
 			simulation.grant_spawn_protection(body)
 	connection.awaiting_respawn = false
 	connection.death_state = {}
+	connection.death_equipment = []
 	connection.death_captured_ms = 0
 
 	_sync_actors()

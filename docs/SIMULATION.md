@@ -83,6 +83,13 @@ staging verbs (`stage_at_post`, `force_target`, `force_state`,
   share the temporary-death rule: the town keeps simulating, the dying client
   gets the respawn screen, and a validated waypoint returns the same character
   with full health and brief spawn protection (see [`NETWORKING.md`](NETWORKING.md)).
+  Both modes share one cooldown-progress rule: the dying body's durable state
+  (`PlayerCharacter.capture_death_state`, equipped items via
+  `capture_equipment_ids`) is captured at the moment of death with absolute
+  skill-cooldown and dodge deadlines, then applied to the respawned body. The
+  dead time therefore counts: cooldowns and dodge recharge have advanced, and
+  nothing is frozen or restored stale. The weapon, loadout, and cosmetics return
+  as they were; health and placement are always the respawn's.
 - On a dedicated server, `GameServer` assigns every player, enemy, arrow, and
   storm a stable `actor_id` and replicates them in world state, reliable actor
   events, and snapshots. The simulation itself never depends on network IDs;

@@ -23,6 +23,7 @@ const BRAN := 201
 
 const WAIT_STEP := 0.02
 const DEFAULT_TIMEOUT := 8.0
+const ARMED_COOLDOWN_S := 6.0
 
 var store: MemoryCharacterStore
 var town: LevelSimulation
@@ -37,6 +38,9 @@ var _despawn_events: Dictionary = {}
 
 var first: NetworkClient
 var second: NetworkClient
+
+var _armed_skill_slot := -1
+var _death_msec := 0
 
 
 func _ready() -> void:
@@ -75,6 +79,7 @@ func _run() -> void:
 		await _shutdown()
 		return
 
+	_arm_pre_death_state(body_a)
 	var old_actor := int(first.welcome.get("actor_id", -1))
 	var teammate_actor := int(second.welcome.get("actor_id", -1))
 	var max_health := body_a.max_health
@@ -148,6 +153,7 @@ func _test_temporary_death(
 	var b_position_before := body_b.global_position
 
 	body_a.take_damage(body_a.max_health + 1.0, body_a.global_position, "combat")
+	_death_msec = Time.get_ticks_msec()
 	await _wait_until(
 		func() -> bool: return int(first_client.death_events_applied) == 1,
 		DEFAULT_TIMEOUT
@@ -242,6 +248,47 @@ func _test_temporary_death(
 	_check(town.enemies_alive == 15, "the town roster is not reset by a player death")
 
 
+## Gives the first body a state that differs from its last durable save: a
+## different weapon and helmet, a running skill cooldown, and a spent dodge. A
+## respawn that restored the saved baseline (or froze the dead body) would show.
+func _arm_pre_death_state(body: PlayerCharacter) -> void:
+	_check(body.equip_item("bow").ok, "the first body equips the bow before dying")
+	_check(body.equip_item("iron_helm").ok, "the first body equips the iron helm before dying")
+	var weapon: WeaponDef = body.weapons[body.active_weapon_index]
+	_armed_skill_slot = 0
+	var skill_id := String(weapon.skills.skills[_armed_skill_slot].id)
+	var now_ms := server.clock.now_ms()
+	body.stage_skill_deadlines(
+		{skill_id: now_ms + int(ARMED_COOLDOWN_S * 1000.0)}, now_ms
+	)
+	body.stage_dodge_state(0, 0.0, 0.0)
+
+
+## The respawned body must carry the pre-death loadout and the cooldowns and
+## dodge recharge must have advanced by the time spent dead.
+func _check_pre_death_state_survived(body: PlayerCharacter) -> void:
+	var dead_s := float(Time.get_ticks_msec() - _death_msec) / 1000.0
+	_check(body.get_active_weapon_id() == &"bow", "the pre-death weapon survives the respawn")
+	_check(
+		body.get_equipment().get_equipped_id(EquipmentDef.Slot.HELMET) == "iron_helm",
+		"the pre-death cosmetics survive the respawn"
+	)
+	var remaining := float(body.get_skill_remaining()[_armed_skill_slot])
+	_check(
+		remaining > 0.0 and remaining <= ARMED_COOLDOWN_S - dead_s * 0.8,
+		"the skill cooldown advanced during the dead time (%.2fs left after %.2fs dead)"
+		% [remaining, dead_s]
+	)
+	_check(
+		remaining >= ARMED_COOLDOWN_S - dead_s - 0.6,
+		"the cooldown is not skipped past the dead time (%.2fs left)" % remaining
+	)
+	_check(
+		body.get_dodge_charges() > 0 or body.get_dodge_recharge_ratio() > 0.15,
+		"the dodge recharge advanced during the dead time (%.2f)" % body.get_dodge_recharge_ratio()
+	)
+
+
 func _test_unknown_waypoint_is_refused(client: NetworkClient) -> void:
 	var before: int = _respawn_events[client.get_instance_id()].size()
 	_check(client.request_respawn("not_a_waypoint") == OK, "the dead client can ask for a waypoint")
@@ -311,6 +358,11 @@ func _test_waypoint_respawn(client: NetworkClient, max_health: float) -> void:
 		"the saved state records the waypoint position"
 	)
 	_check(int(state.get("deaths", 0)) >= 3, "the lifetime death count increments")
+	_check(
+		float(state.get("played_seconds", 0.0)) > 30.5,
+		"lifetime playtime keeps counting through life and the dead time"
+	)
+	_check_pre_death_state_survived(body)
 
 
 func _test_respawn_while_alive_is_refused(client: NetworkClient) -> void:

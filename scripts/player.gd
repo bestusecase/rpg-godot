@@ -1013,6 +1013,13 @@ func set_dodge_cooldown(seconds: float) -> void:
 		_moveset.set_dodge_cooldown(seconds)
 
 
+## Scenario/staging seam: restores skill cooldown deadlines without changing
+## the action phase or the dodge state.
+func stage_skill_deadlines(deadlines: Dictionary, now_ms: int) -> void:
+	if _moveset != null:
+		_moveset.apply_skill_deadlines(deadlines, now_ms)
+
+
 ## Scenario/content seam: restores the shared dodge charge and timer state
 ## without touching cooldowns or any other action phase.
 func stage_dodge_state(charges: int, recharge_timer: float, cooldown: float) -> void:
@@ -1304,6 +1311,48 @@ func capture_persistent_state(now_ms: int) -> Dictionary:
 			else 0
 		),
 	}
+
+
+## Durable state at the moment of death, shared by local and online respawn.
+## Cooldown and dodge timers are absolute deadlines, so the dead time counts when
+## the state is applied to the respawned body. A dead body's zero health and
+## death position never become durable: they come from `baseline` (the last
+## living save) or are left out when there is none.
+func capture_death_state(now_ms: int, baseline: Dictionary = {}) -> Dictionary:
+	var state := capture_persistent_state(now_ms)
+	state["health"] = float(baseline.get("health", max_health))
+	if baseline.has("position"):
+		state["position"] = baseline["position"]
+	else:
+		state.erase("position")
+	return state
+
+
+## Stable IDs of every equipped item in slot order. An empty weapon slot (the
+## unarmed state) is represented by the absence of a weapon ID.
+func capture_equipment_ids() -> Array[String]:
+	var ids: Array[String] = []
+	if equipment == null:
+		return ids
+	for slot in PlayerEquipment.SLOT_ORDER:
+		var item_id := equipment.get_equipped_id(slot)
+		if not item_id.is_empty():
+			ids.append(item_id)
+	return ids
+
+
+## Makes the equipped items exactly `ids`, including empty slots, so unarmed and
+## cosmetic choices survive a respawn.
+func restore_equipment_ids(ids: Array[String]) -> void:
+	if equipment == null:
+		return
+	for slot in PlayerEquipment.SLOT_ORDER:
+		var item_id := equipment.get_equipped_id(slot)
+		if not item_id.is_empty() and not ids.has(item_id):
+			unequip_slot(slot)
+	for item_id in ids:
+		if not equipment.is_equipped(item_id):
+			equip_item(item_id)
 
 
 ## Restores durable state captured by `capture_persistent_state`. The equipped

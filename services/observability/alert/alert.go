@@ -446,6 +446,7 @@ func (m *Manager) saveState(state stateDocument) error {
 		_ = temp.Close()
 		return err
 	}
+	inheritStateOwner(temp, m.statePath)
 	if _, err := temp.Write(append(raw, '\n')); err != nil {
 		_ = temp.Close()
 		return fmt.Errorf("write alert state: %w", err)

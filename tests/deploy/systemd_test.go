@@ -130,6 +130,12 @@ func TestGameServerBindsLoopbackOnly(t *testing.T) {
 	if strings.Contains(execStart, "--bind=0.0.0.0") {
 		t.Error("game server must not bind a public address")
 	}
+	if strings.Contains(execStart, "--path") {
+		t.Error("the exported server embeds its PCK and must not be given --path")
+	}
+	if !strings.Contains(execStart, "/usr/bin/stdbuf -oL -eL") {
+		t.Error("server output should be line-buffered so journal events appear immediately")
+	}
 	if !unit.HasDirective("Unit", "After", "rpg-godot-auth.service") {
 		t.Error("game server must wait for the auth service")
 	}

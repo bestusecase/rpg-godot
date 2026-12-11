@@ -48,8 +48,9 @@ exposing a backend.
    `/usr/local/bin/godot`.
 4. **The project** at `/srv/rpg-godot`, readable by the `rpg-godot` user. The
    installer creates a writable `/srv/rpg-godot/.godot` for Godot's import
-   cache; an exported server with an embedded PCK can omit the checkout
-   entirely by changing `RPG_GODOT_PROJECT_DIR` and `--path`.
+   cache when running from a checkout. The exported dedicated server embeds its
+   PCK, so the unit does not pass `--path` and the server does not read the
+   checkout at runtime.
 5. **A private join code** and, if email delivery is enabled, the mail
    transport configuration. Replace the placeholders in
    `/etc/rpg-godot/auth.env` and `/etc/rpg-godot/alert.env`. Never commit a

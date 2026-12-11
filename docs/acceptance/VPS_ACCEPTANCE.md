@@ -140,13 +140,14 @@ local play for the test conditions.
 | Player death | one player dies; the town continues for others | `<death time, others still active>` | `<PASS/FAIL>` | |
 | Reconnect after death | rejoin succeeds; durable state is correct | `<rejoin time, state>` | `<PASS/FAIL>` | |
 
-### D.4 Death, reconnect, and dead-archive cap
+### D.4 Temporary death and waypoint respawn
 
 | Item | Expected | Observed | Result | Evidence |
 | --- | --- | --- | --- | --- |
-| Character death is permanent | dead character is archived, living roster changes | `<name, time>` | `<PASS/FAIL>` | `<archive output>` |
-| Public dead archive row | display name and death time only | `<fields>` | `<PASS/FAIL>` | `ops admin archive list` |
-| Dead-archive cap | at most 50 records; oldest is evicted | `<count before/after>` | `<PASS/FAIL>` | `ops admin archive list --limit 50` |
+| Character death is temporary | character, lease, and roster slot survive | roster unchanged | `<PASS/FAIL>` | death screen |
+| Death screen and map | red tint, Respawn action, live town map, waypoint pin | one `town_spawn` pin | `<PASS/FAIL>` | screenshot |
+| Waypoint respawn | full health at the town waypoint, brief protection | health/position | `<PASS/FAIL>` | client HUD |
+| Dormant archive | no new public archive rows are written | count unchanged | `<PASS/FAIL>` | `ops admin archive list` |
 | Reconnect grace | reserved slot or ephemeral reconnect works | `<time to rejoin>` | `<PASS/FAIL>` | |
 | Durable state after reconnect | health, cooldowns, inventory, town state | `<values>` | `<PASS/FAIL>` | |
 

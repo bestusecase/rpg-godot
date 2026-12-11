@@ -77,6 +77,30 @@ var _equipment_normal_visibility: Dictionary = {}
 
 var _root: Control
 
+## Temporary-death screen. The red tint and Respawn action are shared by local
+## and online play; the map is a live orthographic render of the playing scene,
+## with pins projected from the server/content waypoint positions.
+var death_overlay: Control
+var death_map: Control
+var death_map_viewport: SubViewport
+var death_map_camera: Camera3D
+var death_pins: Control
+var respawn_button: Button
+var death_title_label: Label
+var death_waypoints: Array = []
+var death_map_visible := false
+var _death_focus := Vector3.ZERO
+var _death_extent := 60.0
+
+signal respawn_requested(waypoint_id: String)
+signal status_retry_requested
+signal status_quit_requested
+
+var status_overlay: Control
+var status_title_label: Label
+var status_message_label: Label
+var status_retry_button: Button
+
 
 ## Two pips next to the health bar. Full charges are bright, spent charges are
 ## dim, and the next charge fills its pip from left to right.
@@ -663,6 +687,8 @@ func _build() -> void:
 	box.add_child(subtitle_label)
 
 	_build_equipment_screen()
+	_build_death_screen()
+	_build_status_screen()
 
 
 func setup_skills(skill_set: WeaponSkillSet) -> void:
@@ -892,6 +918,390 @@ func show_end(title: String, color: Color) -> void:
 func hide_end() -> void:
 	overlay.visible = false
 	crosshair.visible = true
+
+
+# --- Temporary death and respawn ------------------------------------------
+
+func show_death(waypoints: Array, focus := Vector3.ZERO, map_extent := 60.0) -> void:
+	close_equipment()
+	death_waypoints = waypoints.duplicate(true)
+	_death_focus = focus
+	_death_extent = maxf(map_extent, 1.0)
+	death_overlay.visible = true
+	death_map_visible = false
+	if death_map != null:
+		death_map.visible = false
+	if respawn_button != null:
+		respawn_button.disabled = death_waypoints.is_empty()
+		respawn_button.grab_focus()
+	if death_pins != null and death_pins.has_method("set_data"):
+		death_pins.call("set_data", null, death_waypoints)
+	crosshair.visible = false
+	overlay.visible = false
+
+
+func hide_death() -> void:
+	if death_overlay != null:
+		death_overlay.visible = false
+	if death_map != null:
+		death_map.visible = false
+	death_map_visible = false
+	crosshair.visible = true
+
+
+func is_death_visible() -> bool:
+	return death_overlay != null and death_overlay.visible
+
+
+func is_death_map_visible() -> bool:
+	return death_map_visible and death_map != null and death_map.visible
+
+
+func show_death_map() -> void:
+	if death_overlay == null or not death_overlay.visible:
+		return
+	if death_map == null:
+		return
+	# The live map shares the playing scene's World3D, so terrain, buildings,
+	# and the current world state are rendered rather than a painted texture.
+	if death_map_viewport != null and get_viewport() != null:
+		death_map_viewport.world_3d = get_viewport().world_3d
+	if death_map_camera != null:
+		death_map_camera.position = _death_focus + Vector3(0.0, 70.0, 0.0)
+		death_map_camera.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		death_map_camera.size = _death_extent * 2.0
+		death_map_camera.current = true
+	if death_pins != null and death_pins.has_method("set_data"):
+		death_pins.call("set_data", death_map_camera, death_waypoints)
+	death_map.visible = true
+	death_map_visible = true
+
+
+func hide_death_map() -> void:
+	death_map_visible = false
+	if death_map != null:
+		death_map.visible = false
+
+
+func get_death_waypoints() -> Array:
+	return death_waypoints.duplicate(true)
+
+
+func _on_respawn_pressed() -> void:
+	show_death_map()
+
+
+func _on_death_map_back_pressed() -> void:
+	hide_death_map()
+
+
+func _on_death_pin_clicked(waypoint_id: String) -> void:
+	if waypoint_id.is_empty():
+		return
+	hide_death()
+	respawn_requested.emit(waypoint_id)
+
+
+func _build_death_screen() -> void:
+	death_overlay = Control.new()
+	death_overlay.name = "DeathOverlay"
+	death_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	death_overlay.visible = false
+	death_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(death_overlay)
+
+	var tint := ColorRect.new()
+	tint.color = Color(0.52, 0.04, 0.04, 0.42)
+	tint.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	death_overlay.add_child(tint)
+
+	var margins := MarginContainer.new()
+	margins.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margins.add_theme_constant_override("margin_left", 48)
+	margins.add_theme_constant_override("margin_right", 48)
+	margins.add_theme_constant_override("margin_top", 32)
+	margins.add_theme_constant_override("margin_bottom", 40)
+	margins.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	death_overlay.add_child(margins)
+
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margins.add_child(column)
+
+	var title := Label.new()
+	death_title_label = title
+	title.text = "YOU DIED"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 76)
+	title.add_theme_constant_override("outline_size", 8)
+	title.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.8))
+	title.add_theme_color_override("font_color", Color(0.96, 0.30, 0.28))
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(title)
+
+	var subtitle := Label.new()
+	subtitle.text = "Your character survives. Choose where to return."
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	subtitle.add_theme_font_size_override("font_size", 22)
+	subtitle.add_theme_color_override("font_color", Color(0.95, 0.88, 0.86))
+	subtitle.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(subtitle)
+
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(spacer)
+
+	respawn_button = Button.new()
+	respawn_button.text = "↻  RESPAWN"
+	respawn_button.custom_minimum_size = Vector2(280.0, 58.0)
+	respawn_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	respawn_button.add_theme_font_size_override("font_size", 24)
+	respawn_button.pressed.connect(_on_respawn_pressed)
+	column.add_child(respawn_button)
+
+	var hint := Label.new()
+	hint.text = "Press Esc in the map to go back without respawning"
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.add_theme_font_size_override("font_size", 14)
+	hint.add_theme_color_override("font_color", Color(0.92, 0.80, 0.78, 0.85))
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(hint)
+
+	death_map = Control.new()
+	death_map.name = "DeathMap"
+	death_map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	death_map.visible = false
+	death_map.mouse_filter = Control.MOUSE_FILTER_STOP
+	death_overlay.add_child(death_map)
+
+	var map_dim := ColorRect.new()
+	map_dim.color = Color(0.01, 0.02, 0.03, 0.92)
+	map_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	map_dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	death_map.add_child(map_dim)
+
+	death_map_viewport = SubViewport.new()
+	death_map_viewport.name = "DeathMapViewport"
+	death_map_viewport.size = Vector2i(1280, 720)
+	death_map_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	death_map.add_child(death_map_viewport)
+
+	death_map_camera = Camera3D.new()
+	death_map_camera.name = "DeathMapCamera"
+	death_map_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	death_map_camera.current = true
+	death_map_viewport.add_child(death_map_camera)
+
+	var map_texture := TextureRect.new()
+	map_texture.texture = death_map_viewport.get_texture()
+	map_texture.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	map_texture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	map_texture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	map_texture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	death_map.add_child(map_texture)
+
+	death_pins = DeathMapPins.new()
+	death_pins.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	death_pins.mouse_filter = Control.MOUSE_FILTER_STOP
+	death_pins.connect("waypoint_clicked", _on_death_pin_clicked)
+	death_map.add_child(death_pins)
+
+	var header := Label.new()
+	header.text = "RESPAWN AT A WAYPOINT"
+	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	header.add_theme_font_size_override("font_size", 30)
+	header.add_theme_constant_override("outline_size", 6)
+	header.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
+	header.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	header.offset_left = -320.0
+	header.offset_right = 320.0
+	header.offset_top = 22.0
+	header.offset_bottom = 66.0
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	death_map.add_child(header)
+
+	var back := Button.new()
+	back.text = "BACK"
+	back.custom_minimum_size = Vector2(160.0, 44.0)
+	back.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	back.offset_left = -80.0
+	back.offset_right = 80.0
+	back.offset_top = -64.0
+	back.offset_bottom = -20.0
+	back.pressed.connect(_on_death_map_back_pressed)
+	death_map.add_child(back)
+
+
+## Projected map pins. Positions come only from the server/content waypoint
+## list; the control never derives or invents a point.
+class DeathMapPins extends Control:
+	signal waypoint_clicked(waypoint_id: String)
+
+	const PIN_RADIUS := 15.0
+	var camera: Camera3D
+	var waypoints: Array = []
+	var hovered := -1
+
+	func set_data(new_camera: Camera3D, new_waypoints: Array) -> void:
+		camera = new_camera
+		waypoints = new_waypoints.duplicate(true)
+		hovered = -1
+		queue_redraw()
+
+	func _pin_position(index: int) -> Vector2:
+		if camera == null or index < 0 or index >= waypoints.size():
+			return Vector2(-10000.0, -10000.0)
+		var entry: Dictionary = waypoints[index]
+		var values: Variant = entry.get("position", [])
+		if typeof(values) != TYPE_ARRAY or (values as Array).size() != 3:
+			return Vector2(-10000.0, -10000.0)
+		var raw: Array = values
+		var world := Vector3(float(raw[0]), float(raw[1]), float(raw[2]))
+		if not world.is_finite():
+			return Vector2(-10000.0, -10000.0)
+		return camera.unproject_position(world)
+
+	func _draw() -> void:
+		for index in waypoints.size():
+			var point := _pin_position(index)
+			var entry: Dictionary = waypoints[index]
+			var selected := index == hovered
+			var colour := Color(0.36, 0.78, 1.0) if not selected else Color(0.75, 0.93, 1.0)
+			draw_circle(point, PIN_RADIUS + (4.0 if selected else 0.0), Color(0.02, 0.10, 0.18, 0.82))
+			draw_circle(point, PIN_RADIUS, colour)
+			draw_arc(point, PIN_RADIUS + 6.0, 0.0, TAU, 32, Color(0.62, 0.90, 1.0, 0.9), 2.0)
+			draw_string(
+				ThemeDB.fallback_font,
+				point + Vector2(-60.0, PIN_RADIUS + 24.0),
+				String(entry.get("name", entry.get("id", "Waypoint"))),
+				HORIZONTAL_ALIGNMENT_CENTER,
+				120.0,
+				16,
+				Color(0.92, 0.97, 1.0)
+			)
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseMotion:
+			var next := _nearest(event.position)
+			if next != hovered:
+				hovered = next
+				queue_redraw()
+			return
+		if event is InputEventMouseButton and event.pressed \
+				and event.button_index == MOUSE_BUTTON_LEFT:
+			var index := _nearest(event.position)
+			if index >= 0:
+				var entry: Dictionary = waypoints[index]
+				waypoint_clicked.emit(String(entry.get("id", "")))
+				accept_event()
+
+	func _nearest(point: Vector2) -> int:
+		var best := -1
+		var best_distance := PIN_RADIUS * 2.0
+		for index in waypoints.size():
+			var distance := point.distance_to(_pin_position(index))
+			if distance <= best_distance:
+				best_distance = distance
+				best = index
+		return best
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_death_map_visible():
+		return
+	var close := event.is_action_pressed("ui_cancel")
+	if event is InputEventKey and event.pressed and not event.is_echo():
+		close = close or event.physical_keycode == KEY_ESCAPE or event.keycode == KEY_ESCAPE
+	if close:
+		hide_death_map()
+		get_viewport().set_input_as_handled()
+
+
+# --- Pre-entry / connection status screens --------------------------------
+
+## Stable-code rejection screen used before entry and by the online client.
+## Incompatibility is handled by the caller (it exits for the launcher); this
+## screen covers server-full, already-online, unavailable, and offline states.
+func show_status(title: String, message: String, can_retry := true) -> void:
+	close_equipment()
+	if status_overlay == null:
+		return
+	status_overlay.visible = true
+	status_title_label.text = title
+	status_message_label.text = message
+	status_retry_button.visible = can_retry
+	status_retry_button.grab_focus()
+	if death_overlay != null:
+		death_overlay.visible = false
+	crosshair.visible = false
+
+
+func hide_status() -> void:
+	if status_overlay != null:
+		status_overlay.visible = false
+	crosshair.visible = true
+
+
+func is_status_visible() -> bool:
+	return status_overlay != null and status_overlay.visible
+
+
+func _build_status_screen() -> void:
+	status_overlay = Control.new()
+	status_overlay.name = "StatusOverlay"
+	status_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	status_overlay.visible = false
+	status_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(status_overlay)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.01, 0.02, 0.035, 0.92)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_overlay.add_child(center)
+
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 16)
+	column.custom_minimum_size = Vector2(560.0, 0.0)
+	center.add_child(column)
+
+	status_title_label = Label.new()
+	status_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	status_title_label.add_theme_font_size_override("font_size", 46)
+	status_title_label.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
+	column.add_child(status_title_label)
+
+	status_message_label = Label.new()
+	status_message_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	status_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status_message_label.add_theme_font_size_override("font_size", 19)
+	status_message_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.92))
+	column.add_child(status_message_label)
+
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	buttons.add_theme_constant_override("separation", 18)
+	column.add_child(buttons)
+
+	status_retry_button = Button.new()
+	status_retry_button.text = "RETRY"
+	status_retry_button.custom_minimum_size = Vector2(160.0, 48.0)
+	status_retry_button.pressed.connect(func() -> void: status_retry_requested.emit())
+	buttons.add_child(status_retry_button)
+
+	var quit := Button.new()
+	quit.text = "QUIT"
+	quit.custom_minimum_size = Vector2(160.0, 48.0)
+	quit.pressed.connect(func() -> void: status_quit_requested.emit())
+	buttons.add_child(quit)
 
 
 # --- Equipment screen ------------------------------------------------------

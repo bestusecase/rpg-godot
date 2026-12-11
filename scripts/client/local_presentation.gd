@@ -29,6 +29,8 @@ func _ready() -> void:
 	simulation.run_reset.connect(_on_run_reset)
 	simulation.hit_landed.connect(_on_hit_landed)
 	simulation.player_hurt.connect(_on_player_hurt)
+	if hud != null and not hud.respawn_requested.is_connected(_on_respawn_requested):
+		hud.respawn_requested.connect(_on_respawn_requested)
 	if not simulation.players.is_empty():
 		_on_player_spawned(simulation.players[0])
 
@@ -42,6 +44,7 @@ func _on_player_spawned(new_player: PlayerCharacter) -> void:
 		player.died.connect(_on_local_player_died)
 	if hud == null:
 		return
+	hud.hide_death()
 	player.health_changed.connect(hud.set_health)
 	player.skill_state_changed.connect(hud.set_skill_state)
 	player.dodge_state_changed.connect(hud.set_dodge_state)
@@ -95,6 +98,7 @@ func _on_run_reset() -> void:
 	_close_equipment(false)
 	if hud != null:
 		hud.hide_end()
+		hud.hide_death()
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -102,6 +106,30 @@ func _on_run_reset() -> void:
 func _on_local_player_died() -> void:
 	_close_equipment(false)
 	_show_cursor()
+	if hud != null and player != null and is_instance_valid(player):
+		var focus := player.global_position
+		if simulation != null and simulation.town_rules != null:
+			var waypoint_position := simulation.get_respawn_waypoint_position(
+				simulation.get_default_respawn_waypoint_id()
+			)
+			if waypoint_position.is_finite():
+				focus = waypoint_position
+		hud.show_death(simulation.get_respawn_waypoints(), focus, 70.0)
+
+
+## The player chose a waypoint on the death map. The simulation validates the
+## content ID, frees the corpse, and spawns a fresh body at full health.
+func _on_respawn_requested(waypoint_id: String) -> void:
+	if simulation == null or player == null:
+		return
+	var respawned := simulation.respawn_player(player, waypoint_id)
+	if respawned == null:
+		return
+	player = respawned
+	if hud != null:
+		hud.hide_death()
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _on_player_removed(removed: PlayerCharacter) -> void:

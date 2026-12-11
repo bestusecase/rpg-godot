@@ -308,7 +308,7 @@ func TestDeleteRequiresTheTypedName(t *testing.T) {
 	}
 }
 
-func TestDeleteFreesTheSlotAuditsAndSkipsTheArchive(t *testing.T) {
+func TestDeleteFreesTheSlotAndAudits(t *testing.T) {
 	f := newFixture(t)
 	accountID := f.account(t, "player@example.com")
 
@@ -366,10 +366,6 @@ func TestDeleteFreesTheSlotAuditsAndSkipsTheArchive(t *testing.T) {
 	}
 	if auditAccount != accountID || auditCharacter != beta.ID || auditName != "Beta" || auditAction != "delete" {
 		t.Fatalf("audit row = %d/%d/%q/%q", auditAccount, auditCharacter, auditName, auditAction)
-	}
-
-	if got := countRows(t, f, `SELECT COUNT(*) FROM dead_characters`); got != 0 {
-		t.Fatalf("dead archive rows = %d, want 0 for a deliberate deletion", got)
 	}
 }
 

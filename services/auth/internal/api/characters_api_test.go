@@ -96,13 +96,6 @@ func TestCharacterRosterLifecycle(t *testing.T) {
 	if audits != 1 {
 		t.Fatalf("audit rows = %d, want 1", audits)
 	}
-	var archived int
-	if err := f.db.QueryRow(`SELECT COUNT(*) FROM dead_characters`).Scan(&archived); err != nil {
-		t.Fatalf("count dead archive: %v", err)
-	}
-	if archived != 0 {
-		t.Fatalf("dead archive rows = %d, want 0", archived)
-	}
 }
 
 func TestCharacterErrorsAreStableAndClear(t *testing.T) {

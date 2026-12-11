@@ -99,24 +99,24 @@ combat staging hooks are test seams rather than network messages.
 
 | Scenario | Covers |
 | --- | --- |
-| `auth.https_api_journey` | One HTTPS listener over a real temporary SQLite file and `email.Fake`: registration, email verification, login, session validation, password reset plus session revocation, characters, permanent death, public archive fields, and the 50-record cap via public game deaths |
+| `auth.https_api_journey` | One HTTPS listener over a real temporary SQLite file and `email.Fake`: registration, email verification, login, session validation, password reset plus session revocation, characters, and game save/switch/leave |
 | `auth.account_sessions` | Join-code policy, token expiry/single use, non-disclosing errors, one session per account, game handoff, rate limits |
 | `auth.character_roster` | Three-character cap, unique names, body colours, typed deletion, ownership isolation, audit rows |
-| `auth.database_migrations` | Migrations, checksums, WAL/foreign keys, transaction rollback, archive cap, one-active-session constraints |
+| `auth.database_migrations` | Migrations, checksums, WAL/foreign keys, transaction rollback, dormant archive schema, one-active-session constraints |
 | `auth.townstate` | Town timeline validation and transactional persistence |
 | `auth.offline_parity` | Online and offline databases apply the same rules but remain isolated |
 
 The email provider is the only fake. TLS, HTTP, SQLite, password hashing, the
 clock seam, and the database files are real.
 
-### Persistence: restart, offline progression, archives, restore
+### Persistence: restart, offline progression, restore
 
 | Scenario | Covers |
 | --- | --- |
 | `persistence.character_restart_offline` | Explicit save, rejoin, server restart, and offline replay of absolute cooldowns, dodge charges, and health regeneration |
 | `persistence.town_timeline_restart` | Town clear deadline and every roster slot survive a restart |
-| `persistence.gamesession_restart` | Durable state across a reopened database, one-online lease, exactly-once death archive |
-| `persistence.transactional_archive` | Atomic save/switch/death and the 50-record archive cap |
+| `persistence.gamesession_restart` | Durable state across a reopened database and the one-online lease |
+| `persistence.transactional_character` | Atomic save, switch, and leave of the living character |
 | `persistence.backup_restore` | Encrypted backup includes uncheckpointed WAL, restore drill, live restore with safety copy, wrong-key/corrupt refusal |
 
 ### Content: packs, live updates, staging, rollback
@@ -174,8 +174,8 @@ services through the ops CLI.
 | Issue #119 criterion | Scenarios |
 | --- | --- |
 | Real headless server with 2–4 scripted clients: prediction, shared combat, targeting, per-player death, reconnect, town clear/respawn | `net.*` |
-| Real HTTPS + temporary SQLite + fake email: registration, verification, login, reset, sessions, characters, permadeath, archive cap | `auth.https_api_journey`, `auth.account_sessions`, `auth.character_roster`, `auth.database_migrations` |
-| Persistence: restart, offline cooldown/regeneration, transactional archive updates, backup restore | `persistence.*` |
+| Real HTTPS + temporary SQLite + fake email: registration, verification, login, reset, sessions, characters, game state | `auth.https_api_journey`, `auth.account_sessions`, `auth.character_roster`, `auth.database_migrations` |
+| Persistence: restart, offline cooldown/regeneration, transactional character updates, backup restore | `persistence.*` |
 | Content: valid/invalid packs, scalar updates, structural staging, client/server agreement, previous-pack rollback | `content.*` |
 | Launcher: release verification, update rollback, credential storage, offline startup, token handoff without password exposure | `launcher.*` |
 | Deployment: empty-server guard, autosave, snapshot, migration-failure rollback, health-check rollback, occupied refusal | `deployment.*` |

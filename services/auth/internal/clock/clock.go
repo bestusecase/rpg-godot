@@ -1,7 +1,7 @@
 // Package clock provides the time seam used by the auth service.
 //
 // Production code takes a Clock and calls Now. Tests use Fake to make token,
-// session, cooldown, and archive timestamps deterministic.
+// session, and cooldown timestamps deterministic.
 package clock
 
 import (

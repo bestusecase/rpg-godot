@@ -3361,7 +3361,7 @@ func _test_storm_persists_through_death() -> void:
 	player.clear_invulnerability()
 	player.take_damage(999.0, Vector3.ZERO)
 	await _wait(0.1)
-	_check(arena.ended, "player death ends the local run")
+	_check(not arena.ended, "player death stays temporary")
 	_check(not get_tree().paused, "player death keeps the shared simulation running")
 	_check(get_tree().get_nodes_in_group("arrow_storms").size() == 1, "the storm survives player death")
 	var storm_zone = get_tree().get_first_node_in_group("arrow_storms").get_node_or_null("HitZone")
@@ -3389,10 +3389,10 @@ func _test_vertical_death_flow() -> void:
 	_check(not player.get_node("HitZone").visible, "death hides the active hit zone")
 	_check(player.get_active_skill_slot() == -1, "death cancels the active skill")
 	_check(not player.is_carrying_enemies(), "death releases carried enemies")
-	_check(arena.ended, "death ends the run")
+	_check(not arena.ended, "death stays temporary")
 	_check(not get_tree().paused, "death does not pause the shared simulation")
-	_check(hud.overlay.visible, "death overlay is visible")
-	_check(hud.title_label.text == "YOU DIED", "death title is YOU DIED")
+	_check(hud.is_death_visible(), "death screen is visible")
+	_check(hud.death_title_label.text == "YOU DIED", "death title is YOU DIED")
 	Engine.time_scale = 1.0
 
 

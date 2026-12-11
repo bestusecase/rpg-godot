@@ -239,15 +239,12 @@ type outcome struct {
 	RestoredHealth     float64
 	RestoredWeapon     string
 	LeaseReleased      bool
-	Archived           int
-	ArchivedName       string
 	DeletedStillLiving bool
-	DeletedArchived    int
 	TownPhase          string
 	TownDeadline       int64
 }
 
-// runParityScenario exercises the same roster, entry, persistence, permadeath,
+// runParityScenario exercises the same roster, entry, persistence, deletion,
 // and town rules in one world and returns the observable outcomes. The test
 // runs it against both the offline and online worlds and requires equality.
 func runParityScenario(t *testing.T, w *world) outcome {
@@ -318,27 +315,12 @@ func runParityScenario(t *testing.T, w *world) outcome {
 		ServerID:    "parity",
 	})
 	// The second entry is expected while the first is live; it proves the
-	// one-online-character rule. Release the first before the death scenario.
+	// one-online-character rule. Release the first before the deletion.
 	leaseReleased := errors.Is(onlineErrAfterLeave, gamesession.ErrCharacterOnline)
 	w.games.Leave(ctx, rejoined.Token, state)
 
-	deathSession := enter()
-	archived, err := w.games.Die(ctx, deathSession.Token, first.ID)
-	if err != nil {
-		t.Fatalf("Die: %v", err)
-	}
-	archive, err := w.characters.Archive(ctx)
-	if err != nil {
-		t.Fatalf("Archive: %v", err)
-	}
-
-	beforeDelete := len(archive)
 	if _, err := w.characters.Delete(ctx, login.Principal.AccountID, second.ID, second.Name); err != nil {
 		t.Fatalf("Delete: %v", err)
-	}
-	afterArchive, err := w.characters.Archive(ctx)
-	if err != nil {
-		t.Fatalf("Archive after delete: %v", err)
 	}
 	roster, err := w.characters.List(ctx, login.Principal.AccountID)
 	if err != nil {
@@ -373,10 +355,7 @@ func runParityScenario(t *testing.T, w *world) outcome {
 		RestoredHealth:     rejoined.Character.State.Health,
 		RestoredWeapon:     rejoined.Character.State.EquippedWeaponID,
 		LeaseReleased:      leaseReleased,
-		Archived:           beforeDelete,
-		ArchivedName:       archived.Name,
 		DeletedStillLiving: deletedStillLiving,
-		DeletedArchived:    len(afterArchive) - beforeDelete,
 		TownPhase:          loaded.Phase,
 		TownDeadline:       loaded.RespawnAtMS,
 	}
@@ -411,10 +390,7 @@ func TestOfflineAndOnlineRuleOutcomesMatch(t *testing.T) {
 	if !offlineOutcome.LeaseReleased {
 		t.Fatal("the second live entry did not report character_online")
 	}
-	if offlineOutcome.Archived != 1 || offlineOutcome.ArchivedName != "Ayla" {
-		t.Fatalf("permadeath archive outcome = %+v", offlineOutcome)
-	}
-	if offlineOutcome.DeletedStillLiving || offlineOutcome.DeletedArchived != 0 {
+	if offlineOutcome.DeletedStillLiving {
 		t.Fatalf("manual deletion outcome = %+v", offlineOutcome)
 	}
 	if offlineOutcome.TownPhase != townstate.PhaseCountdown || offlineOutcome.TownDeadline != 1_796_100_000_000 {

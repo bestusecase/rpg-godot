@@ -99,6 +99,20 @@ func _test_town_loads() -> void:
 			"the respawn cooldown and safe distance are valid content values"
 		)
 		_check(
+			town.town_rules.waypoints.size() == 1
+				and String(town.town_rules.waypoints[0].id) == "town_spawn",
+			"the live rules author the town respawn waypoint"
+		)
+		_check(
+			town.get_respawn_waypoints().size() == 1
+				and town.get_respawn_waypoint_position("town_spawn").is_finite(),
+			"the simulation resolves the waypoint position from content"
+		)
+		_check(
+			town.has_node("Waypoint_town_spawn"),
+			"the shared in-world waypoint marker is installed"
+		)
+		_check(
 			town.get_respawn_min_player_distance()
 				== town.town_rules.respawn_min_player_distance_m,
 			"timed respawn uses the live safe distance"
@@ -676,34 +690,72 @@ func _test_clear_flow() -> void:
 	_check(town.simulation_ticks > 0, "the simulation keeps ticking after clear")
 	_check(hud.overlay.visible, "clear overlay is visible")
 	_check(hud.title_label.text == "AREA CLEARED", "clear title is AREA CLEARED")
+	# The town-clear restart key is unchanged.
+	var old_player := player
+	var event := InputEventAction.new()
+	event.action = &"reload"
+	event.pressed = true
+	Input.parse_input_event(event)
+	await _wait(0.5)
+	_check(not town.ended, "R restarts the cleared town")
+	_check(
+		town.get_node_or_null("Player") != old_player,
+		"R respawns the player after a clear"
+	)
 	Engine.time_scale = 1.0
 
 
 func _test_water_death() -> void:
+	var weapon_before: String = String(player.get_active_weapon_id())
 	player.global_position = Vector3(-30.0, 3.0, 32.0)
 	player.velocity = Vector3.ZERO
 	var died := false
 	for _i in range(120):
 		await get_tree().physics_frame
-		if town.ended:
+		if hud.is_death_visible():
 			died = true
 			break
-	_check(died, "falling into the water ends the run")
+	_check(died, "falling into the water opens the death screen")
 	_check(player.global_position.y < 0.0, "player fell below the town floor into the water")
-	_check(town.run_outcome == "death", "environmental death is owned by the simulation")
+	_check(not town.ended, "environmental death no longer ends the shared run")
+	_check(town.run_outcome != "death", "death is not a run outcome")
 	_check(not get_tree().paused, "water death does not pause the shared simulation")
-	_check(hud.overlay.visible, "water death overlay is visible")
-	_check(hud.title_label.text == "YOU DIED", "water death title is YOU DIED")
+	_check(hud.is_death_visible(), "water death shows the shared death screen")
+	_check(hud.death_title_label.text == "YOU DIED", "water death title is YOU DIED")
+	_check(hud.get_death_waypoints().size() == 1, "the death screen lists the town waypoint")
+
+	hud.show_death_map()
+	_check(hud.is_death_map_visible(), "Respawn opens the live top-down map")
+	hud.hide_death_map()
+	_check(not hud.is_death_map_visible(), "Esc/Back closes the map without respawning")
+	_check(hud.is_death_visible(), "closing the map keeps the death screen")
+
+	hud.show_death_map()
+	hud.respawn_requested.emit("town_spawn")
+	await _wait(0.2)
+	var respawned: PlayerCharacter = town.get_node_or_null("Player") as PlayerCharacter
+	_check(respawned != null and respawned.is_alive(), "the waypoint respawns the local body")
+	if respawned != null:
+		_check(is_equal_approx(respawned.health, respawned.max_health), "the local respawn restores full health")
+		_check(
+			respawned.global_position.distance_to(TownPosts.position("player_east_gate")) < 0.5,
+			"the local body returns at the content waypoint"
+		)
+		_check(
+			respawned.get_active_weapon_id() == weapon_before,
+			"the local respawn keeps the equipped weapon"
+		)
+		player = respawned
+	_check(not hud.is_death_visible(), "a successful local respawn hides the death screen")
 	Engine.time_scale = 1.0
 
 
 func _test_reload() -> void:
 	var old_town := town
 	var old_player := player
-	var event := InputEventAction.new()
-	event.action = &"reload"
-	event.pressed = true
-	Input.parse_input_event(event)
+	# The restart key remains the town-clear path. A temporary death no longer
+	# ends the run, so this test resets the shared simulation directly.
+	town.reset()
 	await _wait(0.8)
 
 	_check(town == old_town and is_instance_valid(old_town), "R resets the town in place")
@@ -757,7 +809,7 @@ func _test_zero_player_simulation() -> void:
 	_check(not sim.ended, "one player death does not end a shared run")
 	second.take_damage(999.0, Vector3.ZERO)
 	await _wait(0.05)
-	_check(sim.ended and sim.run_outcome == "death", "the last player death ends the shared run")
+	_check(not sim.ended and sim.run_outcome != "death", "the last player death stays temporary")
 
 	remove_child(sim)
 	sim.queue_free()

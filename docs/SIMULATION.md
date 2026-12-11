@@ -78,12 +78,11 @@ staging verbs (`stage_at_post`, `force_target`, `force_state`,
   before a single body spawns.
 - Enemy death removes the enemy from the active slot array immediately, even
   while the corpse finishes its short visual tween.
-- Player death removes the body from the active player slots and run logic. Local
-  play leaves the corpse node in the scene for the presentation layer until
-  reset. A dedicated co-op server treats the death as permanent: it removes the
-  dead actor for every client, archives the character in one auth transaction,
-  and returns only that player to the character menu while the town keeps
-  simulating (see [`NETWORKING.md`](NETWORKING.md)).
+- Player death removes the body from the active player slots but keeps the
+  character, lease, and roster slot. Local play and a dedicated co-op server
+  share the temporary-death rule: the town keeps simulating, the dying client
+  gets the respawn screen, and a validated waypoint returns the same character
+  with full health and brief spawn protection (see [`NETWORKING.md`](NETWORKING.md)).
 - On a dedicated server, `GameServer` assigns every player, enemy, arrow, and
   storm a stable `actor_id` and replicates them in world state, reliable actor
   events, and snapshots. The simulation itself never depends on network IDs;
@@ -176,12 +175,12 @@ sim.reset()          # replaces actors in place; no HUD or camera required
   its original deadline, and an already-elapsed deadline respawns the full
   roster immediately at safe posts. Actor IDs and live positions are runtime
   values and are not persisted.
-- The last living player dying sets `run_outcome = "death"` and emits
-  `run_ended`. A co-op world keeps running while another slot is alive. A
-  dedicated server disables the last-death run outcome so a permanent death
-  never stops the town; only the dying client gets the death menu.
+- A player death never sets a run outcome. The presentation layer shows the
+  shared red death screen; the dying client chooses a content waypoint and the
+  same character respawns at full health. Only the dying client gets the death
+  message while the town and every other player keep running.
 - Death or clear during an in-flight hitstop cancels that hitstop; the visible
   world keeps running at normal speed.
-- The world keeps ticking after both outcomes. Only the client overlays change.
-- `R` while the run is ended calls `reset()`: actors are freed and respawned,
+- The world keeps ticking after a clear. Only the client overlays change.
+- `R` while the run is cleared calls `reset()`: actors are freed and respawned,
   geometry and navmesh stay, and the HUD rebinds to the new player.

@@ -1,8 +1,8 @@
 // Package config loads and validates auth/portal service configuration.
 //
 // Online and offline modes deliberately resolve to different default database
-// paths. The two worlds must never share accounts, characters, or the dead
-// archive, even when both services run on the same machine.
+// paths. The two worlds must never share accounts or characters, even when
+// both services run on the same machine.
 package config
 
 import (

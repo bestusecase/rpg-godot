@@ -14,7 +14,7 @@ An open-world, classless action RPG built in Godot.
 - [Data deploy worker](services/data-deploy/README.md) — pull-only polling, staging, validation, atomic activation, status, and rollback.
 - [Systemd and Caddy deployment](docs/DEPLOYMENT.md) — unit topology, automatic TLS/WSS, operator runbook, and local deployment tests.
 - [Operations runbook](docs/RUNBOOK.md) — VPS provisioning, DNS/TLS, email, secrets, deploy/rollback, backups, incidents, and crash/reboot recovery.
-- [VPS acceptance record](docs/acceptance/VPS_ACCEPTANCE.md) — the live #120 checklist and the per-friend latency, packet-loss, interpolation, combat, death/reconnect, and archive-cap templates.
+- [VPS acceptance record](docs/acceptance/VPS_ACCEPTANCE.md) — the live #120 checklist and the per-friend latency, packet-loss, interpolation, combat, death/respawn, and reconnect templates.
 - [Ops status and control CLI](services/ops/README.md) — fail-closed player count, health/autosave/migration/content/deploy status, and local service control.
 - [Dedicated server and WSS](docs/NETWORKING.md) — server/client modes, handshake, channels, limits, and the process harness.
 - [Player launcher](docs/LAUNCHER.md) — Go navigation shell, registration/verification commands, local IPC handoff, signed release verification, threat model, and build commands.

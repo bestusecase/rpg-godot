@@ -700,6 +700,50 @@ func _validate_town_rules(entry: Dictionary, errors: Array[String]) -> void:
 		label,
 		errors
 	)
+	if rules.respawn_invulnerability_ms < 0:
+		errors.append(
+			"%s: respawn_invulnerability_ms must be >= 0 (got %d)"
+			% [label, rules.respawn_invulnerability_ms]
+		)
+
+	var seen_waypoints: Dictionary = {}
+	for index in rules.waypoints.size():
+		var waypoint: RespawnWaypointDef = rules.waypoints[index]
+		var waypoint_label := "%s waypoints[%d]" % [label, index]
+		if waypoint == null:
+			errors.append("%s: entry must be a RespawnWaypointDef" % waypoint_label)
+			continue
+		var waypoint_id := String(waypoint.id)
+		if not ManifestReader.is_valid_stable_id(waypoint_id):
+			errors.append(
+				"%s: id '%s' is not a valid stable ID" % [waypoint_label, waypoint_id]
+			)
+		elif seen_waypoints.has(waypoint_id):
+			errors.append(
+				"%s: duplicate waypoint ID '%s' (already used by waypoints[%d])"
+				% [waypoint_label, waypoint_id, int(seen_waypoints[waypoint_id])]
+			)
+		else:
+			seen_waypoints[waypoint_id] = index
+		if String(waypoint.display_name).strip_edges().is_empty():
+			errors.append("%s: display_name must not be empty" % waypoint_label)
+		var post_id := String(waypoint.post_id)
+		if not TownPostsScript.has_post(post_id):
+			errors.append(
+				"%s: references unknown post '%s'" % [waypoint_label, post_id]
+			)
+		var halo_path := String(waypoint.halo_scene_path)
+		if halo_path.strip_edges().is_empty():
+			errors.append("%s: halo_scene_path must not be empty" % waypoint_label)
+		elif not ResourceLoader.exists(halo_path):
+			errors.append(
+				"%s: halo_scene_path does not exist: %s" % [waypoint_label, halo_path]
+			)
+		elif not ResourceLoader.load(halo_path) is PackedScene:
+			errors.append(
+				"%s: halo_scene_path is not a PackedScene: %s"
+				% [waypoint_label, halo_path]
+			)
 
 
 func _skill_ids(

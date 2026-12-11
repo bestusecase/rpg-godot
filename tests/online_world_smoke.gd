@@ -68,6 +68,8 @@ func _run() -> void:
 	_test_world_loaded()
 	await _test_local_prediction()
 	await _test_remote_player()
+	await _test_enemy_attack_presentation()
+	await _test_content_rebind()
 	await _test_death_and_respawn()
 	await _shutdown()
 
@@ -199,6 +201,134 @@ func _test_remote_player() -> void:
 		_check(remote.has_node("Nameplate"), "the remote body carries a nameplate")
 	_check(hud_a.presence_rows.size() == 1, "the HUD shows the teammate roster")
 	_check(presentation_b.local_body != null, "the second client also has a local body")
+
+
+## The server owns the enemy action timeline; the client only presents what the
+## replicated snapshot says. The parked server enemy is driven through its
+## states and the presentation-only copy must show each one.
+func _test_enemy_attack_presentation() -> void:
+	var server_enemy: EnemyCharacter = server_town.enemies[0]
+	var binding := server.actors.get_by_node(server_enemy)
+	_check(binding != null, "the server enemy has a replicated actor")
+	if binding == null:
+		return
+	var actor_id := binding.actor_id
+	await _wait_until(func() -> bool: return presentation_a.has_enemy_presentation(actor_id), DEFAULT_TIMEOUT)
+	var view: EnemyCharacter = presentation_a.enemy_presentation(actor_id)
+	_check(view != null, "the client has a presentation body for the enemy")
+	if view == null:
+		return
+	var rest := EnemyPresentation.WEAPON_REST
+	_check(not view.presentation.telegraph_on, "an idle enemy shows no telegraph")
+
+	server_enemy.force_state(EnemyCharacter.State.WINDUP, 0.0)
+	await _wait_until(
+		func() -> bool: return presentation_a.get_presented_enemy_state(actor_id) == "windup",
+		DEFAULT_TIMEOUT
+	)
+	await _wait(view.windup_time + 0.25)
+	_check(
+		presentation_a.get_presented_enemy_state(actor_id) == "windup",
+		"the windup state replicates to the client"
+	)
+	_check(view.presentation.telegraph_on, "the windup shows the telegraph")
+	_check(
+		view.presentation.body_mat.emission_enabled,
+		"the windup telegraph lights the body"
+	)
+	_check(
+		view.presentation.weapon_pivot.rotation.distance_to(rest) > 1.0,
+		"the windup raises the weapon"
+	)
+
+	server_enemy.force_state(EnemyCharacter.State.ACTIVE, 0.0)
+	await _wait_until(
+		func() -> bool: return presentation_a.get_presented_enemy_state(actor_id) == "active",
+		DEFAULT_TIMEOUT
+	)
+	_check(not view.presentation.telegraph_on, "the active state clears the telegraph")
+	_check(
+		view.presentation.weapon_tween != null and view.presentation.weapon_tween.is_valid(),
+		"the active state swings the weapon"
+	)
+
+	server_enemy.force_state(EnemyCharacter.State.RECOVER, 0.0)
+	await _wait_until(
+		func() -> bool: return presentation_a.get_presented_enemy_state(actor_id) == "recover",
+		DEFAULT_TIMEOUT
+	)
+	await _wait(0.7)
+	_check(not view.presentation.telegraph_on, "the recover state shows no telegraph")
+	_check(
+		view.presentation.weapon_pivot.rotation.distance_to(rest) < 0.05,
+		"the weapon returns to rest during recover"
+	)
+
+	var health_before := view.health
+	server_enemy.apply_hit(12.0, 0.0, Vector3.ZERO, "light")
+	await _wait_until(
+		func() -> bool: return view.health < health_before - 1.0,
+		DEFAULT_TIMEOUT
+	)
+	_check(
+		is_equal_approx(view.health, server_enemy.health),
+		"the client shows the authoritative enemy health"
+	)
+
+	server_enemy.apply_hit(10000.0, 0.0, Vector3.ZERO, "light")
+	await _wait_until(
+		func() -> bool: return not presentation_a.has_enemy_presentation(actor_id),
+		DEFAULT_TIMEOUT
+	)
+	_check(not presentation_a.has_enemy_presentation(actor_id), "a dead enemy leaves the client scene")
+	_check(
+		presentation_a.get_presented_enemy_state(actor_id).is_empty(),
+		"a dead enemy's presented state is released"
+	)
+
+
+## A live content activation rebinds every presentation enemy to the new
+## tunables without a restart, keeping its health ratio.
+func _test_content_rebind() -> void:
+	var actor_id := -1
+	for candidate in presentation_a.enemy_presentation_ids():
+		actor_id = int(candidate)
+		break
+	var view: EnemyCharacter = presentation_a.enemy_presentation(actor_id)
+	if view == null:
+		_check(false, "a presentation enemy exists for the rebind")
+		return
+	# The server's activated pack, staged by the client as its own registry.
+	var staged := ContentRegistry.load_and_validate(
+		"res://content/manifest.json",
+		ContentRegistry.CURRENT_PROTOCOL_VERSION,
+		ResourceLoader.CACHE_MODE_IGNORE
+	)
+	_check(staged.registry != null, "a second registry stages for activation")
+	if staged.registry == null:
+		return
+	var tunables: EnemyTunables = staged.registry.get_enemy_tunables(
+		client_a.get_actor(actor_id).content_id
+	)
+	var old_max := view.max_health
+	var old_windup := view.windup_time
+	view.health = view.max_health * 0.5
+	tunables.max_health = old_max * 2.0
+	tunables.windup_time = old_windup + 0.5
+	var previous_content := presentation_a.simulation.content
+	client_a.content = staged.registry
+	client_a.content_applied.emit("rebind-test", "fingerprint")
+	_check(is_equal_approx(view.max_health, old_max * 2.0), "the enemy rebinds to the new max health")
+	_check(is_equal_approx(view.windup_time, old_windup + 0.5), "the enemy rebinds to the new windup")
+	_check(
+		is_equal_approx(view.health, view.max_health * 0.5),
+		"the rebind keeps the enemy's health ratio"
+	)
+	_check(
+		presentation_a.simulation.content == staged.registry
+			and presentation_a.simulation.content != previous_content,
+		"the presentation world resolves content from the activated registry"
+	)
 
 
 func _test_death_and_respawn() -> void:

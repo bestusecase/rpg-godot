@@ -18,6 +18,8 @@ var hud: Hud
 var local_body: PlayerCharacter
 var local_actor_id := -1
 var _enemies: Dictionary = {}
+## Last authoritative action state presented for each enemy actor.
+var _enemy_states: Dictionary = {}
 var _remote_players: Dictionary = {}
 
 var death_events_applied := 0
@@ -60,6 +62,21 @@ func enemy_presentation_count() -> int:
 ## Remote player bodies. Read-only view for tests and diagnostics.
 func remote_player_bodies() -> Array:
 	return _remote_players.values()
+
+
+## Whether a replicated enemy currently has a presentation body.
+func has_enemy_presentation(actor_id: int) -> bool:
+	return _enemies.has(actor_id)
+
+
+## One replicated enemy's presentation body, or null when it has none.
+func enemy_presentation(actor_id: int) -> EnemyCharacter:
+	return _enemies.get(actor_id, null)
+
+
+## Actor ids with a live enemy presentation body. Read-only view for tests.
+func enemy_presentation_ids() -> Array:
+	return _enemies.keys()
 
 
 func _process(_delta: float) -> void:
@@ -177,10 +194,12 @@ func _on_actor_died(message: Dictionary) -> void:
 	var enemy: EnemyCharacter = _enemies.get(actor_id, null)
 	if enemy != null and is_instance_valid(enemy):
 		# Let the shared death tween play, then remove the presentation body.
+		_present_enemy_state(actor_id, enemy, "dead")
 		await get_tree().create_timer(0.6).timeout
 		if is_instance_valid(enemy):
 			enemy.queue_free()
 		_enemies.erase(actor_id)
+		_enemy_states.erase(actor_id)
 
 
 func _on_actor_despawned(message: Dictionary) -> void:
@@ -191,6 +210,7 @@ func _on_actor_despawned(message: Dictionary) -> void:
 		if is_instance_valid(enemy):
 			enemy.queue_free()
 		_enemies.erase(actor_id)
+		_enemy_states.erase(actor_id)
 	if _remote_players.has(actor_id):
 		var remote: PlayerCharacter = _remote_players[actor_id]
 		if is_instance_valid(remote):
@@ -371,10 +391,54 @@ func _update_enemy_positions(now_ms: int) -> void:
 		if position is Vector3 and (position as Vector3).is_finite():
 			enemy.global_position = position
 		var actor := client.get_actor(actor_id)
+		if actor != null:
+			_present_enemy_state(actor_id, enemy, "dead" if not actor.alive else actor.state)
 		if actor != null and actor.health >= 0.0 and not is_equal_approx(enemy.health, actor.health):
 			enemy.health = actor.health
 			if enemy.presentation != null:
 				enemy.presentation.update_health_bar()
+
+
+## The last action state shown for an enemy ("windup", "active", ...), or an
+## empty string for an unknown actor.
+func get_presented_enemy_state(actor_id: int) -> String:
+	return String(_enemy_states.get(actor_id, ""))
+
+
+## Maps the authoritative enemy action state onto the shared enemy presentation.
+## The server owns the timeline: windup raises the weapon with the amber
+## telegraph, active swings it, recover and the rest clear the telegraph. A state
+## is applied once per change; a snapshot that skipped `active` still swings on
+## the way into `recover`.
+func _present_enemy_state(actor_id: int, enemy: EnemyCharacter, state: String) -> void:
+	var previous := String(_enemy_states.get(actor_id, ""))
+	if previous == state or state.is_empty() or enemy.presentation == null:
+		return
+	_enemy_states[actor_id] = state
+	var look := enemy.presentation
+	match state:
+		"windup":
+			look.set_telegraph(true)
+			look.raise_weapon(enemy.windup_time)
+			look.apply_body_color(CombatEnums.EnemyState.WINDUP)
+		"active":
+			look.set_telegraph(false)
+			look.swing_weapon()
+			look.apply_body_color(CombatEnums.EnemyState.ACTIVE)
+		"recover":
+			look.set_telegraph(false)
+			if previous == "windup":
+				look.swing_weapon()
+			look.apply_body_color(CombatEnums.EnemyState.RECOVER)
+		"dead":
+			look.set_dead()
+		_:
+			look.set_telegraph(false)
+			if previous != "active" and previous != "recover":
+				look.reset_weapon()
+			look.apply_body_color(
+				CombatEnums.EnemyState.STUN if state == "stun" else CombatEnums.EnemyState.CHASE
+			)
 
 
 func _update_remote_positions(now_ms: int) -> void:

@@ -60,6 +60,11 @@ staging verbs (`stage_at_post`, `force_target`, `force_state`,
   sites keep their meaning. Placed and summoned enemies both use this single
   path, so spawn signals, death tracking, replication, slot bookkeeping, and the
   remaining-enemy count stay uniform.
+- In the online client the same enemy body is spawned presentation-only
+  (`spawn_presentation_enemy`: no physics, AI, or collision). The client
+  presents the server's replicated action state, health, and death on it and
+  rebinds its tunables on live content activation; the server keeps all combat
+  decisions (see [`NETWORKING.md`](NETWORKING.md)).
 - `request_summon(summoner)` is the single summon entry point. It enforces the
   per-summoner cap from tunables, names minions uniquely for the run, snaps them
   beside the summoner onto the navmesh, and reuses `spawn_enemy`. Summoned bodies

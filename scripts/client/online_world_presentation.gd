@@ -23,6 +23,7 @@ var _remote_players: Dictionary = {}
 var death_events_applied := 0
 var respawn_events_applied := 0
 var _dead := false
+var _death_screen: DeathPresentation
 var _last_death_id := 0
 var _bound_health := false
 var _bound_skills := false
@@ -32,6 +33,7 @@ func setup(world: LevelSimulation, network_client: NetworkClient, target_hud: Hu
 	simulation = world
 	client = network_client
 	hud = target_hud
+	_death_screen = DeathPresentation.new(hud)
 	if client == null:
 		return
 	client.joined.connect(_on_joined)
@@ -264,16 +266,7 @@ func _on_local_death(event: Dictionary) -> void:
 		local_body.visible = false
 		local_body.set_physics_process(false)
 	var waypoints: Array = event.get("waypoints", [])
-	if hud != null:
-		var focus := Vector3.ZERO
-		if not waypoints.is_empty():
-			var raw: Variant = (waypoints[0] as Dictionary).get("position", [])
-			if raw is Array and (raw as Array).size() == 3:
-				var values: Array = raw
-				focus = Vector3(float(values[0]), float(values[1]), float(values[2]))
-		hud.show_death(waypoints, focus, 70.0)
-	if DisplayServer.get_name() != "headless":
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_death_screen.show(waypoints)
 	print(
 		"CLIENT PLAYER DEATH ",
 		JSON.stringify({
@@ -322,10 +315,7 @@ func _on_local_respawned(event: Dictionary) -> void:
 	if local_body != null:
 		local_body.camera.current = true
 	local_actor_id = actor_id
-	if hud != null:
-		hud.hide_death()
-	if DisplayServer.get_name() != "headless":
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_death_screen.hide()
 	print(
 		"CLIENT PLAYER RESPAWNED ",
 		JSON.stringify({

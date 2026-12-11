@@ -35,8 +35,9 @@ scene:
 | `Shift` | Press: ground or midair dodge with i-frames (2 charges, 4 s each). Hold: sprint after the dodge |
 | `1`–`5` | Equipped weapon's skills (see below) |
 | `I` | Open or close the local equipment screen |
-| `R` | Reload the arena on the death / clear screen |
-| `Esc` | Close the equipment screen, cancel Arrow Storm aiming, or toggle the mouse cursor capture |
+| `R` | Reset the arena or town after a clear |
+| `Enter` / click on the death screen | Respawn: open the waypoint map; click a pin to respawn |
+| `Esc` | Close the waypoint map (back to the death screen, no respawn), close the equipment screen, cancel Arrow Storm aiming, or toggle the mouse cursor capture |
 
 ## Player
 
@@ -496,8 +497,9 @@ grunts hold the middle ring, one grunt holds the inner ring, and the brute holds
 the tower. Ledges between rings are open for drop-downs. Low crates and stone
 blocks (0.8–1.2 m) break sightlines, a few 3 m pillars cut the long lanes, and
 18–20 m boundary cliffs plus an invisible 20 m ceiling keep the fight inside.
-Kill all seven enemies to show **AREA CLEARED**; death shows **YOU DIED**. Neither
-end state pauses the shared simulation. `R` resets the arena in place.
+Kill all seven enemies to show **AREA CLEARED**; death shows **YOU DIED** with a
+Respawn button (see the town's death screen). Neither end state pauses the shared
+simulation. `R` resets the arena in place.
 
 The camera spring arm collides with the generated geometry, so the new tiers do
 not put the camera through floors or cliffs.

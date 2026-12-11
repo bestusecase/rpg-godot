@@ -32,7 +32,8 @@ is dangerous. Any body that falls into the harbour dies, including enemies
 knocked off a pier, so a shove cannot leave the town permanently uncleared. On
 the dedicated server the harbour kill plane kills only the falling player: the
 town and every other player keep simulating, and only that player receives the
-temporary death menu. A fixed seed (`layout_seed`) drives house placement, size,
+temporary death menu (the same red screen, Respawn button, waypoint map, and
+`Esc`/Back behaviour as local play). A fixed seed (`layout_seed`) drives house placement, size,
 and palette, plus tree variation, so the same seed produces the same town.
 
 | Area | Contents |

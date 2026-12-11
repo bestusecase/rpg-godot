@@ -18,6 +18,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/presenter"
+	linuxpkg "github.com/bestusecase/rpg-godot/player-launcher/packaging/linux"
 )
 
 // guiCommand opens the native launcher window. It is a thin Fyne view over the
@@ -100,7 +101,14 @@ type guiView struct {
 }
 
 func (v *guiView) run(ctx context.Context) {
-	v.app = app.NewWithID("fun.ravine.rpg")
+	// GLFW derives the X11 WM_CLASS instance from RESOURCE_NAME, and the
+	// installed desktop entry's StartupWMClass is the same app ID, so the menu
+	// entry, task-bar pin and window group together.
+	if os.Getenv("RESOURCE_NAME") == "" {
+		_ = os.Setenv("RESOURCE_NAME", linuxpkg.AppID)
+	}
+	v.app = app.NewWithID(linuxpkg.AppID)
+	v.app.SetIcon(fyne.NewStaticResource(linuxpkg.AppID+".svg", linuxpkg.IconSVG))
 	v.window = v.app.NewWindow("RPG")
 	v.window.Resize(fyne.NewSize(560, 520))
 	v.window.SetCloseIntercept(func() {

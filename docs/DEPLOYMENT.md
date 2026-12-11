@@ -723,6 +723,15 @@ checks. It does not mutate production by default. The human-observed half is
 recorded in [`acceptance/VPS_ACCEPTANCE.md`](acceptance/VPS_ACCEPTANCE.md); the
 operator procedure is [`RUNBOOK.md`](RUNBOOK.md).
 
+## Player launcher on Linux desktops
+
+Players install the launcher with `packaging/linux/install.sh`; the per-user
+install, upgrade and uninstall behaviour (XDG layout, `--prefix` override,
+menu entry, icon, command link) is documented in
+[`LAUNCHER.md`](LAUNCHER.md#linux-desktop-install). It is separate from the
+server install above: it needs no root and touches only the user's XDG
+directories, or the `--prefix` root.
+
 ## Not exposed
 
 - No public deployment webhook or activation HTTP endpoint.

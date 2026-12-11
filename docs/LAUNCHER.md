@@ -27,6 +27,7 @@ player-launcher (Go)
   internal/release    signed release manifest parsing, ed25519 verification, artifact hashes
   internal/update     signed discovery, verified download, atomic install, rollback
   internal/app        CLI rendering, account/session commands, self-test, `run`, `release`, `update`, `rollback`
+  packaging/linux     Linux desktop identity (app ID, icon), install.sh, desktop entry template
   cmd/player-launcher main entry point
   cmd/release-tool    CI/operator tool to sign, verify, and inspect release manifests
 ```
@@ -410,6 +411,77 @@ opens the in-game character screen before any character slot is allocated. The
 player lists, creates, selects, deletes, and enters from that screen; the launcher
 only needs to pass the game token. The token never appears in argv, the
 environment, a URL, or a log line.
+
+## Linux desktop install
+
+`packaging/linux/install.sh` turns the launcher into a normal desktop
+application for one user. It needs no root and never writes outside the chosen
+root.
+
+```sh
+# Per-user install under the XDG directories (default).
+./install.sh [--command-link]
+
+# Whole-root override, used by tests and CI: everything lives under <dir>.
+./install.sh --prefix /tmp/launcher-root --command-link
+
+./install.sh --uninstall [--prefix <dir>]
+```
+
+| What | Default (no `--prefix`) | With `--prefix <dir>` |
+| --- | --- | --- |
+| Managed root (launcher, `install.sh`, update state, installed client) | `$XDG_DATA_HOME/rpg-godot/launcher` | `<dir>/share/rpg-godot/launcher` |
+| Menu entry `fun.ravine.rpg.desktop` | `$XDG_DATA_HOME/applications` | `<dir>/share/applications` |
+| Icon `fun.ravine.rpg.svg` | `$XDG_DATA_HOME/icons/hicolor/scalable/apps` | `<dir>/share/icons/hicolor/scalable/apps` |
+| Command link `player-launcher` (only with `--command-link`) | `~/.local/bin` | `<dir>/bin` |
+
+`$XDG_DATA_HOME` defaults to `~/.local/share`. `--prefix` replaces the whole
+root, so the layout is identical and `--prefix` is the single mechanism that
+tests and CI use; the XDG defaults are covered by the installer's own tests.
+
+The menu entry carries `Name`, `Comment`, an absolute quoted `Exec` (`... gui`)
+and `TryExec`, `Icon=fun.ravine.rpg`, `Terminal=false`,
+`Categories=Game;RolePlaying;`, `StartupNotify=true`, and
+`StartupWMClass=fun.ravine.rpg`. The class matches the Fyne application ID
+(`linuxpkg.AppID`): the window sets it as the Wayland app id and, on X11, as the
+`WM_CLASS` instance through `RESOURCE_NAME`, so the window groups under the
+menu entry and a task-bar pin. The entry is validated with
+`desktop-file-validate` when available.
+
+The icon is one committed SVG, `packaging/linux/fun.ravine.rpg.svg`. The window
+embeds that same file (`linuxpkg.IconSVG`), and the installer copies it into the
+hicolor theme as a scalable icon, so every size from the 48 px task bar to 256
+px uses the same artwork.
+
+**Install and upgrade.** Running the installer again is safe. The launcher is
+replaced through a temporary file and a rename, the menu entry is rewritten to
+the same name and the same absolute `Exec`, and the managed root's update state
+(`.rpg-update`) and installed client are kept. A reinstall or upgrade therefore
+keeps the executable path, the menu entry, and a task-bar pin. The installer
+prints whether it installed fresh, was already current, or upgraded. After the
+install it refreshes the desktop database (`update-desktop-database`) and icon
+cache (`gtk-update-icon-cache`) when those tools exist; a failure is only a
+note.
+
+**Errors.** An unwritable root fails before any file is written, naming the
+directory and suggesting `--prefix`. An existing file at the command-link path
+that is not this launcher is never replaced. A missing launcher, template or
+icon beside `install.sh` is reported by name.
+
+**Uninstall.** `install.sh --uninstall` (also installed as
+`<managed root>/install.sh`, and printed after every install) removes the
+launcher, the managed root (installed client, update state, retained previous
+build), the menu entry, the icon, and the command link when it points at this
+launcher, then refreshes the desktop database and icon cache. It leaves game
+saves and settings, the session file, and any file it did not install. A managed
+root without the installer's marker file is left alone. It does not touch the OS
+credential store; run `player-launcher credential forget` (or sign out in the
+window) first to delete a remembered password. Keep your own files out of the
+managed root: uninstall deletes it.
+
+After a self-update the launcher keeps working from the same managed path:
+`player-launcher update` replaces the entry file in place, so the menu entry and
+pin stay valid.
 
 ## Running the launcher
 

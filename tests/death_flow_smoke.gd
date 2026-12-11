@@ -182,7 +182,7 @@ func _test_temporary_death(
 	# The character, roster slot, and lease all survive.
 	_check(not store.get_character(AYLA).is_empty(), "death keeps the living character in the roster")
 	_check(store.is_online(ACCOUNT_A), "death keeps the character's online lease")
-	_check(server._sessions.size() == 2, "death keeps the dying connection admitted")
+	_check(server.get_player_count() == 2, "death keeps the dying connection admitted")
 	var saved: Dictionary = store.get_character(AYLA).get("state", {})
 	_check(float(saved.get("health", 0.0)) > 0.0, "the saved state never records a dead body")
 

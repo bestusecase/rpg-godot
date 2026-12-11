@@ -43,6 +43,17 @@ func setup(world: LevelSimulation, network_client: NetworkClient, target_hud: Hu
 	client.content_applied.connect(_on_content_applied)
 
 
+## Replicated enemy count with a live presentation body. Read-only view for
+## tests and diagnostics; presentation ownership stays here.
+func enemy_presentation_count() -> int:
+	return _enemies.size()
+
+
+## Remote player bodies. Read-only view for tests and diagnostics.
+func remote_player_bodies() -> Array:
+	return _remote_players.values()
+
+
 func _process(_delta: float) -> void:
 	if client == null or simulation == null:
 		return

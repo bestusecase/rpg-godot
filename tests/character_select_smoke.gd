@@ -40,34 +40,36 @@ func _run() -> void:
 
 	_check(screen.visible, "the character screen is shown for an authenticated lobby")
 
-	screen._on_lobby_state({
+	screen.apply_lobby_state({
 		"ok": true, "characters": [], "limit": 3, "selected_id": 0,
 	})
 	await _wait(0.05)
-	_check(screen._cards_row.get_child_count() == 3, "an empty roster offers three creation slots")
+	var empty := screen.snapshot()
+	_check(empty.card_count == 3, "an empty roster offers three creation slots")
 	_check(
-		screen._status.text.contains("no characters"),
+		String(empty.status).contains("no characters"),
 		"an empty roster prompts character creation"
 	)
 
-	screen._on_lobby_state({
+	screen.apply_lobby_state({
 		"ok": true,
 		"characters": [{"id": 101, "name": "Ayla", "body_color": "#aabbcc"}],
 		"limit": 3,
 		"selected_id": 101,
 	})
 	await _wait(0.05)
-	_check(screen._cards_row.get_child_count() == 3, "one character leaves two creation slots")
+	var partial := screen.snapshot()
+	_check(partial.card_count == 3, "one character leaves two creation slots")
 	_check(
-		_find_label(screen._cards_row, "SELECTED") != null,
+		"SELECTED" in partial.card_labels,
 		"the saved selection is marked on its card"
 	)
 	_check(
-		_find_label(screen._cards_row, "Ayla") != null,
+		"Ayla" in partial.card_labels,
 		"the card shows the character name"
 	)
 
-	screen._on_lobby_state({
+	screen.apply_lobby_state({
 		"ok": true,
 		"characters": [
 			{"id": 101, "name": "Ayla", "body_color": "#aabbcc"},
@@ -78,70 +80,64 @@ func _run() -> void:
 		"selected_id": 102,
 	})
 	await _wait(0.05)
-	_check(screen._cards_row.get_child_count() == 3, "a full roster renders three cards")
+	var full := screen.snapshot()
+	_check(full.card_count == 3, "a full roster renders three cards")
 	_check(
-		screen._status.text.contains("Roster full"),
+		String(full.status).contains("Roster full"),
 		"a full roster explains the three-character limit"
 	)
 
 	# Creating error appears inline on the form, not as a crash or a toast.
-	screen._on_lobby_state({
+	screen.apply_lobby_state({
 		"ok": true,
 		"characters": [{"id": 101, "name": "Ayla", "body_color": "#aabbcc"}],
 		"limit": 3,
 		"selected_id": 101,
 	})
 	await _wait(0.05)
-	screen._open_form()
-	screen._name_edit.text = "Ayla"
-	screen._on_lobby_state({
+	screen.open_create_form()
+	screen.set_create_name("Ayla")
+	screen.apply_lobby_state({
 		"ok": false, "code": "duplicate_character_name", "message": "duplicate",
 		"characters": [], "limit": 3, "selected_id": 0,
 	})
 	await _wait(0.05)
-	_check(screen._form_panel.visible, "a create error keeps the form open")
+	var create_error := screen.snapshot()
+	_check(bool(create_error.create_form_visible), "a create error keeps the form open")
 	_check(
-		screen._form_status.text.contains("already in use"),
+		String(create_error.create_form_status).contains("already in use"),
 		"a duplicate name is explained inline"
 	)
-	screen._close_form()
+	screen.close_create_form()
 
 	# Typed-name deletion requires the exact name before the request is sent.
-	screen._open_delete(102)
-	_check(screen._delete_panel.visible, "Delete opens the typed-name confirmation")
-	screen._on_lobby_state({
+	screen.open_delete(102)
+	var delete_open := screen.snapshot()
+	_check(bool(delete_open.delete_form_visible), "Delete opens the typed-name confirmation")
+	screen.apply_lobby_state({
 		"ok": false, "code": "character_name_mismatch", "message": "mismatch",
 		"characters": [], "limit": 3, "selected_id": 0,
 	})
 	await _wait(0.05)
+	var delete_error := screen.snapshot()
 	_check(
-		screen._delete_status.text.contains("does not match"),
+		String(delete_error.delete_form_status).contains("does not match"),
 		"a wrong typed name is explained inline"
 	)
-	screen._delete_panel.visible = false
+	screen.close_delete_form()
 
 	screen.quit_requested.emit()
 	_check(quit_seen, "Quit reaches the process owner")
 
 	screen.show_connecting()
-	_check(screen._status.text.contains("Connecting"), "the connecting state is visible")
+	_check(String(screen.snapshot().status).contains("Connecting"), "the connecting state is visible")
 	screen.show_server_full()
-	_check(screen._status.text.contains("full"), "the server-full state explains the wait")
+	_check(String(screen.snapshot().status).contains("full"), "the server-full state explains the wait")
 	screen.show_session_expired()
-	_check(screen._status.text.contains("expired"), "the session-expired state sends the player back")
+	_check(String(screen.snapshot().status).contains("expired"), "the session-expired state sends the player back")
 
 	screen.queue_free()
 	await _wait(0.05)
-
-
-func _find_label(node: Node, text: String) -> Label:
-	if node is Label and (node as Label).text == text:
-		return node
-	for child in node.get_children():
-		var found := _find_label(child, text)
-		if found != null:
-			return found
-	return null
 
 
 func _wait(seconds: float) -> void:

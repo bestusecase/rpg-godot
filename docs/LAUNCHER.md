@@ -276,6 +276,14 @@ environment, a URL, or a log line.
 cd player-launcher
 go build -o player-launcher ./cmd/player-launcher
 
+# Native launcher window. Fyne needs cgo plus the platform X11/OpenGL
+# development packages; the headless CLI does not.
+go build -tags fyne -o player-launcher-gui ./cmd/player-launcher
+./player-launcher-gui gui \
+  --auth-url https://portal.ravine.fun \
+  --game-url wss://game.ravine.fun \
+  --client /path/to/installed/RpgGodot
+
 # Real Godot, offline mode, from a checkout. The launcher starts the local
 # auth/portal service and the authoritative Godot server first.
 ./player-launcher run \
@@ -298,6 +306,11 @@ go build -o player-launcher ./cmd/player-launcher
 `run` uses `--godot godot` by default, so a Godot binary on `PATH` works too.
 `--connect` is required in online mode and rejected in offline mode, where the
 launcher chooses its own loopback URL.
+`gui` opens the Fyne window over the same presenter: sign in, watch the signed
+release check and progress, press Play, and return to Ready when the game exits.
+The presenter is display-free and covered by fake-port tests; the window is a
+thin view. Manifest `endpoints.portal` and `endpoints.game` are the signed
+addresses production builds use, so no player types a server URL.
 `run --mode online` fails with a clear `login required` message when there is no
 saved session, the local expiry has passed, or the service rejects the saved
 session; it never falls back to starting the game without authentication.

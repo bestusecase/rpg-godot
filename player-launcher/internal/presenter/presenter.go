@@ -65,6 +65,10 @@ type Ports struct {
 	// Launch starts the installed game client with a short-lived handoff token
 	// and the signed game endpoint. It returns when the child exits.
 	Launch func(ctx context.Context, sessionToken, endpoint, clientPath string, onProgress func()) error
+	// OnGameStarted and OnGameExited let a window hide and reappear around the
+	// child process. They are optional.
+	OnGameStarted func()
+	OnGameExited  func()
 	// GameEndpoint is the signed wss:// address.
 	GameEndpoint string
 	// ClientPath is the installed client binary.
@@ -203,11 +207,17 @@ func (p *Presenter) Play(ctx context.Context) error {
 		clientPath, _ = p.ports.ClientPath()
 	}
 	done := make(chan struct{})
+	if p.ports.OnGameStarted != nil {
+		p.ports.OnGameStarted()
+	}
 	go func() {
 		_ = p.ports.Launch(ctx, token, p.ports.GameEndpoint, clientPath, func() {})
 		close(done)
 	}()
 	<-done
+	if p.ports.OnGameExited != nil {
+		p.ports.OnGameExited()
+	}
 	p.finishGame()
 	p.RetryUpdate(ctx)
 	return nil

@@ -46,6 +46,13 @@ exposing a backend.
    `/usr/local/bin/portal`, `/usr/local/bin/rpg-godot-server`,
    `/usr/local/bin/data-deploy`, `/usr/local/bin/ops`, and
    `/usr/local/bin/godot`.
+
+   `ops` and `data-deploy` are operator tools built from this repository; the
+   signed release covers the game server, clients, and launcher, not these
+   binaries. Rebuild and reinstall them from the same revision whenever their
+   packages (`services/ops`, `services/observability`, `services/data-deploy`)
+   change. A code deploy only installs the server and portal, so an operator
+   fix in `ops` does not reach the host by deploying a new tag.
 4. **The project** at `/srv/rpg-godot`, readable by the `rpg-godot` user. The
    installer creates a writable `/srv/rpg-godot/.godot` for Godot's import
    cache when running from a checkout. The exported dedicated server embeds its

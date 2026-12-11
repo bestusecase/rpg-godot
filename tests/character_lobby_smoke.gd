@@ -98,6 +98,17 @@ func _run() -> void:
 	var new_id := int(created.get("selected_id", 0))
 	_check(new_id > 0 and new_id != AYLA and new_id != BRAN, "creation selects the new character")
 
+	# The in-memory store applies the one shared rule set; the auth character
+	# service stays the authoritative validator for real accounts.
+	for bad_name in ["Ay", "A".repeat(17), "Ayla!", "Ay\tla"]:
+		_check(not CharacterStore.is_valid_character_name(bad_name), "'%s' is not a valid name" % bad_name.c_escape())
+	for good_name in ["Ayla", "O'Neil-3", "  Cyra  ", "A".repeat(16)]:
+		_check(CharacterStore.is_valid_character_name(good_name), "'%s' is a valid name" % good_name)
+	for bad_color in ["", "red", "#12", "#12345", "#gggggg", "#1234567890"]:
+		_check(not CharacterStore.is_valid_body_color(bad_color), "'%s' is not a valid body colour" % bad_color)
+	for good_color in ["#abc", "#AABBCC", "#aabbccdd"]:
+		_check(CharacterStore.is_valid_body_color(good_color), "'%s' is a valid body colour" % good_color)
+
 	# Duplicate name and the full roster are refused inline with stable codes.
 	before = states.size()
 	client.request_lobby_create("ayla", "#112233")

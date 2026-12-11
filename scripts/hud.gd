@@ -2,8 +2,8 @@ class_name Hud
 extends CanvasLayer
 
 ## Minimal testing HUD: player health, a five-slot skill hotbar, centre
-## reticle, and the death/clear overlay. Built in code so it is easy to
-## replace later.
+## reticle, the temporary-death map, the run-end overlay, and the pre-entry
+## status screen. Built in code so it is easy to replace later.
 
 const SLOT_SIZE := 64.0
 const SLOT_GAP := 8.0

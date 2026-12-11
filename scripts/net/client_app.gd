@@ -1,9 +1,9 @@
 extends Node
 
-## Minimal playable online-client shell. It connects to the WSS server, performs
-## the version handshake, sends 30 Hz input, and tracks snapshots. Gameplay
-## replication and prediction are follow-up tickets; this mode proves the real
-## client process can join a real headless server.
+## Online client shell. It connects to the WSS server, performs the version
+## handshake, opens the character lobby for a launcher handoff, then drives the
+## presentation-only town from replicated state: input at 30 Hz, snapshots,
+## death and respawn screens, and pre-entry rejection screens.
 
 var client: NetworkClient
 var connect_url := ""

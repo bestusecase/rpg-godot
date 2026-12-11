@@ -179,7 +179,9 @@ func _build_form() -> void:
 	name_label.text = "Name"
 	fields.add_child(name_label)
 	_name_edit = LineEdit.new()
-	_name_edit.placeholder_text = "3-16 characters"
+	_name_edit.placeholder_text = "%d-%d characters" % [
+		CharacterStore.NAME_MIN_LENGTH, CharacterStore.NAME_MAX_LENGTH
+	]
 	_name_edit.custom_minimum_size = Vector2(300.0, 38.0)
 	fields.add_child(_name_edit)
 	var colour_label := Label.new()
@@ -445,7 +447,9 @@ func _error_text(code: String, fallback: String) -> String:
 		"duplicate_character_name":
 			return "That name is already in use. Try another."
 		"invalid_character_name":
-			return "Names are 3-16 characters using letters, numbers, spaces, hyphens, and apostrophes."
+			return "Names are %d-%d characters using letters, numbers, spaces, hyphens, and apostrophes." % [
+				CharacterStore.NAME_MIN_LENGTH, CharacterStore.NAME_MAX_LENGTH
+			]
 		"invalid_body_color":
 			return "That body colour is not supported."
 		"character_limit_reached":

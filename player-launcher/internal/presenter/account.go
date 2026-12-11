@@ -19,6 +19,10 @@ const (
 	ScreenSignUp Screen = "sign-up"
 	// ScreenVerify waits for the emailed code or the verification link.
 	ScreenVerify Screen = "verify"
+	// ScreenForgot asks for the address to send a reset code to.
+	ScreenForgot Screen = "forgot-password"
+	// ScreenReset takes the emailed reset code and the new password.
+	ScreenReset Screen = "reset-password"
 	// ScreenMain is the signed-in screen (update state and Play).
 	ScreenMain Screen = "main"
 )
@@ -34,6 +38,8 @@ const (
 	opSignUp
 	opVerify
 	opResend
+	opResetRequest
+	opResetComplete
 )
 
 // ShowSignUp opens the sign-up form.
@@ -47,7 +53,7 @@ func (p *Presenter) ShowSignIn() { p.showScreen(ScreenSignIn, "") }
 func (p *Presenter) ShowVerify(email string) {
 	email = strings.TrimSpace(email)
 	p.mu.Lock()
-	known := p.snapshot.VerifyEmail
+	known := p.snapshot.PendingEmail
 	p.mu.Unlock()
 	if email == "" && known == "" {
 		_ = p.fail("email", "Enter your email address first, then choose Verify email.")
@@ -60,7 +66,7 @@ func (p *Presenter) showScreen(screen Screen, verifyEmail string) {
 	p.mu.Lock()
 	p.screen = screen
 	if verifyEmail != "" {
-		p.snapshot.VerifyEmail = verifyEmail
+		p.snapshot.PendingEmail = verifyEmail
 	}
 	p.snapshot.AccountError, p.snapshot.AccountErrorField, p.snapshot.Notice = "", "", ""
 	p.mu.Unlock()
@@ -70,14 +76,13 @@ func (p *Presenter) showScreen(screen Screen, verifyEmail string) {
 // moves to verification. The password and confirmation are never retained.
 func (p *Presenter) SignUp(ctx context.Context, email, password, confirm, joinCode string) error {
 	email = strings.TrimSpace(email)
-	switch {
-	case !plausibleEmail(email):
+	if !plausibleEmail(email) {
 		return p.fail("email", "Enter a valid email address.")
-	case utf8.RuneCountInString(password) < minPasswordLength:
-		return p.fail("password", fmt.Sprintf("Choose a password of at least %d characters.", minPasswordLength))
-	case password != confirm:
-		return p.fail("confirm", "The two passwords do not match.")
-	case strings.TrimSpace(joinCode) == "":
+	}
+	if field, message := checkNewPassword(password, confirm); field != "" {
+		return p.fail(field, message)
+	}
+	if strings.TrimSpace(joinCode) == "" {
 		return p.fail("join_code", "Enter the invitation code you were given.")
 	}
 	if p.ports.Register == nil {
@@ -90,7 +95,7 @@ func (p *Presenter) SignUp(ctx context.Context, email, password, confirm, joinCo
 	}
 	p.mu.Lock()
 	p.screen = ScreenVerify
-	p.snapshot.VerifyEmail = email
+	p.snapshot.PendingEmail = email
 	p.snapshot.AccountError, p.snapshot.AccountErrorField = "", ""
 	p.snapshot.Notice = emailNotice(email, delayed, true)
 	p.mu.Unlock()
@@ -124,7 +129,7 @@ func (p *Presenter) VerifyCode(ctx context.Context, code string) error {
 // address and password they just chose proves the account is verified.
 func (p *Presenter) ConfirmLinkVerified(ctx context.Context, password string) error {
 	p.mu.Lock()
-	email := p.snapshot.VerifyEmail
+	email := p.snapshot.PendingEmail
 	p.mu.Unlock()
 	if email == "" {
 		return p.fail("", "There is no account waiting for verification.")
@@ -148,7 +153,7 @@ func (p *Presenter) ConfirmLinkVerified(ctx context.Context, password string) er
 // address.
 func (p *Presenter) ResendVerification(ctx context.Context) error {
 	p.mu.Lock()
-	email := p.snapshot.VerifyEmail
+	email := p.snapshot.PendingEmail
 	p.mu.Unlock()
 	if email == "" {
 		return p.fail("", "There is no account waiting for verification.")
@@ -179,6 +184,18 @@ func emailNotice(email string, delayed, registered bool) string {
 	default:
 		return fmt.Sprintf("A new verification email is on its way to %s. Only the newest code works.", email)
 	}
+}
+
+// checkNewPassword validates a chosen password and its confirmation locally. It
+// returns the offending field, or "" when both are acceptable.
+func checkNewPassword(password, confirm string) (field, message string) {
+	if utf8.RuneCountInString(password) < minPasswordLength {
+		return "password", fmt.Sprintf("Choose a password of at least %d characters.", minPasswordLength)
+	}
+	if password != confirm {
+		return "confirm", "The two passwords do not match."
+	}
+	return "", ""
 }
 
 func plausibleEmail(email string) bool {
@@ -214,6 +231,8 @@ func describeAccountError(op accountOperation, err error) (message, field string
 func describeRejection(op accountOperation, serviceMessage string) (message, field string) {
 	lower := strings.ToLower(serviceMessage)
 	switch {
+	case strings.Contains(lower, "reset code"):
+		return "That reset code is invalid or has expired. Request a new one from Forgot password.", "code"
 	case strings.Contains(lower, "join code"):
 		return "That invitation code was not accepted. Check it and try again.", "join_code"
 	case strings.Contains(lower, "email"):
@@ -222,6 +241,9 @@ func describeRejection(op accountOperation, serviceMessage string) (message, fie
 		return "That password is not acceptable: " + serviceMessage + ".", "password"
 	case strings.Contains(lower, "verification code"):
 		return "That verification code is invalid or has expired. Choose Resend for a new one.", "code"
+	}
+	if op == opResetComplete {
+		return "That reset code is invalid or has expired. Request a new one from Forgot password.", "code"
 	}
 	if op == opVerify {
 		return "That verification code is invalid or has expired. Choose Resend for a new one.", "code"

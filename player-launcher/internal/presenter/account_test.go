@@ -76,7 +76,7 @@ func TestSignUpCollectsAllFieldsAndMovesToVerification(t *testing.T) {
 		t.Fatalf("register calls = %v", fake.registerCalls)
 	}
 	got := p.Snapshot()
-	if got.Screen != presenter.ScreenVerify || got.VerifyEmail != "new@example.com" {
+	if got.Screen != presenter.ScreenVerify || got.PendingEmail != "new@example.com" {
 		t.Fatalf("snapshot after sign-up = %+v", got)
 	}
 	if got.AccountError != "" || !strings.Contains(got.Notice, "new@example.com") {
@@ -173,7 +173,7 @@ func TestVerifyByCodeReturnsToSignInWithEmailPrefilled(t *testing.T) {
 		t.Fatalf("verify codes = %q", fake.verifyCodes)
 	}
 	got := p.Snapshot()
-	if got.Screen != presenter.ScreenSignIn || got.VerifyEmail != "new@example.com" {
+	if got.Screen != presenter.ScreenSignIn || got.PendingEmail != "new@example.com" {
 		t.Fatalf("snapshot = %+v", got)
 	}
 	if !strings.Contains(got.Notice, "verified") || got.AccountError != "" {
@@ -294,7 +294,7 @@ func TestBadCredentialsHintAtUnverifiedAccountAndOfferVerification(t *testing.T)
 	}
 	p.ShowVerify("player@example.com")
 	got := p.Snapshot()
-	if got.Screen != presenter.ScreenVerify || got.VerifyEmail != "player@example.com" || got.AccountError != "" {
+	if got.Screen != presenter.ScreenVerify || got.PendingEmail != "player@example.com" || got.AccountError != "" {
 		t.Fatalf("snapshot = %+v", got)
 	}
 	p.ShowSignIn()

@@ -59,12 +59,15 @@ func (p *Presenter) CompletePasswordReset(ctx context.Context, code, newPassword
 	if p.ports.ClearSession != nil {
 		_ = p.ports.ClearSession()
 	}
+	// The remembered password is the old one; drop it before any new sign-in
+	// decides whether to remember the new one.
+	p.forgetCredential(ctx)
 
 	p.mu.Lock()
 	email := p.snapshot.PendingEmail
 	p.mu.Unlock()
 	if email != "" && p.ports.Login != nil {
-		if token, err := p.ports.Login(ctx, email, newPassword); err == nil && p.completeSignIn(email, token) == nil {
+		if token, err := p.ports.Login(ctx, email, newPassword); err == nil && p.finishLogin(ctx, email, newPassword, token) == nil {
 			return nil
 		}
 	}

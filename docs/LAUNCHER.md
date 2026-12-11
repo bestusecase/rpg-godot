@@ -245,6 +245,34 @@ Failures are inline: a malformed address, an invalid, expired, or already used
 code (ask for a new one), a password that is too short or does not match its
 confirmation, a rate limit with the wait time, and an unreachable server.
 
+### Window session and remembered password
+
+The window uses the same private session file and credential store as the CLI.
+
+- **Remember my password on this computer** is a checkbox on the sign-in form,
+  **off by default**. With it on, a successful sign-in stores the email, auth
+  URL, and password through the operating-system credential store (Credential
+  Manager on Windows, Secret Service on Linux) and nowhere else. If the store is
+  unavailable the player stays signed in and sees a warning; there is no
+  plaintext fallback. Signing in with the box off deletes anything stored
+  earlier. **Forget password** (shown while one is stored) deletes it without
+  signing out.
+- **Startup restore.** A saved session that has not expired restores the
+  signed-in screen immediately and is then checked with the service. Only an
+  explicit 401/403 drops it, so a network failure never signs the player out.
+- **Expired or rejected sessions.** An expired or malformed session file, a
+  session the service rejects at startup, and a session the service rejects when
+  Play exchanges it for a game token are all removed. If a remembered password
+  exists the window signs in again silently; otherwise it shows the sign-in
+  screen with "Your session expired", "Your saved session was rejected", or "The
+  server rejected your session". A remembered password the service no longer
+  accepts is deleted and the message says so; one that fails only because the
+  server is unreachable is kept.
+- **Log out** revokes the session, deletes the session file, and deletes the
+  remembered password. A failed revoke call still clears everything local.
+- The session file keeps the expiry the service issued, not a launcher-side
+  guess.
+
 ## Handoff protocol
 
 The launcher never passes a password or token to Godot in `argv` or the

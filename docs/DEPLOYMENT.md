@@ -449,11 +449,12 @@ sudo systemd-run --wait --pipe --unit=rpg-godot-restore-drill \
 
 It downloads the newest object (or `--backup-from <name>`), authenticates
 before writing any plaintext, restores into a scratch directory, opens it
-read-only, and verifies integrity, accounts, living characters, the dead
-archive, town state (`world_state`), content versions, the active content
-version, schema version, hash, and size against the encrypted manifest. It
-prints `scratch_restore: true` and the observed counts, then removes the
-scratch database. Any mismatch prints both values and exits nonzero.
+read-only, and verifies integrity, accounts, living characters, the dormant
+`dead_characters` count, town state (`world_state`), content versions, the
+active content version, schema version, hash, and size against the encrypted
+manifest. It prints `scratch_restore: true` and the observed counts, then
+removes the scratch database. Any mismatch prints both values and exits
+nonzero.
 
 #### Daily cron alternative
 
@@ -555,13 +556,13 @@ sudo -u rpg-godot /usr/local/bin/ops admin account delete player@example.com \
 
 Deletion removes living characters, selections, online leases, sessions, game
 handoff tokens, email/reset tokens, and private character-audit rows. It
-**retains** public `dead_characters` rows because they contain only a display
-name and death time, never an email or account id. It also retains the admin
-audit row. The raw reset code exists only in the operator's `0600` file and is
+**retains** the dormant historical `dead_characters` rows (display name and
+death time only, never an email or account id); nothing writes them any more.
+It also retains the admin audit row. The raw reset code exists only in the operator's `0600` file and is
 never printed, logged, or written to the audit row. There is deliberately no
 self-service account-deletion endpoint.
 
-#### Town reset and archive inspection
+#### Town reset and dormant-row inspection
 
 ```sh
 # Refuses if a player is connected or the player count is unknown.
@@ -575,6 +576,9 @@ sudo -u rpg-godot /usr/local/bin/ops admin archive show Ayla \
 sudo -u rpg-godot /usr/local/bin/ops admin audit list \
   --actor owner@example.com --config /etc/rpg-godot/ops.json
 ```
+
+`admin archive list`/`show` are read-only operator views of the dormant
+historical `dead_characters` rows; the game does not add new ones.
 
 `town reset` deletes `world_state.town_timeline`; the game server rebuilds the
 default town on the next load. Restart `rpg-godot-server` after the reset if it

@@ -666,6 +666,35 @@ at once on Quit. The shared rule also covers an expired player session
 (`net.lobby_exit`) scripts expired, logged-out, and reset lobbies against a real
 server on a fake clock.
 
+## Online enemy presentation
+
+The server owns every enemy: its AI, action timeline (`windup`, `active`,
+`recover`, `stun`, `carried`, `dead`, plus `chase`/`idle`/`return`), cooldowns,
+damage, health, and death. Each enemy actor record carries the stable lowercase
+`state` name, `health`, `max_health`, and `alive`; the reliable `swing`, `damage`,
+and `death` combat events and the actor `death` event mark the instants.
+
+The client never decides any of that. `OnlineWorldPresentation` spawns a
+physics-less copy of the shared enemy body per replicated enemy and presents the
+replicated state once per change:
+
+| Replicated state | Presented |
+| --- | --- |
+| `windup` | amber telegraph on body and weapon, weapon raised over the content `windup_time` |
+| `active` | telegraph off, weapon swing (a `swing` event restarts the same swing) |
+| `recover` | no telegraph; a snapshot that skipped `active` still swings on the way in |
+| `stun` | stun tint, weapon at rest |
+| `dead` / `death` event | death look, health bar hidden, body removed after the death tween |
+| other | no telegraph, body colour reset |
+
+Health follows the snapshot and `damage` events flash the body. A live content
+activation (`content_applied`, published before the next snapshot) swaps the
+presentation world's registry and rebinds every enemy body to the new tunables,
+keeping its health ratio. Geometry stays deploy-only. `tests/online_world_smoke`
+drives a server enemy through each state and asserts what the client shows; the
+`enemy_can_be_fought` probe in `net.wss_process_harness` walks to a real enemy
+over WSS, hits it, and checks the server's damage and an enemy's windup.
+
 ## Pre-entry rejection screens
 
 Every stable pre-entry rejection becomes a recoverable in-game screen (the HUD

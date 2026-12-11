@@ -84,6 +84,8 @@ func _run() -> void:
 			await _run_content()
 		"late-join":
 			await _run_actors(true)
+		"fight":
+			await _run_fight()
 		_:
 			_check(false, "known probe scenario (got '%s')" % scenario)
 
@@ -346,6 +348,111 @@ func _run_actors(require_existing_player := false) -> void:
 	_check(int(interpolation.get("delay_ms", 0)) == 100, "interpolation delay defaults to 100 ms")
 	_check(_wire_clean(world_state), "world state wire payload has no node identity")
 	_check(_wire_clean(client.latest_snapshot), "snapshot wire payload has no node identity")
+
+
+## Fights a real enemy over WSS: walk toward the nearest enemy (switching to the
+## next when a wall stops the walk), swing at it, and prove from replicated state
+## alone that the server applied damage to an enemy and that an enemy fought back
+## with a windup telegraph.
+func _run_fight() -> void:
+	await _connect()
+	await _wait_until(func() -> bool: return joined_flag or not rejection_code.is_empty(), overall_timeout)
+	_check(joined_flag, "fight probe joins")
+	if not joined_flag:
+		return
+	var own_actor := int(welcome.get("actor_id", -1))
+	await _wait_until(
+		func() -> bool: return client.snapshots_applied >= 2 and not _enemy_ids().is_empty(),
+		overall_timeout
+	)
+	_check(not _enemy_ids().is_empty(), "the world holds an enemy to fight")
+	if _enemy_ids().is_empty():
+		return
+	var ctx := {
+		"presses": 0, "target": _nearest_enemy(own_actor, []),
+		"tried": [], "anchor": Vector3.ZERO, "anchor_ms": Time.get_ticks_msec(),
+	}
+	client.set_command_source(func() -> Dictionary:
+		return _fight_command(own_actor, ctx)
+	)
+	var saw_windup := false
+	var damaged := -1
+	var deadline := Time.get_ticks_msec() + int(maxf(hold_seconds, 10.0) * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		if client.awaiting_respawn:
+			client.request_respawn("")
+		for actor_id in _enemy_ids():
+			if client.get_actor(actor_id).state == "windup":
+				saw_windup = true
+		damaged = int(client.combat.last_damage.get("target", -1))
+		if client.combat.damage_events_applied > 0 and damaged != own_actor and saw_windup:
+			break
+		await get_tree().create_timer(WAIT_STEP).timeout
+	client.set_command_source(Callable())
+	_check(client.combat.damage_events_applied > 0, "the server reported a damage event to the fighter")
+	var is_hurt_enemy := func() -> bool:
+		var victim := client.get_actor(damaged)
+		return victim != null and victim.kind == NetProtocol.ACTOR_KIND_ENEMY \
+			and (not victim.alive or victim.health < victim.max_health)
+	await _wait_until(is_hurt_enemy, 2.0)
+	_check(is_hurt_enemy.call(), "the fought enemy lost health on the server")
+	_check(saw_windup, "an enemy showed a windup telegraph during the fight")
+
+
+func _enemy_ids() -> Array[int]:
+	var ids: Array[int] = []
+	for actor_id in client.get_actor_ids():
+		var actor := client.get_actor(actor_id)
+		if actor != null and actor.kind == NetProtocol.ACTOR_KIND_ENEMY and actor.alive:
+			ids.append(actor_id)
+	return ids
+
+
+func _nearest_enemy(own_actor: int, excluded: Array) -> int:
+	var me := client.get_actor(own_actor)
+	var best := -1
+	var best_distance := INF
+	for actor_id in _enemy_ids():
+		if excluded.has(actor_id):
+			continue
+		var distance := client.get_actor(actor_id).position.distance_to(me.position)
+		if distance < best_distance:
+			best_distance = distance
+			best = actor_id
+	return best
+
+
+## Faces the target, walks until in reach, then taps the attack button (the
+## server swings on a press edge, so it alternates). A walk that makes no
+## progress for two seconds moves on to the next-nearest enemy.
+func _fight_command(own_actor: int, ctx: Dictionary) -> Dictionary:
+	var idle := {"move": Vector2.ZERO, "look": Vector2.ZERO, "buttons": 0}
+	var me := client.get_actor(own_actor)
+	var enemy := client.get_actor(int(ctx["target"]))
+	if me == null or client.awaiting_respawn:
+		return idle
+	var position: Vector3 = client.get_prediction_state().get("position", me.position)
+	if enemy == null or not enemy.alive:
+		ctx["target"] = _nearest_enemy(own_actor, ctx["tried"])
+		return idle
+	var now := Time.get_ticks_msec()
+	if position.distance_to(ctx["anchor"]) > 0.6:
+		ctx["anchor"] = position
+		ctx["anchor_ms"] = now
+	elif now - int(ctx["anchor_ms"]) > 2000:
+		ctx["tried"].append(int(ctx["target"]))
+		ctx["target"] = _nearest_enemy(own_actor, ctx["tried"])
+		ctx["anchor_ms"] = now
+		return idle
+	var offset := enemy.position - position
+	offset.y = 0.0
+	var yaw := atan2(-offset.x, -offset.z)
+	if offset.length() > 2.0:
+		return {"move": Vector2(0.0, 1.0), "look": Vector2(yaw, 0.0), "buttons": 0}
+	ctx["anchor_ms"] = now
+	ctx["presses"] = int(ctx["presses"]) + 1
+	var buttons: int = NetProtocol.INPUT_BUTTON_ATTACK if int(ctx["presses"]) % 2 == 0 else 0
+	return {"move": Vector2.ZERO, "look": Vector2(yaw, 0.0), "buttons": buttons}
 
 
 func _snapshot_has_actor(records: Array, actor_id: int) -> bool:

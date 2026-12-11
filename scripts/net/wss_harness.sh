@@ -205,6 +205,10 @@ else
 fi
 LATE_HOLD_PID=""
 
+# A real enemy can be fought over WSS: the probe walks to the nearest enemy,
+# swings, and checks the server's damage and the enemy's windup telegraph.
+run_probe "enemy_can_be_fought" --probe=fight --hold-seconds=25 || true
+
 run_probe "handshake_timeout" --probe=timeout || true
 run_probe "message_size_limit" --probe=oversize || true
 run_probe "input_rate_limit" --probe=input-rate || true

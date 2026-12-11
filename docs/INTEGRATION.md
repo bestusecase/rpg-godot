@@ -80,7 +80,7 @@ The manifest is `scripts/integration/scenarios.txt`. Each line is
 
 | Scenario | Covers |
 | --- | --- |
-| `net.wss_process_harness` | Real dedicated-server process and four scripted Godot client processes over TLS/WSS: join, actor world state, version rejection, handshake/message/input limits, four active characters, fifth rejection, sustained 30 Hz input, reconnect grace, rejoin, client mode, two-client content reload |
+| `net.wss_process_harness` | Real dedicated-server process and four scripted Godot client processes over TLS/WSS: join, actor world state, version rejection, handshake/message/input limits, four active characters, fifth rejection, sustained 30 Hz input, a scripted client fighting a real enemy (damage and windup telegraph), reconnect grace, rejoin, client mode, two-client content reload |
 | `net.prediction_movement_authority` | Client prediction and reconciliation against authoritative movement, with transport delay/duplicate/reorder shaping |
 | `net.shared_combat_targeting` | Two real clients, shared melee health/death, first-attacker claim, deterministic acquisition, LOS grace/retarget/leash, no friendly fire, offline bodies ignored |
 | `net.projectile_authority` | Server-owned arrows, cover, first hit, shared projectile state |

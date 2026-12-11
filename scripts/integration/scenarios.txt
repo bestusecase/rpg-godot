@@ -18,7 +18,7 @@
 #
 # --- Netcode: real server + scripted clients ---------------------------------
 
-net	net.wss_process_harness	240s	.	./scripts/net/wss_harness.sh	Real headless WSS server with four scripted clients; join, actors, rate limits, reconnect, content reload
+net	net.wss_process_harness	240s	.	./scripts/net/wss_harness.sh	Real headless WSS server with four scripted clients; join, actors, fighting a real enemy, rate limits, reconnect, content reload
 net	net.prediction_movement_authority	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/movement_authority_smoke.tscn	Client prediction reconciles with authoritative movement and latency shaping
 net	net.shared_combat_targeting	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/shared_melee_smoke.tscn	Shared melee, first-attacker claim, LOS retarget, no friendly fire
 net	net.projectile_authority	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/projectile_smoke.tscn	Server-owned arrows, cover, first hit, and shared projectile state

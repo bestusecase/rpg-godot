@@ -598,6 +598,30 @@ static func character_saved(
 	return reply
 
 
+## Reliable lobby roster snapshot. The client renders cards from this and only
+## echoes stable character IDs; the lobby token never appears on the wire.
+static func lobby_state(
+	ok: bool,
+	characters: Array = [],
+	limit: int = 0,
+	selected_id: int = 0,
+	code: String = "",
+	message: String = ""
+) -> Dictionary:
+	var reply := {
+		"t": "lobby_state",
+		"ch": CHANNEL_RELIABLE,
+		"ok": ok,
+		"characters": characters.duplicate(true),
+		"limit": int(limit),
+		"selected_id": int(selected_id),
+	}
+	if not ok:
+		reply["code"] = code
+		reply["message"] = message
+	return reply
+
+
 ## Reliable result of a character switch. On success the message carries the new
 ## stable actor and the durable identity; the server follows it with a full
 ## world state so the client rebuilds its actor set without guessing.

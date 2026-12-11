@@ -263,9 +263,11 @@ unused game tokens, while session expiry does not interrupt a token that was
 already issued to an active game.
 
 The online client waits for that bootstrap to finish and forwards the game token
-in its WebSocket `hello` (`game_token`, plus an optional `character_id`). The
-dedicated server consumes it through the auth service's `/api/v1/game/enter`
-before allocating a character slot. The token never appears in argv, the
+in its WebSocket `hello` (`game_token`, `lobby: true`, plus no preselected
+character). The dedicated server exchanges it for a server-side lobby token and
+opens the in-game character screen before any character slot is allocated. The
+player lists, creates, selects, deletes, and enters from that screen; the launcher
+only needs to pass the game token. The token never appears in argv, the
 environment, a URL, or a log line.
 
 ## Running the launcher
@@ -438,8 +440,9 @@ The check only discovers and verifies a signed manifest; it never installs until
 the player runs `update`. The parsed rejection is restricted to version metadata,
 so a password, session token, game token, reconnect capability, or arbitrary
 server field can never appear in the launcher's explanation, arguments, logs, or
-diagnostics. A compatible client receives a normal `welcome` and continues to
-character selection without any extra prompt.
+diagnostics. A compatible client receives the lobby welcome and opens the
+in-game character screen; the player enters the town after selecting or
+creating a character.
 
 ## Self-update and rollback
 

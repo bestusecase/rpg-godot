@@ -50,6 +50,9 @@ func writeCLIUpdateRelease(t *testing.T) cliUpdateRelease {
 		Compatibility: release.Compatibility{
 			MinLauncher: "0.2.0", Protocol: 1, ContentSchema: 1,
 		},
+		Endpoints: release.Endpoints{
+			Portal: "https://portal.ravine.fun", Game: "wss://game.ravine.fun",
+		},
 		Artifacts: []release.Artifact{{
 			Name: launcherName, Kind: "launcher", Platform: runtime.GOOS, Arch: runtime.GOARCH,
 			Size: int64(len(launcherBytes)), SHA256: digest,

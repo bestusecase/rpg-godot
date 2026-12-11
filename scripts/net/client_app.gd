@@ -11,6 +11,7 @@ var rejected := false
 var hud: Hud
 var world: LevelSimulation
 var world_presentation: OnlineWorldPresentation
+var character_select: CharacterSelect
 var projectile_presentation: ClientProjectilePresentation
 var storm_presentation: ClientStormPresentation
 ## One automatic resume attempt per process, using the ephemeral token from the
@@ -84,11 +85,18 @@ func _ready() -> void:
 	if handoff != null:
 		game_token = str(handoff.game_token)
 		character_id = int(handoff.requested_character_id())
+	var use_lobby := not game_token.is_empty()
+	character_select = CharacterSelect.new()
+	add_child(character_select)
+	character_select.setup(client)
+	character_select.quit_requested.connect(_on_status_quit)
+	character_select.visible = use_lobby
 	var error := client.connect_to(connect_url, {
 		"allow_unsafe_tls": _has_flag("--tls-unsafe"),
 		"name": client.client_name,
 		"game_token": game_token,
 		"character_id": character_id,
+		"lobby": use_lobby,
 	})
 	if error != OK:
 		printerr("CLIENT CONFIG FAIL: ", error_string(error))

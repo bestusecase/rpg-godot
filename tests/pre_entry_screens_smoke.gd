@@ -205,7 +205,7 @@ func _client_shell_against_a_server() -> void:
 
 	# Incompatibility exits for the launcher without a screen.
 	app = _new_shell("ws://127.0.0.1:%d" % closed_port)
-	app._on_rejected("incompatible_build", "this client build is not compatible")
+	app.receive_rejection("incompatible_build", "this client build is not compatible")
 	_check(exit_codes == [1], "incompatibility exits with the update code")
 	_check(not app.hud.is_status_visible(), "incompatibility shows no recoverable screen")
 	app.queue_free()

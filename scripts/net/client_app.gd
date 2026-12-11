@@ -189,6 +189,11 @@ func _on_prediction_updated(_state: Dictionary) -> void:
 	pass
 
 
+## Scenario seam: deliver a server rejection as the network client would.
+func receive_rejection(code: String, message: String) -> void:
+	_on_rejected(code, message)
+
+
 func _on_rejected(code: String, message: String) -> void:
 	rejected = true
 	# The launcher parses this one structured line to explain an update-required

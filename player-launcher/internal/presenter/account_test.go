@@ -313,3 +313,12 @@ func TestMissingAccountPortsReportStableErrors(t *testing.T) {
 		t.Fatal("unconfigured sign-up showed no error")
 	}
 }
+
+func TestShowVerifyWithoutAnAddressAsksForOneInline(t *testing.T) {
+	p := presenter.New((&accountFake{}).ports())
+	p.ShowVerify("  ")
+	got := p.Snapshot()
+	if got.Screen != presenter.ScreenSignIn || got.AccountErrorField != "email" || got.AccountError == "" {
+		t.Fatalf("snapshot = %+v", got)
+	}
+}

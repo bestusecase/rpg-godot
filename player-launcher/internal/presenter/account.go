@@ -44,7 +44,17 @@ func (p *Presenter) ShowSignIn() { p.showScreen(ScreenSignIn, "") }
 
 // ShowVerify opens verification for an address that registered earlier, such
 // as when sign-in reports an unverified account.
-func (p *Presenter) ShowVerify(email string) { p.showScreen(ScreenVerify, strings.TrimSpace(email)) }
+func (p *Presenter) ShowVerify(email string) {
+	email = strings.TrimSpace(email)
+	p.mu.Lock()
+	known := p.snapshot.VerifyEmail
+	p.mu.Unlock()
+	if email == "" && known == "" {
+		_ = p.fail("email", "Enter your email address first, then choose Verify email.")
+		return
+	}
+	p.showScreen(ScreenVerify, email)
+}
 
 func (p *Presenter) showScreen(screen Screen, verifyEmail string) {
 	p.mu.Lock()

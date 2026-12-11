@@ -139,7 +139,7 @@ jobs:
           # The signed manifest names the package, and the package really is the
           # window build at the signed launcher's version.
           grep -q "\"name\": *\"$package\"" "$dir/out/release-manifest.json"
-          scripts/release/check-linux-package.sh "$dir/artifacts/$package" --version "$launcher_version"
+          ../scripts/release/check-linux-package.sh "$dir/artifacts/$package" --version "$launcher_version"
 
   build-linux:
     if: github.event_name != 'pull_request'

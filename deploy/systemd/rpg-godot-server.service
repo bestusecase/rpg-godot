@@ -17,8 +17,10 @@ Environment=HOME=/var/lib/rpg-godot-server
 Environment=XDG_DATA_HOME=/var/lib/rpg-godot-server/.local/share
 Environment=XDG_CACHE_HOME=/var/lib/rpg-godot-server/.cache
 ExecStartPre=/usr/bin/test -r /etc/rpg-godot/server.env
-ExecStart=/usr/local/bin/rpg-godot-server --headless \
-  --path ${RPG_GODOT_PROJECT_DIR} \
+# The exported server embeds its PCK, so it must not be given --path. stdbuf
+# keeps content-sync and event lines visible in the journal immediately instead
+# of waiting for a block buffer to fill.
+ExecStart=/usr/bin/stdbuf -oL -eL /usr/local/bin/rpg-godot-server --headless \
   -- \
   --server \
   --bind=127.0.0.1 \

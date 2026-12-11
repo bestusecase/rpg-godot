@@ -607,10 +607,9 @@ protocol, and content version. A migration or health failure restores the
 previous binaries and database snapshot and verifies the previous identity.
 
 The orchestrator installs the server and auth binaries; it does not update the
-`/srv/rpg-godot` checkout. Keep that read-only project directory at the same
-release revision as the binaries (the units pass `--path`), and do not rely on
-the deploy to run `git pull`. The installer gives the checkout group-readable
-ownership; do not make it writable by the service users.
+`/srv/rpg-godot` checkout. The exported server embeds its PCK and does not read
+that checkout at runtime, so a checkout left behind is harmless but should not
+be relied on. Do not make the checkout writable by the service users.
 
 Exit codes:
 

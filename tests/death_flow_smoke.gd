@@ -258,10 +258,10 @@ func _arm_pre_death_state(body: PlayerCharacter) -> void:
 	_armed_skill_slot = 0
 	var skill_id := String(weapon.skills.skills[_armed_skill_slot].id)
 	var now_ms := server.clock.now_ms()
-	body._moveset.apply_skill_deadlines(
+	body.stage_skill_deadlines(
 		{skill_id: now_ms + int(ARMED_COOLDOWN_S * 1000.0)}, now_ms
 	)
-	body._moveset.restore_dodge_state(0, 0.0, 0.0)
+	body.stage_dodge_state(0, 0.0, 0.0)
 
 
 ## The respawned body must carry the pre-death loadout and the cooldowns and

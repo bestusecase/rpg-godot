@@ -1013,6 +1013,13 @@ func set_dodge_cooldown(seconds: float) -> void:
 		_moveset.set_dodge_cooldown(seconds)
 
 
+## Scenario/staging seam: restores skill cooldown deadlines without changing
+## the action phase or the dodge state.
+func stage_skill_deadlines(deadlines: Dictionary, now_ms: int) -> void:
+	if _moveset != null:
+		_moveset.apply_skill_deadlines(deadlines, now_ms)
+
+
 ## Scenario/content seam: restores the shared dodge charge and timer state
 ## without touching cooldowns or any other action phase.
 func stage_dodge_state(charges: int, recharge_timer: float, cooldown: float) -> void:

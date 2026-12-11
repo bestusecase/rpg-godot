@@ -712,10 +712,10 @@ func _test_water_death() -> void:
 	var weapon_before: String = String(player.get_active_weapon_id())
 	var armed_skill := String(player.weapons[player.active_weapon_index].skills.skills[0].id)
 	var armed_now := Time.get_ticks_msec()
-	player._moveset.apply_skill_deadlines(
+	player.stage_skill_deadlines(
 		{armed_skill: armed_now + int(armed_cooldown_s * 1000.0)}, armed_now
 	)
-	player._moveset.restore_dodge_state(0, 0.0, 0.0)
+	player.stage_dodge_state(0, 0.0, 0.0)
 	player.global_position = Vector3(-30.0, 3.0, 32.0)
 	player.velocity = Vector3.ZERO
 	var died := false

@@ -152,8 +152,8 @@ func _test_world_loaded() -> void:
 	)
 	_check(not world_a.has_node("Enemy0"), "presentation mode skips the authored local spawn")
 	_check(world_a.enemies.is_empty(), "presentation mode skips the authored enemy roster")
-	await _wait_until(func() -> bool: return presentation_a._enemies.size() > 0, DEFAULT_TIMEOUT)
-	_check(presentation_a._enemies.size() == 15, "every replicated enemy has a presentation body")
+	await _wait_until(func() -> bool: return presentation_a.enemy_presentation_count() > 0, DEFAULT_TIMEOUT)
+	_check(presentation_a.enemy_presentation_count() == 15, "every replicated enemy has a presentation body")
 	_check(
 		world_a.town_rules != null and world_a.get_respawn_waypoints().size() == 1,
 		"the online world resolves the shared waypoint content"
@@ -187,15 +187,14 @@ func _test_local_prediction() -> void:
 
 func _test_remote_player() -> void:
 	await _wait_until(
-		func() -> bool: return presentation_a._remote_players.size() >= 1,
+		func() -> bool: return presentation_a.remote_player_bodies().size() >= 1,
 		DEFAULT_TIMEOUT
 	)
 	_check(
-		presentation_a._remote_players.size() == 1,
+		presentation_a.remote_player_bodies().size() == 1,
 		"the second client appears as a remote body"
 	)
-	for actor_id in presentation_a._remote_players:
-		var remote: PlayerCharacter = presentation_a._remote_players[actor_id]
+	for remote in presentation_a.remote_player_bodies():
 		_check(is_instance_valid(remote), "the remote body is a live shared appearance node")
 		_check(remote.has_node("Nameplate"), "the remote body carries a nameplate")
 	_check(hud_a.presence_rows.size() == 1, "the HUD shows the teammate roster")

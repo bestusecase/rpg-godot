@@ -1,8 +1,9 @@
 # Signed releases
 
 A **version tag** (`v0.1.0`, `v0.2.0-rc.1`) builds the Windows client, Linux
-client, Linux dedicated server, and the Go player launcher. The release job
-publishes those binaries with a **signed release manifest**; the auth/portal
+client, Linux dedicated server, the Go player launcher window for Windows and
+Linux, and a versioned Linux launcher install package. The release job
+publishes those files with a **signed release manifest**; the auth/portal
 service can serve the manifest and artifacts; and the launcher embeds only the
 public verification key.
 
@@ -14,11 +15,11 @@ The manifest format and verification live in
 
 | Job | Runs on | What it does |
 | --- | --- | --- |
-| `release-tests` | pull requests, tags, manual | Go tests, format/vet, and a sign/verify rehearsal with a throwaway test key. Also exercises the portal release handler. |
-| `build-linux` | tags and manual | Pins Godot 4.7.2, exports the Linux client and dedicated server, builds the Linux launcher, and checks each build identity matches the tag. |
-| `build-windows` | tags and manual | Pins Godot 4.7.2, exports the Windows client, builds the Windows launcher, and checks the build identity. |
+| `release-tests` | pull requests, tags, manual | Go tests, format/vet, a check that the headless CLI and `--self-test` still build without Fyne, and a sign/verify rehearsal with a throwaway test key. The rehearsal builds the real Fyne launcher, packages it, signs a manifest that lists the launcher and the package, verifies both, and checks the package. Also exercises the portal release handler. |
+| `build-linux` | tags and manual | Pins Godot 4.7.2, exports the Linux client and dedicated server, installs the X11/OpenGL development packages, builds the Fyne (cgo) launcher, packages it, and checks each build identity matches the tag. |
+| `build-windows` | tags and manual | Pins Godot 4.7.2, exports the Windows client, installs a MinGW-w64 C toolchain (MSYS2), builds the Fyne launcher window as a portable executable, and checks the build identity. |
 | `publish` | tags and manual | Requires the protected `release` environment, signs the manifest with `RELEASE_SIGNING_KEY`, verifies it with the embedded public key, and creates/updates the GitHub Release. |
-| `verify-release` | tags and manual | Downloads the published GitHub Release assets and verifies the detached signature, every SHA-256, and the downloaded Linux client's build/protocol identity. |
+| `verify-release` | tags and manual | Downloads the published GitHub Release assets and verifies the detached signature, every SHA-256, the downloaded Linux client's build/protocol identity, and that the downloaded package is the window build at the tagged version and carries the signed launcher byte for byte. |
 
 The release tag must match both the game `BUILD_VERSION` in
 [`scripts/build_info.gd`](../scripts/build_info.gd) and `Version` in
@@ -38,6 +39,7 @@ documents the expected set.
 | `RpgGodotServer-linux-x86_64` | server | linux | amd64 |
 | `RpgGodotLauncher-windows-amd64.exe` | launcher | windows | amd64 |
 | `RpgGodotLauncher-linux-amd64` | launcher | linux | amd64 |
+| `RpgGodotLauncher-linux-x86_64-<version>.tar.gz` | package | linux | amd64 |
 | `release-manifest.json` | — | — | — |
 | `release-manifest.json.sig` | — | — | — |
 
@@ -116,7 +118,7 @@ SHA-256, so a truncated or replaced manifest fails before ed25519 verification.
 | `launcher.version` / `min_version` | Launcher build in this release and the minimum launcher it supports. A running launcher below `compatibility.min_launcher` or `launcher.min_version` gets a **required** update (see below). |
 | `compatibility` | Install gate: minimum launcher, protocol, and content schema. |
 | `endpoints` | Signed absolute `https` portal and `wss` game addresses; the only source the launcher window uses, with no player-entered server URL. The window caches the last verified manifest in `<install>/.rpg-update/verified/` and re-verifies it on read (see [`LAUNCHER.md`](LAUNCHER.md#window-endpoints)). |
-| `artifacts[]` | Exact published file names, kinds, platforms, sizes, and lowercase SHA-256. |
+| `artifacts[]` | Exact published file names, kinds (`client`, `server`, `launcher`, `package`), platforms, sizes, and lowercase SHA-256. Self-update reads only `launcher` and `client`; `package` is for first installs. |
 | `signatures[]` | Detached signature files, algorithm, and key id. |
 | `signature_file` | Name of the detached signature asset; must match a `signatures[]` entry. |
 
@@ -288,8 +290,63 @@ moves the file into place, and restarts the launcher. The full design, error
 messages, and threat-model notes are in
 [`LAUNCHER.md`](LAUNCHER.md#self-update-and-rollback).
 
+## Launcher builds and the Linux package
+
+Both launcher executables are the **Fyne window build** (`-tags fyne`, cgo), so
+the self-update `launcher` artifact never replaces a window with the headless
+stub. The headless CLI and `--self-test` still build without Fyne
+(`CGO_ENABLED=0 go build ./cmd/player-launcher`, covered by `release-tests` and
+`player-launcher.yml`).
+
+- **Linux** builds on `ubuntu-latest` after installing `gcc`, `libgl1-mesa-dev`,
+  `xorg-dev`, and `libxkbcommon-dev`.
+- **Windows** builds the same window as a portable `.exe` with no installer.
+  This was decided on issue #255, which owns it: the Windows job installs
+  MinGW-w64 through MSYS2 and builds with cgo. The executable keeps the console
+  subsystem so the CLI commands and `--self-test` keep working; a console
+  window can appear behind the launcher window when it is started by double
+  click.
+
+`scripts/release/package-linux-launcher.sh --binary <launcher> --version <x.y.z> --out <dir>`
+produces `RpgGodotLauncher-linux-x86_64-<version>.tar.gz`, one top-level
+directory holding `player-launcher`, `install.sh`, the desktop entry template
+(`fun.ravine.rpg.desktop.in`), the icon (`fun.ravine.rpg.svg`), `INSTALL.txt`,
+and `SHA256SUMS`. The install behaviour is in
+[`LAUNCHER.md`](LAUNCHER.md#linux-desktop-install). The packaging step is
+reproducible: files are added in sorted order with fixed owner, modes and a
+fixed timestamp (`SOURCE_DATE_EPOCH`; CI uses the commit time) and gzip stores
+no timestamp, so the same launcher executable gives the same tarball.
+
+`scripts/release/check-linux-package.sh <tarball|dir> [--version <x.y.z>]` is the
+single check used by packaging, CI, and the integration gate. It fails unless
+the layout is complete, `SHA256SUMS` matches, the launcher accepts `gui -h`
+(the CLI stub rejects `gui` with "no launcher window"), and the launcher
+reports the expected version. A release therefore fails when the packaged
+launcher is the stub or does not report the tag.
+
+### Trust path
+
+1. The ed25519 signature authenticates `release-manifest.json`.
+2. The manifest lists the package's name, size, and SHA-256 (kind `package`),
+   so `player-launcher release verify` and `scripts/release/verify-release.sh`
+   authenticate the tarball.
+3. `SHA256SUMS` inside the tarball covers the launcher, installer, template,
+   icon, and instructions, and `sha256sum -c SHA256SUMS` detects a corrupted
+   extraction.
+4. The packaged `player-launcher` is the same file as the signed `launcher`
+   artifact; `verify-release` compares them byte for byte.
+
+A `package` artifact is not understood by launchers that predate it, because
+manifest validation lists the allowed kinds. No signed release has been
+published yet (the trust store is still the test-only placeholder), so no
+shipped launcher is affected; a first release should be cut with this change.
+
 ## Out of scope
 
 - Windows Authenticode / macOS notarization. The manifest signature is the
   release trust root; OS-level code signing is separate operational work.
-- Reproducible builds. The signed manifest binds the exact published bytes.
+- Reproducible compilation. The package step is reproducible from a given
+  launcher executable, but the compiled Go/cgo binaries are not promised to be
+  bit-identical across toolchains; the signed manifest binds the exact
+  published bytes.
+- A Windows installer. The Windows launcher stays a portable executable.

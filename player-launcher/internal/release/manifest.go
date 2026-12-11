@@ -299,9 +299,9 @@ func validateArtifact(artifact Artifact) error {
 		return fmt.Errorf("name %q must be a plain file name", artifact.Name)
 	}
 	switch artifact.Kind {
-	case "client", "server", "launcher":
+	case "client", "server", "launcher", "package":
 	default:
-		return fmt.Errorf("kind %q must be client, server, or launcher", artifact.Kind)
+		return fmt.Errorf("kind %q must be client, server, launcher, or package", artifact.Kind)
 	}
 	switch artifact.Platform {
 	case "windows", "linux", "darwin":

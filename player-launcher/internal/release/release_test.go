@@ -266,6 +266,36 @@ func TestManifestValidation(t *testing.T) {
 	_ = dir
 }
 
+func TestPackageArtifactIsSignedAndHashChecked(t *testing.T) {
+	dir, _, _, _ := writeTestRelease(t)
+	name := "RpgGodotLauncher-linux-x86_64-0.2.0.tar.gz"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("package-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := SHA256File(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := Artifact{Name: name, Kind: "package", Platform: "linux", Arch: "amd64", Size: 13, SHA256: digest}
+	manifest := testManifest([]Artifact{artifact})
+	if err := ValidateManifest(manifest); err != nil {
+		t.Fatalf("package kind must be a valid artifact kind: %v", err)
+	}
+	if err := VerifyArtifacts(manifest, dir); err != nil {
+		t.Fatalf("VerifyArtifacts() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("tampered-byte"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyArtifacts(manifest, dir); err == nil {
+		t.Fatal("a tampered package passed verification")
+	}
+	artifact.Kind = "installer"
+	if err := ValidateManifest(testManifest([]Artifact{artifact})); err == nil {
+		t.Fatal("unknown artifact kind was accepted")
+	}
+}
+
 func TestArtifactSizeMismatch(t *testing.T) {
 	dir, manifestBytes, signatureBytes, publicKey := writeTestRelease(t)
 	keys := []TrustedKey{{ID: testKeyID, PublicKey: PublicKeyBase64(publicKey)}}

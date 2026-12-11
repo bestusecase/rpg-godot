@@ -17,6 +17,9 @@ var storm_presentation: ClientStormPresentation
 ## One automatic resume attempt per process, using the ephemeral token from the
 ## last welcome. A second drop ends the process instead of looping.
 var reconnect_attempted := false
+## Set once the character screen owns the exit (expired or revoked lobby). The
+## connection closing afterwards must not quit or reconnect underneath it.
+var lobby_closed := false
 
 
 func _ready() -> void:
@@ -86,6 +89,7 @@ func _ready() -> void:
 	add_child(character_select)
 	character_select.setup(client)
 	character_select.quit_requested.connect(_on_status_quit)
+	character_select.closed.connect(_on_lobby_closed)
 	character_select.visible = use_lobby
 	var error := client.connect_to(connect_url, {
 		"allow_unsafe_tls": _has_flag("--tls-unsafe"),
@@ -189,6 +193,10 @@ func _on_rejected(code: String, message: String) -> void:
 				continue
 			details[key] = client.rejection[key]
 	printerr("CLIENT REJECTED ", JSON.stringify(details))
+	if CharacterStore.is_lobby_refusal(code) and character_select != null:
+		# The character screen shows the reason and owns the exit.
+		lobby_closed = true
+		return
 	if NetProtocol.is_update_required(code):
 		# Incompatibility quits so the launcher can run a compatibility update.
 		get_tree().quit(1)
@@ -208,6 +216,13 @@ func _on_rejected(code: String, message: String) -> void:
 		get_tree().quit(1)
 
 
+func _on_lobby_closed(code: String) -> void:
+	lobby_closed = true
+	printerr("CLIENT REJECTED ", JSON.stringify({"code": code, "message": "lobby closed"}))
+	if client != null:
+		client.close()
+
+
 func _on_status_retry() -> void:
 	if hud != null:
 		hud.hide_status()
@@ -223,6 +238,8 @@ func _on_disconnected(code: int, reason: String) -> void:
 		"CLIENT DISCONNECTED ",
 		JSON.stringify({"code": code, "reason": reason})
 	)
+	if lobby_closed:
+		return
 	# A dropped connection can use the single-use reconnect token from the last
 	# welcome while the server's ten-second grace window is open. The token is
 	# never printed; a successful welcome rotates it.

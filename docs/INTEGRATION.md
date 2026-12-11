@@ -85,6 +85,7 @@ The manifest is `scripts/integration/scenarios.txt`. Each line is
 | `net.shared_combat_targeting` | Two real clients, shared melee health/death, first-attacker claim, deterministic acquisition, LOS grace/retarget/leash, no friendly fire, offline bodies ignored |
 | `net.projectile_authority` | Server-owned arrows, cover, first hit, shared projectile state |
 | `net.bow_skills`, `net.greatsword_skills` | Server-authoritative weapon skills, cooldowns, status, storms, knockback, stun, carry |
+| `net.lobby_exit` | Expired, logged-out, and reset lobbies show their reason, lock the character screen to Quit, and exit automatically or on Quit |
 | `net.lobby_lifecycle` | Lobby token expiry, logout and reset revocation, typed refusal reasons, and the single TTL on an injected clock |
 | `net.per_player_death` | One player dies while the town keeps running for everyone else |
 | `net.online_death_owner` | The online client shell and world presentation share one death/respawn owner; replayed death and respawn events apply exactly once |

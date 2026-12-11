@@ -516,6 +516,14 @@ diagnostics. A compatible client receives the lobby welcome and opens the
 in-game character screen; the player enters the town after selecting or
 creating a character.
 
+If the lobby token expires or is revoked (logout or password reset) while the
+character screen is open, the screen shows the reason, removes every card and
+dialog so only **Quit** remains, and exits the game process by itself after a
+short fixed delay (8 seconds), or immediately on Quit. The exit code is `0` and
+stderr carries one `CLIENT REJECTED {"code":"lobby_expired"|"lobby_logged_out"|
+"lobby_reset"|"invalid_lobby_token",...}` line, so the launcher clears the saved
+session and shows login instead of leaving the player on a dead screen.
+
 ## Self-update and rollback
 
 `player-launcher update` discovers a signed release, verifies it, and installs

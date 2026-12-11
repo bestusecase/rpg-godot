@@ -45,6 +45,10 @@ func testManifest(artifacts []Artifact) Manifest {
 			Protocol:      1,
 			ContentSchema: 1,
 		},
+		Endpoints: Endpoints{
+			Portal: "https://portal.ravine.fun",
+			Game:   "wss://game.ravine.fun",
+		},
 		Artifacts: artifacts,
 		Signatures: []SignatureRef{{
 			File:      SignatureFileName,
@@ -232,6 +236,22 @@ func TestManifestValidation(t *testing.T) {
 		"bad hash": func(m Manifest) Manifest { m.Artifacts[0].SHA256 = "ABC"; return m },
 		"no signatures": func(m Manifest) Manifest {
 			m.Signatures = nil
+			return m
+		},
+		"missing portal endpoint": func(m Manifest) Manifest {
+			m.Endpoints.Portal = ""
+			return m
+		},
+		"invalid portal scheme": func(m Manifest) Manifest {
+			m.Endpoints.Portal = "wss://portal.ravine.fun"
+			return m
+		},
+		"missing game endpoint": func(m Manifest) Manifest {
+			m.Endpoints.Game = ""
+			return m
+		},
+		"invalid game scheme": func(m Manifest) Manifest {
+			m.Endpoints.Game = "https://game.ravine.fun"
 			return m
 		},
 	}

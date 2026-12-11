@@ -14,13 +14,15 @@ import (
 // a network, or a real account service.
 func selfTestAccountFlow(check func(name string, passed bool)) {
 	ctx := context.Background()
-	var loginErr, registerErr error
+	var loginErr, registerErr, resetErr error
 	delayed := false
 	newPresenter := func() *presenter.Presenter {
 		return presenter.New(presenter.Ports{
-			Register:           func(context.Context, string, string, string) (bool, error) { return delayed, registerErr },
-			VerifyEmail:        func(context.Context, string) error { return nil },
-			ResendVerification: func(context.Context, string) (bool, error) { return false, nil },
+			Register:              func(context.Context, string, string, string) (bool, error) { return delayed, registerErr },
+			VerifyEmail:           func(context.Context, string) error { return nil },
+			ResendVerification:    func(context.Context, string) (bool, error) { return false, nil },
+			RequestPasswordReset:  func(context.Context, string) error { return nil },
+			CompletePasswordReset: func(context.Context, string, string) error { return resetErr },
 			Login: func(context.Context, string, string) (string, error) {
 				if loginErr != nil {
 					return "", loginErr
@@ -76,4 +78,20 @@ func selfTestAccountFlow(check func(name string, passed bool)) {
 	check("account sign-in reaches the signed-in screen",
 		p.SignIn(ctx, "player@example.test", "correct horse") == nil &&
 			p.Snapshot().Screen == presenter.ScreenMain)
+
+	p = newPresenter()
+	p.ShowForgotPassword("")
+	requestErr := p.RequestPasswordReset(ctx, "player@example.test")
+	check("account forgot password moves to reset-code entry",
+		requestErr == nil && p.Snapshot().Screen == presenter.ScreenReset)
+	check("account reset with the code signs the player in",
+		p.CompletePasswordReset(ctx, "654321", "brand new pass", "brand new pass") == nil &&
+			p.Snapshot().Screen == presenter.ScreenMain)
+
+	resetErr = &auth.APIError{StatusCode: 400, Status: "rejected", Message: "password reset code is invalid or expired"}
+	p = newPresenter()
+	p.ShowReset()
+	_ = p.CompletePasswordReset(ctx, "000000", "brand new pass", "brand new pass")
+	check("account invalid reset code appears inline",
+		p.Snapshot().AccountErrorField == "code" && p.Snapshot().Screen == presenter.ScreenReset)
 }

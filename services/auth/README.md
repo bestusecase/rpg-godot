@@ -302,6 +302,11 @@ transaction. Unused game handoff tokens for the account are revoked too, so a
 stolen session cannot survive the change. A second use, expired token, unknown
 token, or reused token returns HTTP 400 with the same generic message.
 
+The launcher window drives both endpoints (see
+[`docs/LAUNCHER.md`](../../docs/LAUNCHER.md#window-password-recovery)). Because
+the service revokes every session, the launcher drops its own saved session
+after a successful reset and signs in again with the new password.
+
 ### Login
 
 `POST /api/v1/login`

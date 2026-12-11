@@ -199,6 +199,7 @@ headless `--self-test` drives the main states without opening a window.
 | `sign-in` | Email and password; links to create an account or verify an address. |
 | `sign-up` | Email, password, confirmation, and the invitation (join) code. |
 | `verify`  | Enter the emailed code, or click the link in the email and choose **Continue**; **Resend** asks for a fresh code. |
+| `forgot-password` / `reset-password` | Request a reset code and set a new password; see below. |
 | `main`    | Signed in: update progress and Play. |
 
 - **Sign-up** is checked inline before any request (valid email, at least eight
@@ -222,6 +223,27 @@ headless `--self-test` drives the main states without opening a window.
 Passwords live only in the entry widgets and the request body. The presenter
 does not keep them after an action, and they never reach argv, the environment,
 or the log. The window clears the password entries once an action succeeds.
+
+### Window password recovery
+
+Sign-in has a **Forgot password** action for a lost password.
+
+1. `forgot-password` asks for the account email and requests a reset code. The
+   answer is the same for registered and unknown addresses, so the window only
+   says that *if* the address has an account a one-time code, valid for one
+   hour, is on its way. It then shows the `reset-password` screen.
+2. `reset-password` takes the emailed code, the new password, and its
+   confirmation. **I have a code** opens this screen directly for a player who
+   already has one.
+3. On success the server revokes every session for the account, so the launcher
+   also deletes its own saved session. When it knows the address (the reset was
+   requested in this window) it signs in with the new password and lands on the
+   signed-in screen; otherwise it returns to sign-in with the address filled in
+   and a "Password updated" notice.
+
+Failures are inline: a malformed address, an invalid, expired, or already used
+code (ask for a new one), a password that is too short or does not match its
+confirmation, a rate limit with the wait time, and an unreachable server.
 
 ## Handoff protocol
 

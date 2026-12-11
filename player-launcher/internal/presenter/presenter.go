@@ -44,9 +44,9 @@ type Snapshot struct {
 	AccountErrorField string
 	// Notice is a non-error confirmation such as "Email verified".
 	Notice string
-	// VerifyEmail is the address awaiting verification; the sign-in screen
-	// prefills it.
-	VerifyEmail string
+	// PendingEmail is the address an in-progress verification or password reset
+	// is about; the sign-in screen prefills it.
+	PendingEmail string
 	// ClientVersion and LauncherVersion are shown for support.
 	ClientVersion   string
 	LauncherVersion string
@@ -79,6 +79,12 @@ type Ports struct {
 	Register           func(ctx context.Context, email, password, joinCode string) (delayed bool, err error)
 	VerifyEmail        func(ctx context.Context, code string) error
 	ResendVerification func(ctx context.Context, email string) (delayed bool, err error)
+
+	// RequestPasswordReset asks for a reset email; the answer is generic
+	// whether or not the address is registered. CompletePasswordReset sets the
+	// new password with the emailed code and revokes every server session.
+	RequestPasswordReset  func(ctx context.Context, email string) error
+	CompletePasswordReset func(ctx context.Context, code, password string) error
 
 	CheckUpdate   func(ctx context.Context) (UpdateResult, error)
 	InstallUpdate func(ctx context.Context, progress func(fraction float64, stage string)) error

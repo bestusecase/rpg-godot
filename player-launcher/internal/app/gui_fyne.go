@@ -121,6 +121,22 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 			result, err := client.Resend(ctx, email)
 			return result.Delayed(), err
 		},
+		RequestPasswordReset: func(ctx context.Context, email string) error {
+			client, err := auth.New(*authURL)
+			if err != nil {
+				return err
+			}
+			_, err = client.RequestPasswordReset(ctx, email)
+			return err
+		},
+		CompletePasswordReset: func(ctx context.Context, code, password string) error {
+			client, err := auth.New(*authURL)
+			if err != nil {
+				return err
+			}
+			_, err = client.CompletePasswordReset(ctx, code, password)
+			return err
+		},
 		CheckUpdate: func(ctx context.Context) (presenter.UpdateResult, error) {
 			result, err := update.Check(ctx, update.Config{
 				ReleaseBaseURL: *releaseURL,
@@ -204,7 +220,7 @@ type guiView struct {
 	app    fyne.App
 	window fyne.Window
 
-	signIn, signUp, verify, main fyne.CanvasObject
+	signIn, signUp, verify, forgot, reset, main fyne.CanvasObject
 
 	signInEmail, signInPassword                            *widget.Entry
 	signInNotice, signInError                              *widget.Label
@@ -212,6 +228,10 @@ type guiView struct {
 	signUpError                                            *widget.Label
 	verifyCode, verifyPassword                             *widget.Entry
 	verifyNotice, verifyError                              *widget.Label
+	forgotEmail                                            *widget.Entry
+	forgotError                                            *widget.Label
+	resetCode, resetPassword, resetConfirm                 *widget.Entry
+	resetNotice, resetError                                *widget.Label
 
 	account  *widget.Label
 	primary  *widget.Label
@@ -228,7 +248,7 @@ func (v *guiView) run(ctx context.Context) {
 		v.app.Quit()
 	})
 	v.build()
-	v.window.SetContent(container.NewStack(v.signIn, v.signUp, v.verify, v.main))
+	v.window.SetContent(container.NewStack(v.signIn, v.signUp, v.verify, v.forgot, v.reset, v.main))
 	v.render()
 	v.window.Show()
 	go v.presenter.Start(ctx)
@@ -295,6 +315,11 @@ func (v *guiView) build() {
 		v.presenter.ShowVerify(v.signInEmail.Text)
 		v.render()
 	})
+	toForgot := widget.NewButton("FORGOT PASSWORD", func() {
+		v.presenter.ShowForgotPassword(v.signInEmail.Text)
+		v.forgotEmail.SetText(v.signInEmail.Text)
+		v.render()
+	})
 	v.signIn = container.NewVBox(
 		heading("SIGN IN"),
 		v.signInNotice,
@@ -304,6 +329,7 @@ func (v *guiView) build() {
 		),
 		v.signInError,
 		container.NewHBox(signIn, toSignUp, toVerify),
+		toForgot,
 	)
 
 	v.signUpEmail = widget.NewEntry()
@@ -345,7 +371,7 @@ func (v *guiView) build() {
 		return v.presenter.VerifyCode(ctx, v.verifyCode.Text)
 	}, func(err error) {
 		if err == nil {
-			v.signInEmail.SetText(v.presenter.Snapshot().VerifyEmail)
+			v.signInEmail.SetText(v.presenter.Snapshot().PendingEmail)
 			v.verifyCode.SetText("")
 			v.verifyPassword.SetText("")
 		}
@@ -374,6 +400,59 @@ func (v *guiView) build() {
 		v.verifyError,
 		container.NewHBox(verifyCode, confirm),
 		container.NewHBox(resend, backFromVerify),
+	)
+
+	v.forgotEmail = widget.NewEntry()
+	v.forgotEmail.SetPlaceHolder("you@example.com")
+	v.forgotError = errorLabel()
+	sendReset := widget.NewButton("SEND RESET CODE", v.action(func(ctx context.Context) error {
+		return v.presenter.RequestPasswordReset(ctx, v.forgotEmail.Text)
+	}, nil))
+	haveCode := widget.NewButton("I HAVE A CODE", func() {
+		v.presenter.ShowReset()
+		v.render()
+	})
+	backFromForgot := widget.NewButton("BACK", func() {
+		v.presenter.ShowSignIn()
+		v.render()
+	})
+	v.forgot = container.NewVBox(
+		heading("FORGOT PASSWORD"),
+		widget.NewLabel("We will email a one-time reset code."),
+		widget.NewForm(widget.NewFormItem("Email", v.forgotEmail)),
+		v.forgotError,
+		container.NewHBox(sendReset, haveCode, backFromForgot),
+	)
+
+	v.resetCode = widget.NewEntry()
+	v.resetCode.SetPlaceHolder("code from the email")
+	v.resetPassword = widget.NewPasswordEntry()
+	v.resetConfirm = widget.NewPasswordEntry()
+	v.resetNotice, v.resetError = noticeLabel(), errorLabel()
+	completeReset := widget.NewButton("SET NEW PASSWORD", v.action(func(ctx context.Context) error {
+		return v.presenter.CompletePasswordReset(ctx, v.resetCode.Text, v.resetPassword.Text, v.resetConfirm.Text)
+	}, func(err error) {
+		if err == nil {
+			v.resetCode.SetText("")
+			v.resetPassword.SetText("")
+			v.resetConfirm.SetText("")
+			v.signInEmail.SetText(v.presenter.Snapshot().PendingEmail)
+		}
+	}))
+	backFromReset := widget.NewButton("BACK", func() {
+		v.presenter.ShowSignIn()
+		v.render()
+	})
+	v.reset = container.NewVBox(
+		heading("RESET PASSWORD"),
+		v.resetNotice,
+		widget.NewForm(
+			widget.NewFormItem("Reset code", v.resetCode),
+			widget.NewFormItem("New password", v.resetPassword),
+			widget.NewFormItem("Confirm password", v.resetConfirm),
+		),
+		v.resetError,
+		container.NewHBox(completeReset, backFromReset),
 	)
 
 	v.account = widget.NewLabel("Signed out")
@@ -409,10 +488,10 @@ func (v *guiView) build() {
 	)
 }
 
-// setInline shows an error only on the screen that owns it.
-func setInline(label *widget.Label, snapshot presenter.Snapshot, screen presenter.Screen) {
+// setInline shows text only on the screen that owns it.
+func setInline(label *widget.Label, snapshot presenter.Snapshot, screen presenter.Screen, text string) {
 	if snapshot.Screen == screen {
-		label.SetText(snapshot.AccountError)
+		label.SetText(text)
 		return
 	}
 	label.SetText("")
@@ -424,6 +503,8 @@ func (v *guiView) render() {
 		presenter.ScreenSignIn: v.signIn,
 		presenter.ScreenSignUp: v.signUp,
 		presenter.ScreenVerify: v.verify,
+		presenter.ScreenForgot: v.forgot,
+		presenter.ScreenReset:  v.reset,
 		presenter.ScreenMain:   v.main,
 	} {
 		if snapshot.Screen == screen {
@@ -432,16 +513,21 @@ func (v *guiView) render() {
 			object.Hide()
 		}
 	}
-	setInline(v.signInError, snapshot, presenter.ScreenSignIn)
-	setInline(v.signUpError, snapshot, presenter.ScreenSignUp)
-	setInline(v.verifyError, snapshot, presenter.ScreenVerify)
-	v.signInNotice.SetText(snapshot.Notice)
-	v.verifyNotice.SetText(snapshot.Notice)
-	if snapshot.Screen != presenter.ScreenSignIn {
-		v.signInNotice.SetText("")
-	}
-	if snapshot.Screen != presenter.ScreenVerify {
-		v.verifyNotice.SetText("")
+	for _, inline := range []struct {
+		label  *widget.Label
+		screen presenter.Screen
+		text   string
+	}{
+		{v.signInError, presenter.ScreenSignIn, snapshot.AccountError},
+		{v.signUpError, presenter.ScreenSignUp, snapshot.AccountError},
+		{v.verifyError, presenter.ScreenVerify, snapshot.AccountError},
+		{v.forgotError, presenter.ScreenForgot, snapshot.AccountError},
+		{v.resetError, presenter.ScreenReset, snapshot.AccountError},
+		{v.signInNotice, presenter.ScreenSignIn, snapshot.Notice},
+		{v.verifyNotice, presenter.ScreenVerify, snapshot.Notice},
+		{v.resetNotice, presenter.ScreenReset, snapshot.Notice},
+	} {
+		setInline(inline.label, snapshot, inline.screen, inline.text)
 	}
 	if snapshot.SignedIn {
 		v.account.SetText(snapshot.AccountEmail)

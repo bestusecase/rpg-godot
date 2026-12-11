@@ -104,6 +104,11 @@ type Config struct {
 	Progress io.Writer
 	// WithClient also downloads and installs the matching game client.
 	WithClient bool
+	// RememberEndpoints stores the verified manifest and signature under
+	// <install>/.rpg-update/verified after every accepted check or install, so a
+	// later failed check can still use the last verified endpoints (LoadCached).
+	// Only the launcher window sets it; CLI checks leave the install untouched.
+	RememberEndpoints bool
 	// CheckOnly discovers and verifies the manifest but does not download or
 	// install artifacts.
 	CheckOnly bool
@@ -179,6 +184,11 @@ func Update(ctx context.Context, config Config) (Result, error) {
 		return Result{}, err
 	}
 	manifest := candidate.verified.Manifest
+	if config.RememberEndpoints {
+		if err := saveVerified(config.InstallDir, candidate); err != nil {
+			progressf(config.Progress, "update: could not remember the verified endpoints: %v\n", err)
+		}
+	}
 	clientCurrent, clientInstalled, clientPath := true, false, ""
 	if config.WithClient && candidate.client != nil {
 		clientCurrent, clientInstalled, clientPath = config.clientArtifactCurrent(*candidate.client)

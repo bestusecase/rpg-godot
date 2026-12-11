@@ -115,7 +115,7 @@ SHA-256, so a truncated or replaced manifest fails before ed25519 verification.
 | `game.content_version` / `content_schema` | Content pack version and schema from `content/manifest.json`. |
 | `launcher.version` / `min_version` | Launcher build in this release and the minimum launcher it supports. A running launcher below `compatibility.min_launcher` or `launcher.min_version` gets a **required** update (see below). |
 | `compatibility` | Install gate: minimum launcher, protocol, and content schema. |
-| `endpoints` | Signed `https` portal and `wss` game addresses; no player-entered server URL. |
+| `endpoints` | Signed absolute `https` portal and `wss` game addresses; the only source the launcher window uses, with no player-entered server URL. The window caches the last verified manifest in `<install>/.rpg-update/verified/` and re-verifies it on read (see [`LAUNCHER.md`](LAUNCHER.md#window-endpoints)). |
 | `artifacts[]` | Exact published file names, kinds, platforms, sizes, and lowercase SHA-256. |
 | `signatures[]` | Detached signature files, algorithm, and key id. |
 | `signature_file` | Name of the detached signature asset; must match a `signatures[]` entry. |

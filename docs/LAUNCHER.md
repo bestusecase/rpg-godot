@@ -273,6 +273,35 @@ The window uses the same private session file and credential store as the CLI.
 - The session file keeps the expiry the service issued, not a launcher-side
   guess.
 
+### Window endpoints
+
+The window trusts exactly one source for the portal and game addresses: the
+`endpoints` block of the signed release manifest.
+
+- **No compiled-in address and no endpoint flag.** The window source contains no
+  production URL, and `gui` takes no portal or game flag; there is no
+  player-entered server address. A source test fails if one is added.
+- **Validated before use.** `release.ValidateEndpoints` requires an absolute
+  `https` portal and an absolute `wss` game address with no credentials or
+  fragment. The manifest, a fresh result, and the cache all pass through it.
+- **Fresh check first.** Startup verifies the manifest before any account call,
+  so sign-in, saved-session validation, and Play all use the verified portal and
+  game address. Until then account actions say the address is not verified yet.
+- **Cache in the install root.** Every accepted window check or install stores
+  the signed manifest and its detached signature under
+  `<install>/.rpg-update/verified/`. The cache holds the signed bytes, not just
+  the addresses, and is re-verified against the embedded trust store whenever it
+  is read, so an edited file or a key that is no longer trusted yields nothing.
+  A rejected or older release is never cached.
+- **Failed fresh check.** With a cached verified client (size and SHA-256 still
+  match the install record) and cached verified endpoints, Play stays available
+  and the window warns that it is using the last verified client and servers.
+  With no verified cache, or a client without endpoints, Play is disabled and
+  Retry is offered.
+- **Development feed.** `--release-url` (or `RPG_GODOT_RELEASE_URL`) changes
+  where the manifest is fetched, nothing else: the manifest must still verify
+  against the trust store, and its signed endpoints are what the window uses.
+
 ### Window update states
 
 The window checks the signed release feed at startup and again whenever it
@@ -391,10 +420,10 @@ go build -o player-launcher ./cmd/player-launcher
 # Native launcher window. Fyne needs cgo plus the platform X11/OpenGL
 # development packages; the headless CLI does not.
 go build -tags fyne -o player-launcher-gui ./cmd/player-launcher
-./player-launcher-gui gui \
-  --auth-url https://portal.ravine.fun \
-  --game-url wss://game.ravine.fun \
-  --client /path/to/installed/RpgGodot
+./player-launcher-gui gui
+# Development only: rehearse against another release feed. Its manifest is still
+# signature-verified and still supplies the endpoints.
+./player-launcher-gui gui --release-url https://releases.example.test/rpg-godot
 
 # Real Godot, offline mode, from a checkout. The launcher starts the local
 # auth/portal service and the authoritative Godot server first.
@@ -421,8 +450,7 @@ launcher chooses its own loopback URL.
 `gui` opens the Fyne window over the same presenter: sign in, watch the signed
 release check and progress, press Play, and return to Ready when the game exits.
 The presenter is display-free and covered by fake-port tests; the window is a
-thin view. Manifest `endpoints.portal` and `endpoints.game` are the signed
-addresses production builds use, so no player types a server URL.
+thin view. The window has no server setting: see "Window endpoints" below.
 `run --mode online` fails with a clear `login required` message when there is no
 saved session, the local expiry has passed, or the service rejects the saved
 session; it never falls back to starting the game without authentication.

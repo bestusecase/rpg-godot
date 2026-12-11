@@ -87,9 +87,8 @@ func (f *lifecycleFake) ports() presenter.Ports {
 		},
 		Launch: func(context.Context, string, string, string, func()) error { return f.launchErr },
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
-			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true}, nil
+			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints}, nil
 		},
-		GameEndpoint: "wss://game.example.test",
 	}
 }
 

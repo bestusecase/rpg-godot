@@ -55,7 +55,6 @@ func (f *updateFake) build() *presenter.Presenter {
 			f.calls = append(f.calls, "restart")
 			return f.restartErr
 		},
-		GameEndpoint: "wss://game.example.test",
 		Launch: func(_ context.Context, _, _, _ string, onStarted func()) error {
 			f.calls = append(f.calls, "launch")
 			if f.launchStart {
@@ -76,7 +75,7 @@ func (f *updateFake) build() *presenter.Presenter {
 func TestMissingClientIsInstalledEvenWhenTheLauncherIsCurrent(t *testing.T) {
 	f := &updateFake{
 		check:   presenter.UpdateResult{},
-		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true},
+		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, Installed: true},
 	}
 	p := f.build()
 	p.Start(context.Background())
@@ -90,8 +89,8 @@ func TestMissingClientIsInstalledEvenWhenTheLauncherIsCurrent(t *testing.T) {
 
 func TestStaleClientIsRepairedEvenWhenTheLauncherIsCurrent(t *testing.T) {
 	f := &updateFake{
-		check:   presenter.UpdateResult{ClientInstalled: true},
-		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true},
+		check:   presenter.UpdateResult{ClientInstalled: true, Endpoints: testEndpoints},
+		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, Installed: true},
 	}
 	p := f.build()
 	p.Start(context.Background())
@@ -102,8 +101,8 @@ func TestStaleClientIsRepairedEvenWhenTheLauncherIsCurrent(t *testing.T) {
 
 func TestNewerLauncherIsStagedBeforeAnyRestart(t *testing.T) {
 	f := &updateFake{
-		check:   presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true},
-		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true, LauncherNewer: true, LauncherStaged: true, LauncherVersion: "0.2.0"},
+		check:   presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, LauncherNewer: true},
+		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, Installed: true, LauncherNewer: true, LauncherStaged: true, LauncherVersion: "0.2.0"},
 	}
 	p := f.build()
 	p.Start(context.Background())
@@ -117,8 +116,8 @@ func TestNewerLauncherIsStagedBeforeAnyRestart(t *testing.T) {
 
 func TestRequiredLauncherUpdateRestartsAutomatically(t *testing.T) {
 	f := &updateFake{
-		check:   presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true, LauncherRequired: true},
-		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true, LauncherNewer: true, LauncherStaged: true, LauncherRequired: true, LauncherVersion: "0.2.0"},
+		check:   presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, LauncherNewer: true, LauncherRequired: true},
+		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, Installed: true, LauncherNewer: true, LauncherStaged: true, LauncherRequired: true, LauncherVersion: "0.2.0"},
 	}
 	p := f.build()
 	p.Start(context.Background())
@@ -133,8 +132,8 @@ func TestRequiredLauncherUpdateRestartsAutomatically(t *testing.T) {
 
 func TestOptionalLauncherUpdateOffersRestartAndKeepsPlayAvailable(t *testing.T) {
 	f := &updateFake{
-		check:   presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true},
-		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true, LauncherNewer: true, LauncherStaged: true, LauncherVersion: "0.2.0"},
+		check:   presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, LauncherNewer: true},
+		install: presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, Installed: true, LauncherNewer: true, LauncherStaged: true, LauncherVersion: "0.2.0"},
 	}
 	p := f.build()
 	p.Start(context.Background())
@@ -157,7 +156,7 @@ func TestOptionalLauncherUpdateOffersRestartAndKeepsPlayAvailable(t *testing.T) 
 func TestAlreadyStagedLauncherIsNotInstalledAgainAtStartup(t *testing.T) {
 	for _, required := range []bool{false, true} {
 		f := &updateFake{check: presenter.UpdateResult{
-			ClientCurrent: true, ClientInstalled: true,
+			ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints,
 			LauncherNewer: true, LauncherStaged: true, LauncherRequired: required, LauncherVersion: "0.2.0",
 		}}
 		p := f.build()
@@ -177,7 +176,7 @@ func TestAlreadyStagedLauncherIsNotInstalledAgainAtStartup(t *testing.T) {
 
 func TestRestartFailureIsInlineAndKeepsTheWindowOpen(t *testing.T) {
 	f := &updateFake{
-		check:      presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true, LauncherStaged: true, LauncherRequired: true},
+		check:      presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, LauncherNewer: true, LauncherStaged: true, LauncherRequired: true},
 		restartErr: errors.New("exec: permission denied"),
 	}
 	p := f.build()
@@ -190,7 +189,7 @@ func TestRestartFailureIsInlineAndKeepsTheWindowOpen(t *testing.T) {
 
 func TestOptionalLauncherStagingFailureDoesNotBlockPlay(t *testing.T) {
 	f := &updateFake{
-		check:      presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, LauncherNewer: true},
+		check:      presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, LauncherNewer: true},
 		installErr: errors.New("disk full"),
 	}
 	p := f.build()
@@ -203,7 +202,7 @@ func TestOptionalLauncherStagingFailureDoesNotBlockPlay(t *testing.T) {
 
 func TestHideOnSuccessfulStartAndReappearAtReady(t *testing.T) {
 	f := &updateFake{
-		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true},
+		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints},
 		launchStart: true,
 	}
 	p := f.build()
@@ -222,7 +221,7 @@ func TestHideOnSuccessfulStartAndReappearAtReady(t *testing.T) {
 
 func TestWindowStaysVisibleWhenTheGameNeverStarts(t *testing.T) {
 	f := &updateFake{
-		check:     presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true},
+		check:     presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints},
 		launchErr: errors.New("local handoff failed"),
 	}
 	p := f.build()
@@ -240,10 +239,10 @@ func TestWindowStaysVisibleWhenTheGameNeverStarts(t *testing.T) {
 func TestCompatibilityRejectionTriggersTheUpdatePath(t *testing.T) {
 	rejection := &presenter.CompatibilityRejection{RequiredProtocol: 2, RequiredContentSchema: 1}
 	f := &updateFake{
-		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true},
+		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints},
 		launchStart: true,
 		launchErr:   rejection,
-		resolve:     presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true},
+		resolve:     presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, Installed: true},
 	}
 	p := f.build()
 	p.Start(context.Background())
@@ -261,10 +260,10 @@ func TestCompatibilityRejectionTriggersTheUpdatePath(t *testing.T) {
 
 func TestCompatibilityUpdateThatNeedsARestartRestarts(t *testing.T) {
 	f := &updateFake{
-		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true},
+		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints},
 		launchStart: true,
 		launchErr:   &presenter.CompatibilityRejection{RequiredProtocol: 2},
-		resolve:     presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true, LauncherNewer: true, LauncherStaged: true, LauncherRequired: true},
+		resolve:     presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints, Installed: true, LauncherNewer: true, LauncherStaged: true, LauncherRequired: true},
 	}
 	p := f.build()
 	p.Start(context.Background())
@@ -276,10 +275,10 @@ func TestCompatibilityUpdateThatNeedsARestartRestarts(t *testing.T) {
 
 func TestCompatibilityRejectionWithNoSignedReleaseSaysSo(t *testing.T) {
 	f := &updateFake{
-		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true},
+		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints},
 		launchStart: true,
 		launchErr:   &presenter.CompatibilityRejection{RequiredProtocol: 9},
-		resolve:     presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true},
+		resolve:     presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints},
 	}
 	p := f.build()
 	p.Start(context.Background())
@@ -294,7 +293,7 @@ func TestCompatibilityRejectionWithNoSignedReleaseSaysSo(t *testing.T) {
 
 func TestCompatibilityUpdateFailureIsReported(t *testing.T) {
 	f := &updateFake{
-		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true},
+		check:       presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Endpoints: testEndpoints},
 		launchStart: true,
 		launchErr:   &presenter.CompatibilityRejection{RequiredProtocol: 2},
 		resolveErr:  errors.New("release feed unreachable"),

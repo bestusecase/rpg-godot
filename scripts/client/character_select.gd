@@ -480,3 +480,59 @@ func show_session_expired() -> void:
 		_status.text = "Your session expired. Quit and sign in again from the launcher."
 	_form_panel.visible = false
 	_delete_panel.visible = false
+
+
+## Public screen surface for smoke tests and diagnostics. Actions mirror the
+## buttons; the returned snapshot is the observable state, so tests never read
+## private node fields.
+func apply_lobby_state(state: Dictionary) -> void:
+	_on_lobby_state(state)
+
+
+func open_create_form() -> void:
+	_open_form()
+
+
+func close_create_form() -> void:
+	_close_form()
+
+
+func open_delete(character_id: int) -> void:
+	_open_delete(character_id)
+
+
+func close_delete_form() -> void:
+	_delete_panel.visible = false
+
+
+func enter_character(character_id: int) -> void:
+	_on_enter_pressed(character_id)
+
+
+func set_create_name(name: String) -> void:
+	_name_edit.text = name
+
+
+func snapshot() -> Dictionary:
+	return {
+		"card_count": _cards_row.get_child_count(),
+		"card_labels": _card_labels(),
+		"status": _status.text,
+		"create_form_visible": _form_panel.visible,
+		"create_form_status": _form_status.text,
+		"delete_form_visible": _delete_panel.visible,
+		"delete_form_status": _delete_status.text,
+	}
+
+
+func _card_labels() -> Array[String]:
+	var labels: Array[String] = []
+	_collect_labels(_cards_row, labels)
+	return labels
+
+
+func _collect_labels(node: Node, labels: Array[String]) -> void:
+	if node is Label:
+		labels.append((node as Label).text)
+	for child in node.get_children():
+		_collect_labels(child, labels)

@@ -43,7 +43,7 @@ func seed_character(
 		"id": character_id,
 		"account_id": account_id,
 		"name": name,
-		"body_color": body_color.strip_edges().to_lower(),
+		"body_color": body_color,
 		"created_at": "2026-03-01T10:00:00Z",
 		"state": CharacterStore.whitelist_state(state),
 	}

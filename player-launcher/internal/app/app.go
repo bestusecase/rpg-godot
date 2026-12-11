@@ -389,6 +389,18 @@ plaintext credential file is written. "credential forget" revokes it.
 `, strings.Join(screenNames(), "|"))
 }
 
+// clientFilePresent reports whether path names an existing regular file. It is
+// the fallback the launcher window uses when the signed release check fails:
+// an explicitly installed client stays playable, with a warning, instead of
+// disabling Play because the feed is unreachable or ahead of this build.
+func clientFilePresent(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
 func screenNames() []string {
 	screens := shell.Screens()
 	names := make([]string, len(screens))

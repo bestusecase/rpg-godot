@@ -7,6 +7,11 @@ extends CanvasLayer
 ## the shared player appearance scene, a create form with a body-colour palette
 ## and live preview, inline server errors, and a typed-name delete confirmation.
 ## It never talks to the portal and never sees the lobby token.
+##
+## An expired or revoked lobby (or session) is terminal: the screen shows the
+## reason, drops every card and dialog so only Quit remains, and requests the
+## process exit by itself after `exit_delay_seconds` (or at once on Quit) so the
+## launcher can clear the session and show login.
 
 const PlayerAppearanceScene = preload("res://scenes/player_appearance.tscn")
 
@@ -15,6 +20,15 @@ const PALETTE: Array[String] = [
 ]
 
 signal quit_requested
+## Emitted once when an expired or revoked lobby ends the screen.
+signal closed(code: String)
+
+## Seconds a closed lobby stays on screen before the exit is requested.
+const EXIT_DELAY_SECONDS := 8.0
+
+var exit_delay_seconds := EXIT_DELAY_SECONDS
+## Stable reason the lobby closed with, or empty while the screen is live.
+var closed_code := ""
 
 var client: NetworkClient
 var _root: Control
@@ -30,6 +44,9 @@ var _delete_panel: Control
 var _delete_name: LineEdit
 var _delete_target := -1
 var _delete_status: Label
+var _quit_button: Button
+var _exit_remaining := -1.0
+var _closed_reason := ""
 var _roster: Array = []
 var _limit := 3
 var _selected_id := 0
@@ -43,6 +60,8 @@ func setup(network_client: NetworkClient, local_appearance: PlayerAppearance = n
 		client.lobby_state_received.connect(_on_lobby_state)
 	if client != null and not client.world_state_applied.is_connected(_on_world_state):
 		client.world_state_applied.connect(_on_world_state)
+	if client != null and not client.rejected.is_connected(_on_rejected):
+		client.rejected.connect(_on_rejected)
 
 
 func _ready() -> void:
@@ -84,11 +103,11 @@ func _build() -> void:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(spacer)
-	var quit := Button.new()
-	quit.text = "QUIT"
-	quit.custom_minimum_size = Vector2(120.0, 42.0)
-	quit.pressed.connect(func() -> void: quit_requested.emit())
-	header.add_child(quit)
+	_quit_button = Button.new()
+	_quit_button.text = "QUIT"
+	_quit_button.custom_minimum_size = Vector2(120.0, 42.0)
+	_quit_button.pressed.connect(_on_quit_pressed)
+	header.add_child(_quit_button)
 
 	_status = Label.new()
 	_status.text = "Connecting to the town…"
@@ -265,11 +284,57 @@ func _build_delete_panel() -> void:
 	buttons.add_child(confirm)
 
 
+func _process(delta: float) -> void:
+	if _exit_remaining < 0.0:
+		return
+	_exit_remaining -= delta
+	if _exit_remaining <= 0.0:
+		_exit_remaining = -1.0
+		quit_requested.emit()
+		return
+	_status.text = "%s\nClosing in %d…" % [_closed_reason, ceili(_exit_remaining)]
+
+
+func is_closed() -> bool:
+	return not closed_code.is_empty()
+
+
+## Ends the screen on a stale lobby or session: shows `reason`, removes every
+## way to act on the lobby except Quit, and schedules the automatic exit.
+func close_with_reason(code: String, reason: String) -> void:
+	if is_closed():
+		return
+	closed_code = code
+	_closed_reason = reason
+	_status.text = reason
+	_roster = []
+	for child in _cards_row.get_children():
+		_cards_row.remove_child(child)
+		child.queue_free()
+	_form_panel.visible = false
+	_delete_panel.visible = false
+	_exit_remaining = exit_delay_seconds
+	closed.emit(code)
+
+
+func _on_quit_pressed() -> void:
+	_exit_remaining = -1.0
+	quit_requested.emit()
+
+
+func _on_rejected(code: String, _message: String) -> void:
+	if CharacterStore.is_lobby_refusal(code) and not _is_entered():
+		close_with_reason(code, _error_text(code, ""))
+
+
 func _on_lobby_state(state: Dictionary) -> void:
-	if _is_entered():
+	if _is_entered() or is_closed():
 		return
 	if not bool(state.get("ok", true)):
 		var code := String(state.get("code", ""))
+		if CharacterStore.is_lobby_refusal(code):
+			close_with_reason(code, _error_text(code, ""))
+			return
 		var message := _error_text(code, String(state.get("message", "")))
 		if _form_panel.visible:
 			_form_status.text = message
@@ -386,12 +451,14 @@ func _build_empty_card() -> Control:
 
 
 func _on_enter_pressed(character_id: int) -> void:
-	if client == null:
+	if client == null or is_closed():
 		return
 	client.request_lobby_enter(character_id)
 
 
 func _open_form() -> void:
+	if is_closed():
+		return
 	if _roster.size() >= _limit:
 		_status.text = "Roster full — delete a character to free a slot."
 		return
@@ -412,13 +479,15 @@ func _on_palette_selected(colour: String) -> void:
 
 
 func _submit_create() -> void:
-	if client == null:
+	if client == null or is_closed():
 		return
 	_form_status.text = ""
 	client.request_lobby_create(_name_edit.text.strip_edges(), _selected_color)
 
 
 func _open_delete(character_id: int) -> void:
+	if is_closed():
+		return
 	_delete_target = character_id
 	_delete_name.text = ""
 	_delete_status.text = ""
@@ -427,7 +496,7 @@ func _open_delete(character_id: int) -> void:
 
 
 func _submit_delete() -> void:
-	if client == null or _delete_target <= 0:
+	if client == null or _delete_target <= 0 or is_closed():
 		return
 	_delete_status.text = ""
 	client.request_lobby_delete(_delete_target, _delete_name.text)
@@ -472,20 +541,19 @@ func _error_text(code: String, fallback: String) -> String:
 
 ## Screen-level states used before entry and by a rejected lobby.
 func show_connecting() -> void:
-	if _status != null:
+	if _status != null and not is_closed():
 		_status.text = "Connecting to the town…"
 
 
 func show_server_full() -> void:
-	if _status != null:
+	if _status != null and not is_closed():
 		_status.text = "The town is full. Retry in a moment or quit to the launcher."
 
 
 func show_session_expired() -> void:
-	if _status != null:
-		_status.text = "Your session expired. Quit and sign in again from the launcher."
-	_form_panel.visible = false
-	_delete_panel.visible = false
+	close_with_reason(
+		"session_expired", "Your session expired. Quit and sign in again from the launcher."
+	)
 
 
 ## Public screen surface for smoke tests and diagnostics. Actions mirror the
@@ -517,6 +585,15 @@ func enter_character(character_id: int) -> void:
 
 func set_create_name(name: String) -> void:
 	_name_edit.text = name
+
+
+func quit_available() -> bool:
+	return _quit_button != null and not _quit_button.disabled
+
+
+func press_quit() -> void:
+	if _quit_button != null:
+		_quit_button.pressed.emit()
 
 
 func snapshot() -> Dictionary:

@@ -654,6 +654,18 @@ because the store is per-process memory. Tests advance the injected clock
 (`services/auth` `lobby_api_test.go`, `tests/lobby_lifecycle_smoke.gd`) rather
 than sleeping.
 
+### Character screen exit on a stale lobby
+
+A stale-lobby code arrives either as a failed `lobby_state` (list, create,
+select, delete) or as a `reject` (`lobby_enter`). Either way the character screen
+treats it as terminal: it shows the reason, removes the roster cards and open
+dialogs so nothing can be sent, keeps only **Quit**, closes the connection, and
+requests the process exit after `CharacterSelect.EXIT_DELAY_SECONDS` (8 s) or
+at once on Quit. The shared rule also covers an expired player session
+(`show_session_expired`). `tests/character_lobby_exit_smoke.tscn`
+(`net.lobby_exit`) scripts expired, logged-out, and reset lobbies against a real
+server on a fake clock.
+
 ## Per-player temporary death and waypoint respawn
 
 Death is a per-player, temporary event. Combat damage or the town harbour kill

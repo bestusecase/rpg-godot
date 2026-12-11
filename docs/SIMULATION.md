@@ -182,8 +182,11 @@ sim.reset()          # replaces actors in place; no HUD or camera required
   its original deadline, and an already-elapsed deadline respawns the full
   roster immediately at safe posts. Actor IDs and live positions are runtime
   values and are not persisted.
-- A player death never sets a run outcome. The presentation layer shows the
-  shared red death screen; the dying client chooses a content waypoint and the
+- A player death never sets a run outcome. Local and online presentation both
+  go through `DeathPresentation`: the shared red death screen with a labelled,
+  icon-bearing, focused Respawn button; Respawn opens the live top-down map
+  with waypoint pins, and `Esc` or Back closes the map back to the death screen
+  without respawning; the dying client chooses a content waypoint and the
   same character respawns at full health. Only the dying client gets the death
   message while the town and every other player keep running.
 - Death or clear during an in-flight hitstop cancels that hitstop; the visible

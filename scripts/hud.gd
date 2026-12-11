@@ -1002,6 +1002,27 @@ func _on_death_pin_clicked(waypoint_id: String) -> void:
 	respawn_requested.emit(waypoint_id)
 
 
+## A drawn circular arrow, so the Respawn control carries a real icon instead of
+## depending on a font glyph.
+static func _respawn_icon() -> ImageTexture:
+	var size := 32
+	var image := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var centre := Vector2(size, size) * 0.5
+	for y in size:
+		for x in size:
+			var offset := Vector2(x + 0.5, y + 0.5) - centre
+			var radius := offset.length()
+			var angle := fposmod(offset.angle(), TAU)
+			var on_ring := radius >= 8.5 and radius <= 12.0 and not (angle > 5.2 or angle < 0.25)
+			var tip := Vector2(x + 0.5, y + 0.5) - (centre + Vector2(10.3, -4.0))
+			var on_head := (
+				tip.y > -5.0 and tip.y < 0.0 and absf(tip.x) < (tip.y + 5.0) * 1.2
+			)
+			if on_ring or on_head:
+				image.set_pixel(x, y, Color(1.0, 0.93, 0.90))
+	return ImageTexture.create_from_image(image)
+
+
 func _build_death_screen() -> void:
 	death_overlay = Control.new()
 	death_overlay.name = "DeathOverlay"
@@ -1055,7 +1076,9 @@ func _build_death_screen() -> void:
 	column.add_child(spacer)
 
 	respawn_button = Button.new()
-	respawn_button.text = "↻  RESPAWN"
+	respawn_button.text = " RESPAWN"
+	respawn_button.icon = _respawn_icon()
+	respawn_button.expand_icon = false
 	respawn_button.custom_minimum_size = Vector2(280.0, 58.0)
 	respawn_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	respawn_button.add_theme_font_size_override("font_size", 24)
@@ -1131,6 +1154,7 @@ func _build_death_screen() -> void:
 	back.offset_right = 80.0
 	back.offset_top = -64.0
 	back.offset_bottom = -20.0
+	back.name = "BackButton"
 	back.pressed.connect(_on_death_map_back_pressed)
 	death_map.add_child(back)
 

@@ -15,11 +15,13 @@ var hud: Hud
 var player: PlayerCharacter
 
 var _hitstop_id := 0
+var _death_screen: DeathPresentation
 
 
 func _ready() -> void:
 	simulation = get_parent() as LevelSimulation
 	hud = get_node_or_null(hud_path) as Hud
+	_death_screen = DeathPresentation.new(hud)
 	if simulation == null:
 		push_error("LocalPresentation must be a child of a LevelSimulation")
 		return
@@ -105,16 +107,8 @@ func _on_run_reset() -> void:
 
 func _on_local_player_died() -> void:
 	_close_equipment(false)
-	_show_cursor()
-	if hud != null and player != null and is_instance_valid(player):
-		var focus := player.global_position
-		if simulation != null and simulation.town_rules != null:
-			var waypoint_position := simulation.get_respawn_waypoint_position(
-				simulation.get_default_respawn_waypoint_id()
-			)
-			if waypoint_position.is_finite():
-				focus = waypoint_position
-		hud.show_death(simulation.get_respawn_waypoints(), focus, 70.0)
+	if player != null and is_instance_valid(player):
+		_death_screen.show(simulation.get_respawn_waypoints(), player.global_position)
 
 
 ## The player chose a waypoint on the death map. The simulation validates the
@@ -126,10 +120,7 @@ func _on_respawn_requested(waypoint_id: String) -> void:
 	if respawned == null:
 		return
 	player = respawned
-	if hud != null:
-		hud.hide_death()
-	if DisplayServer.get_name() != "headless":
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_death_screen.hide()
 
 
 func _on_player_removed(removed: PlayerCharacter) -> void:

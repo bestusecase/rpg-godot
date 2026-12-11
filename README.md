@@ -41,7 +41,8 @@ enemies holds it; clear them all to win:
 - `Shift` dodge / hold to sprint
 - `1`–`5` equipped weapon skills
 - `I` open or close the local equipment screen
-- `R` restart after death or clear (the world keeps running until you do)
+- Death shows the red **YOU DIED** screen with a **Respawn** button (focused, so `Enter` or a click works); Respawn opens a top-down waypoint map, a pin respawns you, and `Esc` or **Back** returns to the death screen without respawning
+- `R` reset the town after a clear (the world keeps running until you do)
 - `Esc` close the equipment screen, cancel Arrow Storm aiming, or toggle mouse capture
 
 The original arena is still available directly:

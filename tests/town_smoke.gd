@@ -734,11 +734,36 @@ func _test_water_death() -> void:
 	_check(hud.death_title_label.text == "YOU DIED", "water death title is YOU DIED")
 	_check(hud.get_death_waypoints().size() == 1, "the death screen lists the town waypoint")
 
-	hud.show_death_map()
-	_check(hud.is_death_map_visible(), "Respawn opens the live top-down map")
-	hud.hide_death_map()
-	_check(not hud.is_death_map_visible(), "Esc/Back closes the map without respawning")
+	_check(hud.respawn_button != null and hud.respawn_button.is_visible_in_tree(), "the death screen shows a Respawn control")
+	_check(
+		hud.respawn_button != null and hud.respawn_button.text.to_upper().contains("RESPAWN"),
+		"the Respawn control is labelled"
+	)
+	_check(
+		hud.respawn_button != null and hud.respawn_button.icon != null,
+		"the Respawn control carries an icon"
+	)
+	_check(not hud.is_death_map_visible(), "the map starts closed on the death screen")
+	_check(hud.respawn_button.has_focus(), "the Respawn control has focus so Enter takes the obvious next action")
+	await _press_key(KEY_ENTER)
+	await _wait(0.1)
+	_check(hud.is_death_map_visible(), "pressing Respawn opens the live top-down map")
+	_check(hud.death_waypoints.size() == 1, "the map carries the waypoint pin")
+	await _press_key(KEY_ESCAPE)
+	await _wait(0.1)
+	_check(not hud.is_death_map_visible(), "Esc closes the map through the real input path")
 	_check(hud.is_death_visible(), "closing the map keeps the death screen")
+	_check(not player.is_alive() and town.players.is_empty(), "closing the map with Esc does not respawn")
+	hud.respawn_button.grab_focus()
+	await _press_key(KEY_ENTER)
+	await _wait(0.1)
+	_check(hud.is_death_map_visible(), "Respawn reopens the map")
+	var back: Button = hud.death_map.get_node("BackButton")
+	back.grab_focus()
+	await _press_key(KEY_ENTER)
+	await _wait(0.1)
+	_check(not hud.is_death_map_visible(), "the Back button closes the map through real key input")
+	_check(hud.is_death_visible() and town.players.is_empty(), "Back keeps the death screen without respawning")
 
 	hud.show_death_map()
 	await _wait(1.0)
@@ -777,6 +802,16 @@ func _test_water_death() -> void:
 		player = respawned
 	_check(not hud.is_death_visible(), "a successful local respawn hides the death screen")
 	Engine.time_scale = 1.0
+
+
+func _press_key(keycode: Key) -> void:
+	for pressed in [true, false]:
+		var key := InputEventKey.new()
+		key.keycode = keycode
+		key.physical_keycode = keycode
+		key.pressed = pressed
+		Input.parse_input_event(key)
+		await get_tree().process_frame
 
 
 func _test_reload() -> void:

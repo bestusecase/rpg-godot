@@ -1,15 +1,16 @@
 # Auth / portal service
 
 Go service that owns accounts, email tokens, sessions, characters, town state,
-content-version metadata, and the public dead archive for online and offline
-play. It uses a CGO-free SQLite driver (`modernc.org/sqlite`) so Linux and
+and content-version metadata for online and offline play. It uses a CGO-free SQLite driver (`modernc.org/sqlite`) so Linux and
 Windows CI need only the Go toolchain.
 
 It covers password reset and recovery (#93) on top of registration,
 verification, resend, login, logout, session validation, and short-lived game
 handoff tokens (#91 and #92), the living-character roster (#94),
-authenticated character entry with durable gameplay state (#95), and permanent
-death with the public dead archive (#97). The `email`, `clock`, and
+and authenticated character entry with durable gameplay state (#95). Player
+death is temporary: the dedicated server keeps the character, its roster slot,
+and its online lease, and the player respawns at a waypoint, so this service
+exposes no death or archive endpoint. The `email`, `clock`, and
 `game session` seams drive the handlers and their tests.
 
 ## Layout
@@ -81,8 +82,7 @@ they are deliberately separate worlds:
   but login and character entry still fail until email verification succeeds.
   The launcher's offline account session is a separate file from the online
   session. `./offline_parity_test.go` exercises the isolated databases and the
-  same roster, entry, persistence, permadeath, archive, and town outcomes in
-  both modes.
+  same roster, entry, persistence, and town outcomes in both modes.
 
 Start the service from this directory:
 
@@ -569,8 +569,8 @@ the same transaction. Response:
 }
 ```
 
-Deletion **never** writes a `dead_characters` archive record. Permanent death
-(#97) is the only archive path; a deliberate deletion only frees the slot.
+Deletion never writes a `dead_characters` row. Nothing in the service writes
+that table any more; a deliberate deletion only frees the slot.
 
 ### Character errors
 
@@ -614,10 +614,9 @@ row and, through foreign-key cascades, its living characters, character
 selections, online leases, sessions, game handoff tokens, email/reset tokens,
 and per-account character-audit rows. The command verifies those tables are
 empty for the account before committing. Public `dead_characters` rows are
-**retained**: they contain only a display name and death time, with no email,
-account id, or other personally identifying field, and remain part of public
-history under the 50-record cap. Account deletion never creates archive rows;
-only permanent death does that.
+**retained**: they are dormant historical data containing only a display name and
+death time, with no email, account id, or other personally identifying field.
+Account deletion neither creates nor removes them.
 
 **Recovery.** An operator can revoke sessions and unused game tokens, mark the
 email verified, and/or force a password reset. A forced reset code is written
@@ -637,7 +636,7 @@ listener. It reaches these endpoints over loopback with
 
 All game endpoints are `POST`, return `Cache-Control: no-store`, and use the
 same generic JSON envelope as the account API. Character entry, save, switch,
-leave, and death authenticate with the per-character run token. The town
+and leave authenticate with the per-character run token. The town
 timeline endpoints are service-internal and rely on the listener being
 loopback-only; they carry no account credential because the town is global.
 
@@ -729,22 +728,12 @@ final state and deletes the online lease in one transaction. Success is HTTP 200
 
 ### Death
 
-`POST /api/v1/game/death` with a run token and
-`{"character_id": 7}`. One transaction deletes the living character, releases
-its online lease through the foreign-key cascade, and inserts exactly one
-`dead_characters` row containing only the display name and death time. Success
-is HTTP 200:
-
-```json
-{"status":"dead","name":"Ayla","died_at":"2026-03-01T10:00:00Z","archived":true}
-```
-
-Death is the only path that writes the archive. A retried request is idempotent:
-the internal row keeps the character id, so a lost response returns the existing
-record instead of inserting a duplicate. The run token is still required for
-the first call; a retry with an already-consumed token succeeds only when the
-supplied character id already has an archive row. An unknown token without a
-receipt returns HTTP 401 `{"status":"invalid_game_token"}`.
+There is no death endpoint. Death is a temporary, per-player event handled by
+the dedicated server (see `docs/NETWORKING.md`): the living character, its
+roster slot, and its online lease stay in place, the player respawns at a town
+waypoint, and the lifetime `deaths` counter is persisted through the ordinary
+save. `POST /api/v1/game/death` and the former public archive endpoints
+(`/api/v1/archive`, `/api/v1/archive/list`) are no longer routed.
 
 ### Town timeline
 
@@ -778,25 +767,6 @@ omission: unknown JSON fields are ignored and never stored. Malformed state
 returns 400 `invalid_town_state`; a newer snapshot version returns 409
 `unsupported_town_state_version`. This adds no new table or migration: the
 versioned document reuses the `world_state` table created by migration `003`.
-
-### Public dead archive
-
-`POST /api/v1/archive/list` (also `/api/v1/archive`) requires no session. It
-returns only public archive material, newest death first:
-
-```json
-{
-  "status": "ok",
-  "limit": 50,
-  "characters": [
-    {"name": "Ayla", "died_at": "2026-03-01T10:00:00Z"}
-  ]
-}
-```
-
-Each entry has exactly two fields: `name` and `died_at`. There is no account,
-character id, cause, killer, or location. The schema trigger keeps at most fifty
-rows; inserting the fifty-first deletes the oldest in the same transaction.
 
 ## Release assets
 
@@ -882,20 +852,21 @@ migrations; it records `version`, `name`, `checksum`, and `applied_at`.
 | `living_characters` | Up to three per account, case-insensitive unique name, durable gameplay state, lifetime metadata |
 | `character_selections` | One saved character per account, removed with the character |
 | `active_game_characters` | One online lease per account: hashed run token, server, protocol, expiry |
-| `character_audit_log` | Immutable deletion records; never written to the dead archive |
-| `dead_characters` | Public archive of name and death time, internal character id for idempotency, capped at 50 |
+| `character_audit_log` | Immutable deletion records |
+| `dead_characters` | Dormant historical data from the retired permanent-death design: name, death time, and an internal character id. Nothing writes or serves it; existing rows are kept untouched |
 | `world_state` | Transactional key/value state such as the town respawn deadline |
 | `content_versions` | Immutable content packs with at most one active version |
 | `admin_users` | Explicit administrator allowlist and role grants, with revocation history |
 | `admin_audit_log` | Immutable operator action trail; no foreign key to accounts so deletion cannot erase it |
 | `schema_migrations` | Applied version, name, checksum, and timestamp |
 
-Uniqueness, foreign keys, character limits, session limits, and the 50-record
-archive cap are enforced by the schema (indexes, checks, and triggers) as well
-as by the future service handlers. A new session insert first revokes any
-expired unrevoked session for that account, so an expired login does not block
-a fresh one. A 51st dead-archive insert deletes the oldest record in the same
-statement.
+Uniqueness, foreign keys, character limits, and session limits are enforced by
+the schema (indexes, checks, and triggers) as well as by the service handlers.
+A new session insert first revokes any expired unrevoked session for that
+account, so an expired login does not block a fresh one. Migration `008` and
+its legacy `dead_characters` constraints stay in the migration history because
+applied migrations are checksummed and immutable; they carry no product
+behaviour.
 
 ## Tests
 
@@ -908,11 +879,10 @@ The suite uses real temporary SQLite files, real `httptest` HTTP and TLS
 listeners, a fake clock, and `email.Fake`. The HTTPS integration journey in
 `internal/api/https_integration_test.go` drives one account through
 registration, email verification, login, session validation, password reset,
-character creation, permanent death, and the public archive cap over TLS. It
-covers migration apply/reapply/checksum and concurrent-start
-behavior, table and WAL/foreign-key setup, case-insensitive email and
+and character creation over TLS. It covers migration
+apply/reapply/checksum and concurrent-start behavior, table and WAL/foreign-key setup, case-insensitive email and
 character-name uniqueness, the three-character limit, one-active-session
-enforcement, transactional rollback, the dead-archive cap, content-version
+enforcement, transactional rollback, content-version
 activation, world state, online/offline configuration isolation, TLS validation,
 and the health contract.
 
@@ -933,13 +903,9 @@ control-character name validation, case-insensitive duplicates (ASCII and
 Unicode), the three-character cap, body-colour validation, list order, saved
 selection, automatic selection of the first character, typed-name deletion
 (including case-insensitive matching and rejection), slot reuse after deletion,
-per-account deletion audit rows, the absence of a dead-archive row, ownership
-isolation between accounts, and the per-account mutation limit. Permanent-death
-coverage proves the living row and lease disappear, exactly one archive record
-with the name and death time is written, a retried death is idempotent, the
-public archive exposes only two fields, the 51st record evicts the oldest, and
-manual deletion still never archives. HTTP coverage adds stable status strings,
-the public archive response, and 401 responses for every roster endpoint.
+per-account deletion audit rows, ownership isolation between accounts, and the
+per-account mutation limit. HTTP coverage adds stable status strings and 401
+responses for every roster endpoint.
 
 Login coverage includes generic 401 responses for unknown, wrong-password, and
 unverified accounts (with an observed password-verification call on the unknown
@@ -953,10 +919,8 @@ Game-session coverage proves protocol rejection before token consumption, one
 online character per account, lease expiry and replacement, durable save/reload
 across a second service instance (a restart), atomic switch that saves the
 outgoing row, untouched rows after rejected state, ownership isolation, and the
-absence of transient columns. Permanent-death coverage adds the atomic roster
-removal, lease release, one-record archive write, retried-request idempotency,
-cap eviction, public show/list, and the deletion/archiving distinction. HTTP
-coverage adds the enter/save/switch/leave/death statuses, unknown-key dropping,
+absence of transient columns. HTTP coverage adds the
+enter/save/switch/leave statuses, unknown-key dropping,
 invalid-state rejection, and invalid run tokens.
 
 Town-timeline coverage opens a real SQLite file, saves a cleared roster and

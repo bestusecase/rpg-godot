@@ -417,8 +417,9 @@ server restart, or a token-authenticated reconnect inside the grace window —
   continues from the spawn frame instead of restarting a fresh ten-second wait.
 - A zero or missing `last_combat_at_ms` (a pre-#96 row) and a non-positive
   health value never regenerate: no time is invented and a death record is not
-  turned into health. Permanent death removes the living row entirely, so the
-  death path is excluded by construction.
+  turned into health. A dead player's durable save is the pre-death state minus
+  the dead body, and the character is respawned with full health, so a death
+  record never feeds regeneration.
 
 The auth service only stores and validates the absolute fields; it does not
 reinterpret them. This keeps the gameplay rule (delay, rate, charge interval)
@@ -441,7 +442,7 @@ layer. Channels are an application contract:
 - **`reliable`** — handshake, welcome, rejection, full `world_state` on join,
   join/leave `lifecycle` events (`player_joined`, `player_left`),
   `actor_event` spawn/death/despawn events, authoritative `combat_event`
-  messages, and the per-player permanent-death `player_death` event. The
+  messages, and the per-player temporary-death `player_death` event. The
   receiver processes every message in order and never drops one.
 - **`state`** — 20 Hz snapshots of all actors, the authoritative simulation
   tick, enemy count, and run outcome. Every snapshot carries a monotonically
@@ -542,13 +543,13 @@ Spawn, death, and despawn are reliable `actor_event` messages:
   death time rather than waiting for a later registry poll. The actor remains
   in snapshots (with `alive:false`) until despawn so late state cannot
   resurrect it.
-- A player death uses the per-player permanent flow below instead: every client
+- A player death uses the per-player temporary flow below instead: every client
   receives a `despawn` for the dead player, while only the dying connection
   receives the `player_death` menu event. No player `death` actor event is
   broadcast.
 - `despawn` is sent when an actor leaves the world: an arrow hits or expires, a
-  storm ends, an enemy corpse is freed, a player dies permanently, or a player
-  disconnects.
+  storm ends, an enemy corpse is freed, a player dies (until it respawns), or a
+  player disconnects.
 
 The existing `lifecycle` `player_joined`/`player_left` messages remain for
 compatibility and now also carry the player's `actor_id`. Join/leave remain the
@@ -880,11 +881,11 @@ The in-process acceptance test drives two real clients through this contract:
 godot --headless --path . res://tests/shared_melee_smoke.tscn
 ```
 
-The permanent-death scenario drives two authenticated clients through a combat
-death and proves that the living character is removed, exactly one archive row
-with its name and death time is written, only the dying client receives the
-menu, a respawn is refused, the archived character cannot rejoin, and the
-surviving client and town keep ticking and moving:
+The per-player death scenario drives two authenticated clients through a combat
+death and proves that the character, its roster slot, and its lease are kept,
+no archive path exists, only the dying client receives the `player_death`
+screen, the dying client respawns at a validated waypoint, and the surviving
+client and town keep ticking and moving:
 
 ```sh
 godot --headless --path . res://tests/death_flow_smoke.tscn
@@ -1121,8 +1122,8 @@ Offline play uses this exact protocol and server. The launcher starts the real
 auth/portal service and the real dedicated server on IPv4 loopback, then points
 the client at an ephemeral `ws://127.0.0.1:<port>` endpoint. The server receives
 `--auth-url=http://127.0.0.1:8091`, so character entry, durable saves, town
-persistence, permadeath, reconnect, and the ten-second grace behave identically
-to online play. The auth/portal uses a separate offline SQLite file, and the
+persistence, temporary death and waypoint respawn, reconnect, and the
+ten-second grace behave identically to online play. The auth/portal uses a separate offline SQLite file, and the
 launcher never reads or writes the online database. Only the transport is
 plaintext: loopback traffic is not exposed and no public VPS is contacted.
 

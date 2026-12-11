@@ -33,10 +33,13 @@ by the manifest.
 | `scripts/enemy_tunables.gd` | Enemy stats, awareness timings, and archetype fields. |
 | `scripts/town_spawn_layout.gd` | Stable-ID player/enemy roster that references named posts. |
 | `scripts/town_spawn_slot.gd` | One enemy posting: stable slot index, enemy ID, and post ID. |
-| `scripts/town_rules.gd` | Town clear countdown, respawn cooldown, and respawn safe distance. |
+| `scripts/town_rules.gd` | Town clear countdown, respawn cooldown, respawn safe distance, respawn invulnerability, and the respawn waypoint list. |
+| `scripts/respawn_waypoint_def.gd` | One respawn waypoint: stable ID, display name, post reference, and halo scene. |
+| `scripts/respawn_waypoint.gd` | Shared in-world halo marker instanced at each waypoint's post. |
+| `scenes/respawn_waypoint.tscn` | The checked-in halo scene referenced by the `town_spawn` waypoint. |
 | `scripts/town_posts.gd` | Deploy-only named spawn anchors; content may only reference them. |
 | `resources/tunables/` | Checked-in player and enemy tuning resources. |
-| `resources/town/` | Checked-in town spawn layout and town rules. |
+| `resources/town/` | Checked-in town spawn layout, town rules, and respawn waypoint resources. |
 | `resources/equipment/` | Checked-in cosmetic `EquipmentDef` resources. |
 | `tests/content_registry_smoke.gd` | Acceptance and invalid-pack test suite. |
 | `tests/content_pack_store_smoke.gd` | Store outcome, activation, and rollback test suite. |
@@ -143,7 +146,7 @@ The coastal town resolves two stable IDs at startup:
 | ID | Type | Purpose |
 | --- | --- | --- |
 | `coastal_town_spawns` | `town_spawn_layout` | Co-op entry posts plus the fifteen authored enemy postings. |
-| `coastal_town_rules` | `town_rules` | Clear countdown, post-respawn cooldown, and the respawn safe distance. |
+| `coastal_town_rules` | `town_rules` | Clear countdown, post-respawn cooldown, the respawn safe distance, player respawn invulnerability, and the respawn waypoints. |
 
 A `town_spawn_layout` resource carries:
 
@@ -168,6 +171,65 @@ A `town_rules` resource carries:
 | `clear_countdown_ms` | `>= 0`. Milliseconds the town stays cleared before the roster respawns. The checked-in value is `60000`. |
 | `respawn_cooldown_ms` | `>= 0`. Milliseconds after a completed respawn before a fresh clear countdown may start. |
 | `respawn_min_player_distance_m` | `> 0`. Minimum horizontal distance a respawning enemy keeps from a living player. |
+| `respawn_invulnerability_ms` | `>= 0`. Milliseconds of invulnerability a player gets after respawning at a waypoint. `0` disables the guard. The checked-in value is `2000`. The death handler never hardcodes a duration. |
+| `waypoints` | Ordered array of `RespawnWaypointDef` entries, described below. Each entry is validated as listed under "Respawn waypoints". |
+
+### Respawn waypoints
+
+Player death is temporary: the character, roster slot, and online lease are
+kept, and the player respawns at a waypoint (see `docs/NETWORKING.md`). The
+waypoints are content, owned by the `town_rules` resource. Adding one is a data
+change, not a code change. The checked-in pack authors exactly one,
+`town_spawn`, in `resources/town/respawn_waypoint_town_spawn.tres`.
+
+A `RespawnWaypointDef` (an entry of `town_rules.waypoints`, not a separate
+manifest entry) carries:
+
+| Field | Rule |
+| --- | --- |
+| `id` | Stable waypoint ID, the only value the server and client exchange. It follows the stable-ID grammar and must be unique within the town rules' waypoint list. Waypoint IDs are not manifest resource IDs, so they do not share the manifest-wide uniqueness check. The checked-in value is `town_spawn`. |
+| `display_name` | Non-empty after trimming whitespace. The name shown on the death-screen map pin. The checked-in value is `Town Spawn`. |
+| `post_id` | Named anchor in the deploy-only `TownPosts` table. It must resolve. The checked-in value is `player_east_gate`. |
+| `halo_scene_path` | Existing `res://` path of a `PackedScene` for the in-world marker, instanced at the post by `LevelSimulation` in local play and in the online presentation. The checked-in value is `res://scenes/respawn_waypoint.tscn` (a hovering blue halo over a glowing ground circle). |
+
+Town respawn rules:
+
+- A waypoint's position is never content data. The server resolves `post_id`
+  through `TownPosts`, so a content update cannot place a respawn over water,
+  inside geometry, or off the navmesh. The wire description of a waypoint is
+  `{id, name, position}`, built from the server-resolved post position.
+- Waypoint order is the stable order the server advertises and the client
+  renders. The first authored waypoint is the default/current waypoint, used
+  when a respawn request carries an empty `waypoint_id` and when a reconnect
+  after the grace window respawns the character without a choice.
+- The client sends only a waypoint ID. A request whose ID does not resolve
+  through the active town rules is refused with `unknown_waypoint`; a request
+  while alive is refused with `not_dead`.
+- A respawned body has full health and is invulnerable for
+  `respawn_invulnerability_ms`, applied identically by local play and the
+  dedicated server.
+- A waypoint whose post no longer resolves, or whose halo scene fails to load,
+  is skipped at runtime rather than guessed: it is neither advertised nor
+  marked in the world. Pack validation rejects these cases before activation,
+  so this only guards against an unvalidated pack.
+
+Waypoint validation rejects the whole pack, with an error naming the town
+rules entry and waypoint index, for:
+
+- a `null` entry in `waypoints`;
+- an `id` that is not a valid stable ID;
+- a duplicate waypoint `id` inside the same `waypoints` list (the error names
+  the index of the first use);
+- an empty or whitespace-only `display_name`;
+- a `post_id` that is not a post in `TownPosts` (checked verbatim, so an
+  unknown, empty, or misspelled post is rejected);
+- an empty `halo_scene_path`, a path that does not exist, or a path that is not
+  a `PackedScene`;
+- a negative `respawn_invulnerability_ms`.
+
+Validation does not currently require `waypoints` to be non-empty. A pack with
+no waypoints still activates, but its death screen has no pin to respawn at, so
+every town pack should author at least one.
 
 The named anchors themselves are deploy-only scene data in
 `scripts/town_posts.gd`. A content pack can re-post the occupying force and
@@ -276,7 +338,10 @@ through two independently loaded registries.
   unique non-negative slot indexes, unique post anchors, and every enemy ID and
   post ID must resolve. Unknown posts and dangling enemy IDs are rejected.
 - Town rules require a non-negative clear countdown and respawn cooldown plus a
-  positive respawn safe distance. Negative timings are rejected.
+  positive respawn safe distance. Negative timings are rejected. They also
+  require a non-negative `respawn_invulnerability_ms` and valid respawn
+  waypoints: stable, unique IDs, non-empty display names, resolvable posts, and
+  existing halo scenes.
 - References always use IDs, never object paths, resource instance IDs, or
   display names.
 - Saved equipment references use the shared stable-ID grammar. IDs are checked
@@ -337,8 +402,11 @@ After the manifest structure passes, the registry:
 13. Checks a town spawn layout for non-empty player entries and slots, unique
     slot indexes and post anchors, known post IDs in `TownPosts`, and enemy IDs
     that resolve to registered `enemy_tunables`.
-14. Checks town rules for non-negative timings and a positive respawn safe
-    distance.
+14. Checks town rules for non-negative timings (including
+    `respawn_invulnerability_ms`) and a positive respawn safe distance.
+15. Checks each respawn waypoint for a stable, unique ID, a non-empty display
+    name, a post known to `TownPosts`, and a halo scene that exists and is a
+    `PackedScene`.
 
 `LevelSimulation` additionally requires the default starting loadout to resolve
 before it spawns actors. This is a simulation spawn requirement, not a registry
@@ -636,5 +704,6 @@ The checked-in pack contains 2 weapons, 2 weapon skill sets, 10 standalone
 `EquipmentDef` resources for 36 manifest entries. The town layout posts all
 fifteen authored enemies and four
 co-op entry anchors; the rules hold a 60 s clear countdown, a 10 s respawn
-cooldown, and a 6 m respawn safe distance. The two other `.tres` files in
+cooldown, a 6 m respawn safe distance, a 2 s respawn invulnerability, and one
+respawn waypoint (`town_spawn`, "Town Spawn", at post `player_east_gate`). The two other `.tres` files in
 `resources/skills/` are the weapon skill sets, not skills.

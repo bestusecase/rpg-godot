@@ -39,7 +39,7 @@ client	client.character_select	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res
 
 # --- Auth/portal: real HTTPS + temporary SQLite + Fake email ----------------
 
-auth	auth.https_api_journey	300s	services/auth	go test ./internal/api -count=1 -v	HTTPS registration, verification, login, reset, sessions, characters, and game save/switch/leave
+auth	auth.https_api_journey	300s	services/auth	go test ./internal/api -count=1 -v	HTTPS registration, verification, login, reset, sessions, characters, the full lobby lifecycle and entry with its five token refusals, and game save/switch/leave
 auth	auth.account_sessions	180s	services/auth	go test ./internal/account -count=1 -v	Join-code policy, token expiry, sessions, reset, rate limits
 auth	auth.character_roster	180s	services/auth	go test ./internal/character -count=1 -v	Three-character cap, unique names, typed deletion, ownership isolation
 auth	auth.database_migrations	180s	services/auth	go test ./internal/database -count=1 -v	WAL/foreign keys, migrations, checksums, dormant legacy schema, transactions

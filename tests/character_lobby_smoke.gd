@@ -71,6 +71,10 @@ func _run() -> void:
 		"name": "lobby-client",
 		"game_token": token,
 		"lobby": true,
+		"sync_content": true,
+		# No local pack identity forces a content mismatch, so the client wants
+		# the server's pack as soon as it sees a welcome.
+		"content_manifest_path": "res://tests/.missing-content-pack/manifest.json",
 		"auto_input": false,
 	})
 	_check(error == OK, "the lobby client connects")
@@ -78,6 +82,9 @@ func _run() -> void:
 	_check(client.state == NetworkClient.State.JOINED, "the lobby handshake joins")
 	await _wait_until(func() -> bool: return not states.is_empty(), DEFAULT_TIMEOUT)
 	_check(not states.is_empty(), "the server returns the initial roster")
+	# Content sync waits for the entry welcome; asking from the lobby would be refused.
+	await _wait(0.3)
+	_check(client.state == NetworkClient.State.JOINED, "a content-syncing client stays in the lobby")
 	if states.is_empty():
 		await _shutdown()
 		return

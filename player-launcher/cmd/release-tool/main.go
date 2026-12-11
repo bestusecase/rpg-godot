@@ -106,6 +106,7 @@ func runSign(args []string, stdout io.Writer) error {
 
 	var tag, version, gameBuild, contentVersion, launcherVersion, minLauncher string
 	var releasedAt, outDir, keyID, keyFile string
+	var portalURL, gameURL string
 	var protocol, contentSchema int
 	var artifacts stringList
 	flags.StringVar(&tag, "tag", "", "release tag such as v1.2.3")
@@ -116,6 +117,8 @@ func runSign(args []string, stdout io.Writer) error {
 	flags.IntVar(&contentSchema, "content-schema", 0, "content schema version")
 	flags.StringVar(&launcherVersion, "launcher-version", "", "launcher version")
 	flags.StringVar(&minLauncher, "min-launcher", "", "minimum compatible launcher version")
+	flags.StringVar(&portalURL, "portal-url", "https://portal.ravine.fun", "signed portal endpoint")
+	flags.StringVar(&gameURL, "game-url", "wss://game.ravine.fun", "signed game endpoint")
 	flags.StringVar(&releasedAt, "released-at", "", "RFC3339 release time (default: now)")
 	flags.StringVar(&outDir, "out", "", "output directory")
 	flags.StringVar(&keyID, "key-id", "", "signing key identifier")
@@ -196,6 +199,10 @@ func runSign(args []string, stdout io.Writer) error {
 			MinLauncher:   minLauncher,
 			Protocol:      protocol,
 			ContentSchema: contentSchema,
+		},
+		Endpoints: release.Endpoints{
+			Portal: portalURL,
+			Game:   gameURL,
 		},
 		Artifacts: manifestArtifacts,
 		Signatures: []release.SignatureRef{{

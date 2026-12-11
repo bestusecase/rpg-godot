@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,6 +77,13 @@ type SignatureRef struct {
 	KeyID     string `json:"key_id"`
 }
 
+// Endpoints are the deployment addresses a launcher must use. They are part of
+// the signed bytes so changing a domain is a release, not a client rebuild.
+type Endpoints struct {
+	Portal string `json:"portal"`
+	Game   string `json:"game"`
+}
+
 // Manifest is the canonical release document. Its exact encoded bytes are
 // what the detached signature covers.
 type Manifest struct {
@@ -86,6 +94,7 @@ type Manifest struct {
 	Game          GameInfo       `json:"game"`
 	Launcher      LauncherInfo   `json:"launcher"`
 	Compatibility Compatibility  `json:"compatibility"`
+	Endpoints     Endpoints      `json:"endpoints"`
 	Artifacts     []Artifact     `json:"artifacts"`
 	Signatures    []SignatureRef `json:"signatures"`
 	SignatureFile string         `json:"signature_file"`
@@ -113,6 +122,24 @@ var (
 	sha256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	versionTag    = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
 )
+
+func validateEndpoint(raw, scheme, name string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("release endpoints.%s must not be empty", name)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" {
+		return fmt.Errorf("release endpoints.%s must be an absolute %s URL", name, scheme)
+	}
+	if parsed.Scheme != scheme {
+		return fmt.Errorf("release endpoints.%s must use %s (got %s)", name, scheme, parsed.Scheme)
+	}
+	if parsed.User != nil || parsed.Fragment != "" {
+		return fmt.Errorf("release endpoints.%s must not carry credentials or a fragment", name)
+	}
+	return nil
+}
 
 // EncodeManifest returns the canonical bytes that are signed and published.
 func EncodeManifest(manifest Manifest) ([]byte, error) {
@@ -217,6 +244,12 @@ func ValidateManifest(manifest Manifest) error {
 	if manifest.Compatibility.ContentSchema != manifest.Game.ContentSchema {
 		return fmt.Errorf("compatibility content_schema %d does not match game content_schema %d",
 			manifest.Compatibility.ContentSchema, manifest.Game.ContentSchema)
+	}
+	if err := validateEndpoint(manifest.Endpoints.Portal, "https", "portal"); err != nil {
+		return err
+	}
+	if err := validateEndpoint(manifest.Endpoints.Game, "wss", "game"); err != nil {
+		return err
 	}
 	if manifest.SignatureFile == "" {
 		return errors.New("signature_file must not be empty")

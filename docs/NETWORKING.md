@@ -600,6 +600,37 @@ Swing, damage, and death are reliable `combat_event` messages:
   existing clients, and no new field is required in `hello`, `welcome`, or a
   snapshot.
 
+## Server-brokered character lobby and in-game character select
+
+A new authenticated client asks for the lobby with the same `hello` used for
+direct entry, adding `"lobby": true` and presenting the single-use game token.
+The game server calls the auth service's service-internal lobby endpoint, which
+consumes the game token, issues a short-lived opaque lobby token, and returns the
+account roster. The lobby token stays in the game-server process and never
+reaches the client.
+
+The client sends stable lobby commands over WSS: `lobby_list`, `lobby_create`
+(`name`, `body_color`), `lobby_select` (`character_id`), `lobby_delete`
+(`character_id`, `name`), and `lobby_enter` (`character_id`). The server returns
+a versioned `lobby_state` with the roster, selection, three-character limit, and
+a stable error code on refusal:
+
+```json
+{"t":"lobby_state","ch":"reliable","ok":true,
+ "characters":[{"id":101,"name":"Ayla","body_color":"#aabbcc",
+                "created_at":"2026-03-01T10:00:00Z"}],
+ "selected_id":101,"limit":3}
+```
+
+Creation selects the new character. Duplicate names, invalid names or colours,
+the roster limit, a wrong typed deletion name, an already-online character, and
+an expired lobby return stable codes that the in-game screen shows inline.
+Deleting requires the typed character name and frees the slot immediately.
+`lobby_enter` consumes the lobby token and then follows the normal welcome,
+world-state, lease, and one-online-character path. A reused, expired, or unknown
+lobby token is refused. The client never receives the account session token,
+the lobby token, or the portal URL.
+
 ## Per-player temporary death and waypoint respawn
 
 Death is a per-player, temporary event. Combat damage or the town harbour kill

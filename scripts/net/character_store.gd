@@ -45,6 +45,37 @@ func enter(_request: Dictionary) -> Dictionary:
 	return _unimplemented()
 
 
+## Exchanges a single-use game token for a short-lived lobby token and the
+## account's roster. Request: `{game_token, protocol, server_id}`.
+func begin_lobby(_request: Dictionary) -> Dictionary:
+	return _unimplemented()
+
+
+## Returns the roster for an authenticated lobby token.
+func lobby_list(_lobby_token: String) -> Dictionary:
+	return _unimplemented()
+
+
+## Creates and selects one character through the lobby.
+func lobby_create(_lobby_token: String, _name: String, _body_color: String) -> Dictionary:
+	return _unimplemented()
+
+
+## Saves a selection through the lobby.
+func lobby_select(_lobby_token: String, _character_id: int) -> Dictionary:
+	return _unimplemented()
+
+
+## Deletes one character after the typed-name confirmation.
+func lobby_delete(_lobby_token: String, _character_id: int, _name: String) -> Dictionary:
+	return _unimplemented()
+
+
+## Consumes the lobby token and attaches the chosen character.
+func lobby_enter(_lobby_token: String, _character_id: int) -> Dictionary:
+	return _unimplemented()
+
+
 ## Saves durable state and renews the online lease.
 func save(_run_token: String, _state: Dictionary) -> Dictionary:
 	return _unimplemented()

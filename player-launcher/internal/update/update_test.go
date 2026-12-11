@@ -83,6 +83,9 @@ func newFixture(t *testing.T, mutate func(*release.Manifest)) *fixture {
 		Compatibility: release.Compatibility{
 			MinLauncher: "0.2.0", Protocol: 1, ContentSchema: 1,
 		},
+		Endpoints: release.Endpoints{
+			Portal: "https://portal.ravine.fun", Game: "wss://game.ravine.fun",
+		},
 		Artifacts: []release.Artifact{
 			{
 				Name: launcherName, Kind: "launcher", Platform: runtime.GOOS, Arch: runtime.GOARCH,

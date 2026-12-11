@@ -68,6 +68,10 @@ SHA-256, so a truncated or replaced manifest fails before ed25519 verification.
     "protocol": 1,
     "content_schema": 1
   },
+  "endpoints": {
+    "portal": "https://portal.ravine.fun",
+    "game": "wss://game.ravine.fun"
+  },
   "artifacts": [
     {
       "name": "RpgGodot-linux-x86_64",
@@ -111,6 +115,7 @@ SHA-256, so a truncated or replaced manifest fails before ed25519 verification.
 | `game.content_version` / `content_schema` | Content pack version and schema from `content/manifest.json`. |
 | `launcher.version` / `min_version` | Launcher build in this release and the minimum launcher it supports. |
 | `compatibility` | Install gate: minimum launcher, protocol, and content schema. |
+| `endpoints` | Signed `https` portal and `wss` game addresses; no player-entered server URL. |
 | `artifacts[]` | Exact published file names, kinds, platforms, sizes, and lowercase SHA-256. |
 | `signatures[]` | Detached signature files, algorithm, and key id. |
 | `signature_file` | Name of the detached signature asset; must match a `signatures[]` entry. |

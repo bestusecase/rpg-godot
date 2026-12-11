@@ -5,10 +5,13 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/auth"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/compat"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
@@ -31,6 +34,11 @@ type windowConfig struct {
 	Credentials credential.Store
 	Stdout      io.Writer
 	Stderr      io.Writer
+	// Executable is the launcher file the window runs from and updates. It is
+	// captured at startup because after an update replaces the file the
+	// operating system may report the running path with a "(deleted)" suffix.
+	// Defaults to os.Executable.
+	Executable string
 	// OnGameEndpoint is told about the signed game address after a release check.
 	OnGameEndpoint func(string)
 	// Now defaults to time.Now.
@@ -47,6 +55,9 @@ type windowRuntime struct {
 	gameURL     string
 	client      string
 	loginExpiry time.Time
+	// swapPending is true when a Windows helper restarts the launcher itself
+	// after this process exits.
+	swapPending bool
 }
 
 func (w *windowRuntime) auth() (*auth.Client, error) {
@@ -66,6 +77,9 @@ func (w *windowRuntime) now() time.Time {
 // newWindowPorts wires the presenter's ports to the auth client, the private
 // session file, the credential store, the signed updater, and the launcher.
 func newWindowPorts(cfg windowConfig) presenter.Ports {
+	if cfg.Executable == "" {
+		cfg.Executable, _ = os.Executable()
+	}
 	w := &windowRuntime{cfg: cfg, authURL: cfg.AuthURL, gameURL: cfg.GameURL, client: cfg.Client}
 	return presenter.Ports{
 		LauncherVersion: Version,
@@ -144,11 +158,13 @@ func newWindowPorts(cfg windowConfig) presenter.Ports {
 			_, err = client.CompletePasswordReset(ctx, code, password)
 			return err
 		},
-		LoadCredential:   w.loadCredential,
-		SaveCredential:   w.saveCredential,
-		DeleteCredential: func(ctx context.Context) error { return cfg.Credentials.Delete(ctx) },
-		CheckUpdate:      w.checkUpdate,
-		InstallUpdate:    w.installUpdate,
+		LoadCredential:       w.loadCredential,
+		SaveCredential:       w.saveCredential,
+		DeleteCredential:     func(ctx context.Context) error { return cfg.Credentials.Delete(ctx) },
+		CheckUpdate:          w.checkUpdate,
+		InstallUpdate:        w.installUpdate,
+		ResolveCompatibility: w.resolveCompatibility,
+		Restart:              w.restart,
 		ClientPath: func() (string, bool) {
 			w.mu.Lock()
 			path := w.client
@@ -212,12 +228,20 @@ func (w *windowRuntime) saveCredential(ctx context.Context, email, password stri
 	return w.cfg.Credentials.Save(ctx, credential.Credential{Email: email, AuthURL: authURL, Password: password})
 }
 
-func (w *windowRuntime) checkUpdate(ctx context.Context) (presenter.UpdateResult, error) {
-	result, err := update.Check(ctx, update.Config{
+func (w *windowRuntime) updateConfig() update.Config {
+	return update.Config{
 		ReleaseBaseURL: w.cfg.ReleaseURL,
+		Executable:     w.cfg.Executable,
 		CurrentVersion: Version,
+		Protocol:       SupportedProtocol,
+		ContentSchema:  SupportedContentSchema,
 		WithClient:     true,
-	})
+	}
+}
+
+// record keeps what a release result teaches the window: the signed endpoints,
+// the installed client, and whether a helper will restart the launcher.
+func (w *windowRuntime) record(result update.Result) presenter.UpdateResult {
 	w.mu.Lock()
 	if result.ClientPath != "" {
 		w.client = result.ClientPath
@@ -228,38 +252,78 @@ func (w *windowRuntime) checkUpdate(ctx context.Context) (presenter.UpdateResult
 	if result.Endpoints.Game != "" {
 		w.gameURL = result.Endpoints.Game
 	}
+	if result.Pending {
+		w.swapPending = true
+	}
 	game := result.Endpoints.Game
 	w.mu.Unlock()
 	if game != "" && w.cfg.OnGameEndpoint != nil {
 		w.cfg.OnGameEndpoint(game)
 	}
 	return presenter.UpdateResult{
-		ClientCurrent:   result.ClientCurrent,
-		ClientInstalled: result.ClientInstalled,
-		ClientVersion:   result.Version,
-	}, err
+		ClientCurrent:    result.ClientCurrent,
+		ClientInstalled:  result.ClientInstalled,
+		ClientVersion:    result.Version,
+		LauncherNewer:    result.LauncherNewer,
+		LauncherStaged:   result.LauncherStaged,
+		LauncherRequired: result.LauncherRequired,
+		LauncherVersion:  result.Version,
+		Installed:        result.Installed,
+	}
 }
 
-func (w *windowRuntime) installUpdate(ctx context.Context, report func(float64, string)) error {
+func (w *windowRuntime) checkUpdate(ctx context.Context) (presenter.UpdateResult, error) {
+	result, err := update.Check(ctx, w.updateConfig())
+	return w.record(result), err
+}
+
+// installUpdate stages the signed release: it installs a missing or stale
+// client and puts a newer launcher on disk. It never restarts the launcher.
+func (w *windowRuntime) installUpdate(ctx context.Context, report func(float64, string)) (presenter.UpdateResult, error) {
 	report(0.0, "Downloading")
-	result, err := update.Update(ctx, update.Config{
-		ReleaseBaseURL: w.cfg.ReleaseURL,
-		CurrentVersion: Version,
-		WithClient:     true,
-	})
+	result, err := update.Update(ctx, w.updateConfig())
 	if err != nil {
-		return err
-	}
-	if result.ClientPath != "" {
-		w.mu.Lock()
-		w.client = result.ClientPath
-		w.mu.Unlock()
+		return presenter.UpdateResult{}, err
 	}
 	report(1.0, "Ready")
-	return nil
+	return w.record(result), nil
 }
 
-func (w *windowRuntime) launch(ctx context.Context, sessionToken, endpoint, client string, _ func()) error {
+// resolveCompatibility installs the signed release for the contract a rejecting
+// server requires, which may be a protocol bump this launcher predates.
+func (w *windowRuntime) resolveCompatibility(ctx context.Context, rejection presenter.CompatibilityRejection, report func(float64, string)) (presenter.UpdateResult, error) {
+	config := w.updateConfig()
+	config.RequiredProtocol = rejection.RequiredProtocol
+	config.RequiredContentSchema = rejection.RequiredContentSchema
+	report(0.0, "Downloading")
+	result, err := update.Update(ctx, config)
+	if err != nil {
+		if errors.Is(err, update.ErrIncompatible) || errors.Is(err, update.ErrNotNewer) {
+			// The feed is valid but has no release for this server.
+			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true}, nil
+		}
+		return presenter.UpdateResult{}, err
+	}
+	report(1.0, "Ready")
+	return w.record(result), nil
+}
+
+// restart starts the replacement launcher. On Windows a staged swap is finished
+// by a helper that restarts the launcher once this process exits, so nothing is
+// started here; otherwise the replaced file is started directly.
+func (w *windowRuntime) restart(context.Context) error {
+	w.mu.Lock()
+	pending := w.swapPending
+	w.mu.Unlock()
+	if pending && runtime.GOOS == "windows" {
+		return nil
+	}
+	command := exec.Command(w.cfg.Executable, os.Args[1:]...)
+	command.Stdout, command.Stderr = w.cfg.Stdout, w.cfg.Stderr
+	return command.Start()
+}
+
+func (w *windowRuntime) launch(ctx context.Context, sessionToken, endpoint, client string, onStarted func()) error {
 	clientAuth, err := w.auth()
 	if err != nil {
 		return err
@@ -268,16 +332,28 @@ func (w *windowRuntime) launch(ctx context.Context, sessionToken, endpoint, clie
 	if err != nil {
 		return err
 	}
-	return launcher.Run(ctx, launcher.Config{
+	// The client prints one structured rejection line when the server refuses
+	// its version; only that whitelisted metadata is read.
+	monitor := compat.NewMonitor(w.cfg.Stdout, w.cfg.Stderr)
+	err = runClient(ctx, launcher.Config{
 		Executable: client,
 		Mode:       string(shell.ModeOnline),
 		UserArgs:   []string{"--connect=" + endpoint},
-		Stdout:     w.cfg.Stdout,
-		Stderr:     w.cfg.Stderr,
+		Stdout:     monitor.Stdout(),
+		Stderr:     monitor.Stderr(),
 		Log:        w.cfg.Stderr,
+		OnStarted:  onStarted,
 		Handoff: handoff.Options{
 			GameToken:          gameToken.Token,
 			GameTokenExpiresAt: gameToken.ExpiresAt,
 		},
 	})
+	monitor.Flush()
+	if mismatch, ok := monitor.Rejection(); ok && mismatch.UpdateRequired {
+		return &presenter.CompatibilityRejection{
+			RequiredProtocol:      mismatch.RequiredProtocol,
+			RequiredContentSchema: mismatch.RequiredContentSchema,
+		}
+	}
+	return err
 }

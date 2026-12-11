@@ -354,3 +354,53 @@ func environmentWithoutCredentialNames() []string {
 	}
 	return out
 }
+
+func TestRunReportsStartOnlyAfterTheHandshakeSucceeds(t *testing.T) {
+	capturePath := filepath.Join(t.TempDir(), "helper-capture.json")
+	t.Setenv("GO_WANT_LAUNCHER_HELPER", "1")
+	t.Setenv("LAUNCHER_HELPER_CAPTURE", capturePath)
+
+	started := 0
+	err := Run(context.Background(), Config{
+		Executable: os.Args[0],
+		Mode:       "online",
+		ExtraArgs:  []string{"-test.run=TestLauncherHelperProcess"},
+		Stdout:     io.Discard,
+		Stderr:     io.Discard,
+		Log:        io.Discard,
+		Env:        environmentWithoutCredentialNames(),
+		OnStarted: func() {
+			if _, err := os.Stat(capturePath); err != nil {
+				t.Errorf("OnStarted ran before the child read its descriptor: %v", err)
+			}
+			started++
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if started != 1 {
+		t.Fatalf("OnStarted ran %d times, want once", started)
+	}
+}
+
+func TestRunDoesNotReportStartWhenTheChildNeverHandsOff(t *testing.T) {
+	t.Setenv("GO_WANT_LAUNCHER_HELPER", "")
+	started := false
+	err := Run(context.Background(), Config{
+		Executable: os.Args[0],
+		Mode:       "online",
+		ExtraArgs:  []string{"-test.run=TestNoSuchTestExitsAtOnce"},
+		Stdout:     io.Discard,
+		Stderr:     io.Discard,
+		Log:        io.Discard,
+		Env:        environmentWithoutCredentialNames(),
+		OnStarted:  func() { started = true },
+	})
+	if err == nil {
+		t.Fatal("a child that never completed the handshake was reported as a success")
+	}
+	if started {
+		t.Fatal("OnStarted ran although the game never started")
+	}
+}

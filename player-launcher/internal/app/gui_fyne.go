@@ -103,6 +103,7 @@ type guiView struct {
 	progress *widget.ProgressBar
 	play     *widget.Button
 	forget   *widget.Button
+	restart  *widget.Button
 }
 
 func (v *guiView) run(ctx context.Context) {
@@ -344,6 +345,13 @@ func (v *guiView) build() {
 			fyne.Do(v.render)
 		}()
 	})
+	v.restart = widget.NewButton("RESTART", func() {
+		go func() {
+			// A failed restart is shown from the snapshot, not a dialog.
+			_ = v.presenter.Restart(context.Background())
+			fyne.Do(v.render)
+		}()
+	})
 	v.forget = widget.NewButton("FORGET PASSWORD", func() {
 		go func() {
 			_ = v.presenter.ForgetPassword(context.Background())
@@ -359,7 +367,7 @@ func (v *guiView) build() {
 		v.primary,
 		v.progress,
 		v.status,
-		container.NewHBox(v.play, retry, v.forget, logout),
+		container.NewHBox(v.play, v.restart, retry, v.forget, logout),
 		widget.NewLabel(fmt.Sprintf("Launcher %s", Version)),
 	)
 }
@@ -407,6 +415,15 @@ func (v *guiView) render() {
 	}
 	if snapshot.SignedIn {
 		v.account.SetText(snapshot.AccountEmail)
+	}
+	if snapshot.QuitRequested {
+		v.app.Quit()
+		return
+	}
+	if snapshot.RestartAvailable {
+		v.restart.Show()
+	} else {
+		v.restart.Hide()
 	}
 	v.remember.SetChecked(snapshot.RememberPassword)
 	if snapshot.PasswordRemembered {

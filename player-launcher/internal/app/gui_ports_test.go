@@ -17,8 +17,10 @@ import (
 
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/credential/credentialtest"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/presenter"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
+	"github.com/bestusecase/rpg-godot/player-launcher/internal/update"
 )
 
 const windowPassword = "window secret passphrase"
@@ -66,6 +68,11 @@ func newFakePortal(t *testing.T) *fakePortal {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status": "valid", "account_id": 7, "email": "player@example.com",
 				"session_id": 1, "expires_at": portal.expiresAt.Format(time.RFC3339),
+			})
+		case "/api/v1/game-token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "issued", "token": "game-token-secret",
+				"expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
 			})
 		case "/api/v1/logout":
 			portal.logouts = append(portal.logouts, r.Header.Get("Authorization"))
@@ -271,4 +278,93 @@ func TestWindowStaleRememberedPasswordIsRemoved(t *testing.T) {
 	if got := p.Snapshot(); got.SignedIn || got.Screen != presenter.ScreenSignIn {
 		t.Fatalf("snapshot = %+v", got)
 	}
+}
+
+func TestWindowGameRejectionRunsTheCompatibilityUpdatePath(t *testing.T) {
+	portal := newFakePortal(t)
+	original := runClient
+	t.Cleanup(func() { runClient = original })
+	var order []string
+	runClient = func(_ context.Context, config launcher.Config) error {
+		order = append(order, "launch")
+		config.OnStarted()
+		_, _ = io.WriteString(config.Stderr, `CLIENT REJECTED {"code":"incompatible_protocol","reason":"client_too_old",`+
+			`"reason_code":"update_required","update_required":true,`+
+			`"required_protocol":2,"client_protocol":1,"required_content_schema":1}`+"\n")
+		return errors.New("godot exited: exit status 1")
+	}
+
+	path := filepath.Join(t.TempDir(), "session.json")
+	var resolved []presenter.CompatibilityRejection
+	ports := newWindowPorts(windowConfig{
+		SessionPath: path, AuthURL: portal.server.URL, GameURL: "wss://game.example.test",
+		Credentials: credentialtest.New(), Stdout: io.Discard, Stderr: io.Discard,
+	})
+	ports.CheckUpdate = func(context.Context) (presenter.UpdateResult, error) {
+		return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true}, nil
+	}
+	ports.ClientPath = func() (string, bool) { return "/opt/game/client", true }
+	ports.ResolveCompatibility = func(_ context.Context, rejection presenter.CompatibilityRejection, _ func(float64, string)) (presenter.UpdateResult, error) {
+		order = append(order, "update")
+		resolved = append(resolved, rejection)
+		return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true, Installed: true}, nil
+	}
+	ports.OnGameStarted = func() { order = append(order, "hide") }
+	ports.OnGameExited = func() { order = append(order, "show") }
+	p := presenter.New(ports)
+
+	if err := p.SignIn(context.Background(), "player@example.com", windowPassword); err != nil {
+		t.Fatalf("SignIn() error = %v", err)
+	}
+	p.Start(context.Background())
+	if err := p.Play(context.Background()); err != nil {
+		t.Fatalf("Play() error = %v, want the update path rather than a dialog", err)
+	}
+	if len(resolved) != 1 || resolved[0] != (presenter.CompatibilityRejection{RequiredProtocol: 2, RequiredContentSchema: 1}) {
+		t.Fatalf("resolved = %+v", resolved)
+	}
+	if got := strings.Join(order, ","); got != "launch,hide,show,update" {
+		t.Fatalf("order = %s", got)
+	}
+	if got := p.Snapshot(); !got.PlayEnabled || got.Error != "" {
+		t.Fatalf("snapshot = %+v", got)
+	}
+}
+
+func TestWindowRecordsWhatTheReleaseResultTeaches(t *testing.T) {
+	w := &windowRuntime{}
+	got := w.record(update.Result{
+		Version: "0.2.0", ClientCurrent: true, ClientInstalled: true, ClientPath: "/opt/game/client",
+		LauncherNewer: true, LauncherStaged: true, LauncherRequired: true, Installed: true, Pending: true,
+	})
+	if !got.LauncherNewer || !got.LauncherStaged || !got.LauncherRequired || !got.Installed || got.LauncherVersion != "0.2.0" {
+		t.Fatalf("mapped result = %+v", got)
+	}
+	if !w.swapPending || w.client != "/opt/game/client" {
+		t.Fatalf("runtime = %+v", w)
+	}
+}
+
+func TestWindowRestartStartsTheReplacedLauncherFromItsCapturedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as the replacement launcher")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "restarted")
+	script := filepath.Join(dir, "player-launcher")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\" > '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ports := newWindowPorts(windowConfig{Executable: script, Stdout: io.Discard, Stderr: io.Discard})
+	if err := ports.Restart(context.Background()); err != nil {
+		t.Fatalf("Restart() error = %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(marker); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the replacement launcher was not started")
 }

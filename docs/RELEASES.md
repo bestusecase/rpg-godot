@@ -113,7 +113,7 @@ SHA-256, so a truncated or replaced manifest fails before ed25519 verification.
 | `game.build` | Build identity reported by `--print-build-info`. |
 | `game.protocol` | WebSocket/game protocol version (`NetProtocol`). |
 | `game.content_version` / `content_schema` | Content pack version and schema from `content/manifest.json`. |
-| `launcher.version` / `min_version` | Launcher build in this release and the minimum launcher it supports. |
+| `launcher.version` / `min_version` | Launcher build in this release and the minimum launcher it supports. A running launcher below `compatibility.min_launcher` or `launcher.min_version` gets a **required** update (see below). |
 | `compatibility` | Install gate: minimum launcher, protocol, and content schema. |
 | `endpoints` | Signed `https` portal and `wss` game addresses; no player-entered server URL. |
 | `artifacts[]` | Exact published file names, kinds, platforms, sizes, and lowercase SHA-256. |
@@ -255,6 +255,20 @@ requires:
   update-required UX through `--required-protocol` /
   `--required-content-schema`);
 - a `launcher` artifact (and optional `client` artifact) for its platform/arch.
+
+The launcher window classifies a newer release from the same signed fields:
+
+- **Required**: the running launcher is below `compatibility.min_launcher` or
+  `launcher.min_version`. The window stages the launcher, then restarts
+  automatically.
+- **Optional**: the running launcher still meets the minimum. The window stages
+  the launcher, offers a Restart action, and keeps Play available.
+- **Client repair**: a missing or stale client (any size or SHA-256 that differs
+  from the signed `client` artifact) is installed even when the launcher version
+  is current.
+- A launcher that is already staged (recorded in `state.json` with the same
+  manifest hash and an entry file matching the signed hash) is not installed
+  again on the next check; it only waits for the restart.
 
 Only then does it download, checking the signed size and SHA-256 while
 streaming. A wrong size, hash, signature, version, or compatibility value is

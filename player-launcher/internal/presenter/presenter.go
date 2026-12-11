@@ -53,6 +53,13 @@ type Snapshot struct {
 	Playing     bool
 	Progress    float64
 	Stage       string
+	// RestartAvailable is true when a newer launcher is staged and an optional
+	// Restart action should be offered; Play stays available. Restarting is true
+	// while a restart is under way, and QuitRequested tells the window to close
+	// because the replacement launcher has been started.
+	RestartAvailable bool
+	Restarting       bool
+	QuitRequested    bool
 	// Warning is non-blocking; it keeps Play enabled when a verified client is
 	// installed but the update check failed.
 	Warning string
@@ -86,6 +93,29 @@ type UpdateResult struct {
 	// ClientInstalled is true when a verified client exists on disk.
 	ClientInstalled bool
 	ClientVersion   string
+	// LauncherNewer is true when the signed launcher is newer than the running
+	// one. LauncherStaged is true when it is already on disk and only needs a
+	// restart. LauncherRequired is true when the running launcher is below the
+	// release's minimum, so the restart cannot be postponed. Installed is true
+	// when an install changed files.
+	LauncherNewer    bool
+	LauncherStaged   bool
+	LauncherRequired bool
+	LauncherVersion  string
+	Installed        bool
+}
+
+// CompatibilityRejection is returned by Ports.Launch when the game exited
+// because the server refused this client's version. It carries only the
+// protocol and content schema the server requires.
+type CompatibilityRejection struct {
+	RequiredProtocol      int
+	RequiredContentSchema int
+}
+
+// Error implements error.
+func (e *CompatibilityRejection) Error() string {
+	return "the server requires a newer game version"
 }
 
 // Ports are the presenter's entire outside world. Every field is optional in
@@ -124,14 +154,23 @@ type Ports struct {
 	RequestPasswordReset  func(ctx context.Context, email string) error
 	CompletePasswordReset func(ctx context.Context, code, password string) error
 
-	CheckUpdate   func(ctx context.Context) (UpdateResult, error)
-	InstallUpdate func(ctx context.Context, progress func(fraction float64, stage string)) error
+	CheckUpdate func(ctx context.Context) (UpdateResult, error)
+	// InstallUpdate installs the missing or stale client and stages a newer
+	// launcher; it never restarts. ResolveCompatibility does the same for the
+	// release a rejecting server requires.
+	InstallUpdate        func(ctx context.Context, progress func(fraction float64, stage string)) (UpdateResult, error)
+	ResolveCompatibility func(ctx context.Context, rejection CompatibilityRejection, progress func(fraction float64, stage string)) (UpdateResult, error)
+	// Restart starts the replacement launcher. It returns nil once the window
+	// should close; the window never closes itself on a failed restart.
+	Restart func(ctx context.Context) error
 
 	// Launch starts the installed game client with a short-lived handoff token
-	// and the signed game endpoint. It returns when the child exits.
-	Launch func(ctx context.Context, sessionToken, endpoint, clientPath string, onProgress func()) error
-	// OnGameStarted and OnGameExited let a window hide and reappear around the
-	// child process. They are optional.
+	// and the signed game endpoint, calls onStarted once the client has
+	// completed its handshake, and returns when the child exits. A server
+	// version rejection is returned as *CompatibilityRejection.
+	Launch func(ctx context.Context, sessionToken, endpoint, clientPath string, onStarted func()) error
+	// OnGameStarted runs when the game has really started and OnGameExited
+	// after it ended, so a window can hide and reappear. They are optional.
 	OnGameStarted func()
 	OnGameExited  func()
 	// GameEndpoint is the signed wss:// address.
@@ -149,6 +188,8 @@ type Presenter struct {
 	token    string
 	clientOK bool
 	screen   Screen
+	// lastInstalled records whether the most recent install changed anything.
+	lastInstalled bool
 }
 
 // New builds a presenter in the signed-out, checking state.
@@ -290,19 +331,31 @@ func (p *Presenter) Play(ctx context.Context) error {
 	if p.ports.ClientPath != nil {
 		clientPath, _ = p.ports.ClientPath()
 	}
-	if p.ports.OnGameStarted != nil {
-		p.ports.OnGameStarted()
+	// The window hides only once the game has really started, so a failed
+	// launch leaves it where the player can read the error.
+	started := false
+	onStarted := func() {
+		started = true
+		if p.ports.OnGameStarted != nil {
+			p.ports.OnGameStarted()
+		}
 	}
 	// Launch blocks for the life of the child process. The GUI dispatches this
 	// call from its own goroutine so the window can hide.
-	err := p.ports.Launch(ctx, token, p.ports.GameEndpoint, clientPath, func() {})
-	if p.ports.OnGameExited != nil {
+	err := p.ports.Launch(ctx, token, p.ports.GameEndpoint, clientPath, onStarted)
+	// Back to Ready first, so the window reappears in its final state.
+	p.finishGame()
+	if started && p.ports.OnGameExited != nil {
 		p.ports.OnGameExited()
 	}
-	p.finishGame()
-	if isSessionRejected(err) {
+	var rejection *CompatibilityRejection
+	switch {
+	case isSessionRejected(err):
 		p.recoverRejectedSession(ctx)
 		return ErrSessionRejected
+	case errors.As(err, &rejection):
+		p.resolveCompatibility(ctx, *rejection)
+		return nil
 	}
 	p.RetryUpdate(ctx)
 	return err
@@ -332,72 +385,176 @@ func (p *Presenter) checkAndInstall(ctx context.Context, install bool) {
 		p.refreshGate()
 		return
 	}
-	if p.ports.CheckUpdate != nil {
-		result, err := p.ports.CheckUpdate(ctx)
-		if err != nil {
-			p.mu.Lock()
-			p.snapshot.Checking = false
-			p.snapshot.Updating = false
-			p.snapshot.ClientVersion = result.ClientVersion
-			p.clientOK = result.ClientInstalled
-			if result.ClientInstalled {
-				p.snapshot.Warning = "Update check failed; the installed client is still playable."
-			} else {
-				p.snapshot.Error = "Update check failed: " + userMessage(err)
-			}
-			p.mu.Unlock()
-			p.refreshGate()
-			return
-		}
+	result, err := p.ports.CheckUpdate(ctx)
+	if err != nil {
 		p.mu.Lock()
-		p.clientOK = result.ClientCurrent
-		p.snapshot.ClientVersion = result.ClientVersion
 		p.snapshot.Checking = false
-		p.mu.Unlock()
-		if result.ClientCurrent {
-			p.mu.Lock()
-			p.snapshot.Updating = false
-			p.snapshot.Progress = 1.0
-			p.snapshot.Stage = "Ready"
-			p.mu.Unlock()
-			p.refreshGate()
-			return
+		p.snapshot.Updating = false
+		p.snapshot.ClientVersion = result.ClientVersion
+		p.clientOK = result.ClientInstalled
+		if result.ClientInstalled {
+			p.snapshot.Warning = "Update check failed; the installed client is still playable."
+		} else {
+			p.snapshot.Error = "Update check failed: " + userMessage(err)
 		}
-		if !install || p.ports.InstallUpdate == nil {
-			p.mu.Lock()
-			p.snapshot.Updating = false
-			p.snapshot.Stage = "Update available"
-			p.mu.Unlock()
-			p.refreshGate()
-			return
-		}
-		p.mu.Lock()
-		p.snapshot.Updating = true
-		p.snapshot.Stage = "Downloading"
-		p.snapshot.Progress = 0.0
 		p.mu.Unlock()
 		p.refreshGate()
-		err = p.ports.InstallUpdate(ctx, func(fraction float64, stage string) {
-			p.mu.Lock()
-			p.snapshot.Progress = clamp01(fraction)
-			if stage != "" {
-				p.snapshot.Stage = stage
-			}
-			p.snapshot.PrimaryLabel = fmt.Sprintf("Updating %d%%", int(p.snapshot.Progress*100))
-			p.mu.Unlock()
-		})
+		return
+	}
+	p.mu.Lock()
+	p.clientOK = result.ClientCurrent
+	p.snapshot.ClientVersion = result.ClientVersion
+	p.snapshot.Checking = false
+	p.mu.Unlock()
+
+	// A missing or stale client is repaired even when the launcher is current,
+	// and a newer launcher is staged unless it already is.
+	needsInstall := !result.ClientCurrent || (result.LauncherNewer && !result.LauncherStaged)
+	switch {
+	case !needsInstall:
 		p.mu.Lock()
 		p.snapshot.Updating = false
-		if err != nil {
-			p.snapshot.Error = "Update failed: " + userMessage(err)
-			p.clientOK = false
-		} else {
-			p.clientOK = true
-			p.snapshot.Progress = 1.0
-			p.snapshot.Stage = "Ready"
-			p.snapshot.Error = ""
-		}
+		p.snapshot.Progress = 1.0
+		p.snapshot.Stage = "Ready"
 		p.mu.Unlock()
+		p.refreshGate()
+		p.settleLauncher(ctx, result)
+	case !install || p.ports.InstallUpdate == nil:
+		p.mu.Lock()
+		p.snapshot.Updating = false
+		p.snapshot.Stage = "Update available"
+		p.mu.Unlock()
+		p.refreshGate()
+	default:
+		p.runInstall(ctx, result.ClientCurrent, p.ports.InstallUpdate)
+	}
+}
+
+// runInstall runs one install and then applies the staged-launcher rules.
+// clientWasCurrent decides whether a failure may still leave Play available.
+func (p *Presenter) runInstall(ctx context.Context, clientWasCurrent bool, run func(context.Context, func(float64, string)) (UpdateResult, error)) {
+	p.mu.Lock()
+	p.lastInstalled = false
+	p.snapshot.Updating = true
+	p.snapshot.Stage = "Downloading"
+	p.snapshot.Progress = 0.0
+	p.mu.Unlock()
+	p.refreshGate()
+	result, err := run(ctx, func(fraction float64, stage string) {
+		p.mu.Lock()
+		p.snapshot.Progress = clamp01(fraction)
+		if stage != "" {
+			p.snapshot.Stage = stage
+		}
+		p.snapshot.PrimaryLabel = fmt.Sprintf("Updating %d%%", int(p.snapshot.Progress*100))
+		p.mu.Unlock()
+	})
+	p.mu.Lock()
+	p.snapshot.Updating = false
+	switch {
+	case err != nil && clientWasCurrent:
+		// Only the launcher stage failed; the verified client still works.
+		p.snapshot.Warning = "Launcher update failed: " + userMessage(err) + ". Play still works."
+		p.snapshot.Stage = "Ready"
+	case err != nil:
+		p.snapshot.Error = "Update failed: " + userMessage(err)
+		p.clientOK = false
+	default:
+		p.clientOK = true
+		p.lastInstalled = result.Installed || result.LauncherStaged
+		p.snapshot.Progress = 1.0
+		p.snapshot.Stage = "Ready"
+		p.snapshot.Error = ""
+	}
+	p.mu.Unlock()
+	p.refreshGate()
+	if err == nil {
+		p.settleLauncher(ctx, result)
+	}
+}
+
+// settleLauncher applies the restart rules to a staged launcher: a required
+// update restarts at once, an optional one offers a Restart action and leaves
+// Play available.
+func (p *Presenter) settleLauncher(ctx context.Context, result UpdateResult) {
+	if !result.LauncherStaged {
+		return
+	}
+	if result.LauncherRequired {
+		_ = p.Restart(ctx)
+		return
+	}
+	p.mu.Lock()
+	p.snapshot.RestartAvailable = true
+	p.snapshot.Stage = restartStage(result.LauncherVersion)
+	p.mu.Unlock()
+}
+
+func restartStage(version string) string {
+	if version == "" {
+		return "A launcher update is ready. Restart to use it."
+	}
+	return "Launcher " + version + " is ready. Restart to use it."
+}
+
+// Restart starts the replacement launcher so the staged update takes effect.
+// On success the snapshot asks the window to close.
+func (p *Presenter) Restart(ctx context.Context) error {
+	p.mu.Lock()
+	if p.snapshot.Restarting || p.snapshot.QuitRequested || p.snapshot.Playing {
+		p.mu.Unlock()
+		return errors.New("restart is not available right now")
+	}
+	p.snapshot.Restarting = true
+	p.snapshot.RestartAvailable = false
+	p.snapshot.Stage = "Restarting to finish the update"
+	p.mu.Unlock()
+	p.refreshGate()
+
+	var err error
+	if p.ports.Restart == nil {
+		err = errors.New("restart is not configured")
+	} else {
+		err = p.ports.Restart(ctx)
+	}
+	p.mu.Lock()
+	p.snapshot.Restarting = false
+	if err != nil {
+		p.snapshot.RestartAvailable = true
+		p.snapshot.Error = "Could not restart the launcher. Close it and open it again to finish the update."
+	} else {
+		p.snapshot.QuitRequested = true
+	}
+	p.mu.Unlock()
+	p.refreshGate()
+	return err
+}
+
+// resolveCompatibility runs the update path after the server refused this
+// client, instead of leaving the player at a dialog.
+func (p *Presenter) resolveCompatibility(ctx context.Context, rejection CompatibilityRejection) {
+	if p.ports.ResolveCompatibility == nil {
+		p.mu.Lock()
+		p.snapshot.Error = "The server no longer accepts this version. Update the launcher and the game client."
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Lock()
+	p.snapshot.Error = ""
+	p.snapshot.Warning = ""
+	p.snapshot.Stage = "The server needs a newer version; updating"
+	p.mu.Unlock()
+	p.runInstall(ctx, false, func(ctx context.Context, report func(float64, string)) (UpdateResult, error) {
+		return p.ports.ResolveCompatibility(ctx, rejection, report)
+	})
+	p.mu.Lock()
+	noRelease := p.snapshot.Error == "" && !p.lastInstalled
+	if noRelease {
+		p.clientOK = false
+		p.snapshot.Error = "No signed release matches this server yet. Contact the server operator."
+	}
+	p.mu.Unlock()
+	if noRelease {
 		p.refreshGate()
 	}
 }
@@ -406,9 +563,12 @@ func (p *Presenter) refreshGate() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	canPlay := p.snapshot.SignedIn && p.clientOK && !p.snapshot.Checking &&
-		!p.snapshot.Updating && !p.snapshot.Playing
+		!p.snapshot.Updating && !p.snapshot.Playing &&
+		!p.snapshot.Restarting && !p.snapshot.QuitRequested
 	p.snapshot.PlayEnabled = canPlay
 	switch {
+	case p.snapshot.Restarting || p.snapshot.QuitRequested:
+		p.snapshot.PrimaryLabel = "Restarting"
 	case p.snapshot.Playing:
 		p.snapshot.PrimaryLabel = "Playing"
 	case p.snapshot.Updating:

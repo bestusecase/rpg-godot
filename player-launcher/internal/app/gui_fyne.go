@@ -97,6 +97,30 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 			}
 			return client.Logout(ctx, token)
 		},
+		Register: func(ctx context.Context, email, password, joinCode string) (bool, error) {
+			client, err := auth.New(*authURL)
+			if err != nil {
+				return false, err
+			}
+			result, err := client.Register(ctx, auth.RegisterRequest{Email: email, Password: password, JoinCode: joinCode})
+			return result.Delayed(), err
+		},
+		VerifyEmail: func(ctx context.Context, code string) error {
+			client, err := auth.New(*authURL)
+			if err != nil {
+				return err
+			}
+			_, err = client.Verify(ctx, code)
+			return err
+		},
+		ResendVerification: func(ctx context.Context, email string) (bool, error) {
+			client, err := auth.New(*authURL)
+			if err != nil {
+				return false, err
+			}
+			result, err := client.Resend(ctx, email)
+			return result.Delayed(), err
+		},
 		CheckUpdate: func(ctx context.Context) (presenter.UpdateResult, error) {
 			result, err := update.Check(ctx, update.Config{
 				ReleaseBaseURL: *releaseURL,
@@ -177,28 +201,35 @@ type guiView struct {
 	presenter *presenter.Presenter
 	authURL   string
 
-	app      fyne.App
-	window   fyne.Window
+	app    fyne.App
+	window fyne.Window
+
+	signIn, signUp, verify, main fyne.CanvasObject
+
+	signInEmail, signInPassword                            *widget.Entry
+	signInNotice, signInError                              *widget.Label
+	signUpEmail, signUpPassword, signUpConfirm, signUpJoin *widget.Entry
+	signUpError                                            *widget.Label
+	verifyCode, verifyPassword                             *widget.Entry
+	verifyNotice, verifyError                              *widget.Label
+
 	account  *widget.Label
 	primary  *widget.Label
 	status   *widget.Label
 	progress *widget.ProgressBar
 	play     *widget.Button
-	login    fyne.CanvasObject
-	main     fyne.CanvasObject
-	email    *widget.Entry
-	password *widget.Entry
 }
 
 func (v *guiView) run(ctx context.Context) {
 	v.app = app.NewWithID("fun.ravine.rpg")
 	v.window = v.app.NewWindow("RPG")
-	v.window.Resize(fyne.NewSize(560, 460))
+	v.window.Resize(fyne.NewSize(560, 520))
 	v.window.SetCloseIntercept(func() {
 		v.app.Quit()
 	})
 	v.build()
-	v.window.SetContent(v.content())
+	v.window.SetContent(container.NewStack(v.signIn, v.signUp, v.verify, v.main))
+	v.render()
 	v.window.Show()
 	go v.presenter.Start(ctx)
 	ticker := time.NewTicker(120 * time.Millisecond)
@@ -211,35 +242,142 @@ func (v *guiView) run(ctx context.Context) {
 	ticker.Stop()
 }
 
-func (v *guiView) build() {
-	v.email = widget.NewEntry()
-	v.email.SetPlaceHolder("you@example.com")
-	v.password = widget.NewPasswordEntry()
-	signIn := widget.NewButton("SIGN IN", func() {
+func errorLabel() *widget.Label {
+	label := widget.NewLabel("")
+	label.Importance = widget.DangerImportance
+	label.Wrapping = fyne.TextWrapWord
+	return label
+}
+
+func noticeLabel() *widget.Label {
+	label := widget.NewLabel("")
+	label.Wrapping = fyne.TextWrapWord
+	return label
+}
+
+func heading(text string) *widget.Label {
+	return widget.NewLabelWithStyle(text, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+}
+
+// action runs a presenter call off the UI thread and re-renders. Errors are
+// shown inline from the snapshot, never in a dialog.
+func (v *guiView) action(call func(ctx context.Context) error, after func(err error)) func() {
+	return func() {
 		go func() {
-			if err := v.presenter.SignIn(context.Background(), v.email.Text, v.password.Text); err != nil {
-				fyne.Do(func() {
-					dialog.ShowError(err, v.window)
-				})
-			}
-			fyne.Do(v.render)
+			err := call(context.Background())
+			fyne.Do(func() {
+				if after != nil {
+					after(err)
+				}
+				v.render()
+			})
 		}()
+	}
+}
+
+func (v *guiView) build() {
+	v.signInEmail = widget.NewEntry()
+	v.signInEmail.SetPlaceHolder("you@example.com")
+	v.signInPassword = widget.NewPasswordEntry()
+	v.signInNotice, v.signInError = noticeLabel(), errorLabel()
+	signIn := widget.NewButton("SIGN IN", v.action(func(ctx context.Context) error {
+		return v.presenter.SignIn(ctx, v.signInEmail.Text, v.signInPassword.Text)
+	}, func(err error) {
+		if err == nil {
+			v.signInPassword.SetText("")
+		}
+	}))
+	toSignUp := widget.NewButton("CREATE ACCOUNT", func() {
+		v.presenter.ShowSignUp()
+		v.render()
 	})
-	form := container.NewVBox(
-		widget.NewLabelWithStyle("SIGN IN", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+	toVerify := widget.NewButton("VERIFY EMAIL", func() {
+		v.presenter.ShowVerify(v.signInEmail.Text)
+		v.render()
+	})
+	v.signIn = container.NewVBox(
+		heading("SIGN IN"),
+		v.signInNotice,
 		widget.NewForm(
-			widget.NewFormItem("Email", v.email),
-			widget.NewFormItem("Password", v.password),
+			widget.NewFormItem("Email", v.signInEmail),
+			widget.NewFormItem("Password", v.signInPassword),
 		),
-		signIn,
+		v.signInError,
+		container.NewHBox(signIn, toSignUp, toVerify),
 	)
-	v.login = container.NewVBox(
-		widget.NewLabel("RPG Launcher"),
-		form,
+
+	v.signUpEmail = widget.NewEntry()
+	v.signUpEmail.SetPlaceHolder("you@example.com")
+	v.signUpPassword = widget.NewPasswordEntry()
+	v.signUpConfirm = widget.NewPasswordEntry()
+	v.signUpJoin = widget.NewPasswordEntry()
+	v.signUpError = errorLabel()
+	create := widget.NewButton("CREATE ACCOUNT", v.action(func(ctx context.Context) error {
+		return v.presenter.SignUp(ctx, v.signUpEmail.Text, v.signUpPassword.Text, v.signUpConfirm.Text, v.signUpJoin.Text)
+	}, func(err error) {
+		if err == nil {
+			v.verifyPassword.SetText(v.signUpPassword.Text)
+			v.signUpPassword.SetText("")
+			v.signUpConfirm.SetText("")
+		}
+	}))
+	backFromSignUp := widget.NewButton("BACK", func() {
+		v.presenter.ShowSignIn()
+		v.render()
+	})
+	v.signUp = container.NewVBox(
+		heading("CREATE ACCOUNT"),
+		widget.NewForm(
+			widget.NewFormItem("Email", v.signUpEmail),
+			widget.NewFormItem("Password", v.signUpPassword),
+			widget.NewFormItem("Confirm password", v.signUpConfirm),
+			widget.NewFormItem("Invitation code", v.signUpJoin),
+		),
+		v.signUpError,
+		container.NewHBox(create, backFromSignUp),
+	)
+
+	v.verifyCode = widget.NewEntry()
+	v.verifyCode.SetPlaceHolder("code from the email")
+	v.verifyPassword = widget.NewPasswordEntry()
+	v.verifyNotice, v.verifyError = noticeLabel(), errorLabel()
+	verifyCode := widget.NewButton("VERIFY", v.action(func(ctx context.Context) error {
+		return v.presenter.VerifyCode(ctx, v.verifyCode.Text)
+	}, func(err error) {
+		if err == nil {
+			v.signInEmail.SetText(v.presenter.Snapshot().VerifyEmail)
+			v.verifyCode.SetText("")
+			v.verifyPassword.SetText("")
+		}
+	}))
+	confirm := widget.NewButton("I CLICKED THE LINK: CONTINUE", v.action(func(ctx context.Context) error {
+		return v.presenter.ConfirmLinkVerified(ctx, v.verifyPassword.Text)
+	}, func(err error) {
+		if err == nil {
+			v.verifyPassword.SetText("")
+		}
+	}))
+	resend := widget.NewButton("RESEND EMAIL", v.action(func(ctx context.Context) error {
+		return v.presenter.ResendVerification(ctx)
+	}, nil))
+	backFromVerify := widget.NewButton("BACK", func() {
+		v.presenter.ShowSignIn()
+		v.render()
+	})
+	v.verify = container.NewVBox(
+		heading("VERIFY YOUR EMAIL"),
+		v.verifyNotice,
+		widget.NewForm(
+			widget.NewFormItem("Code", v.verifyCode),
+			widget.NewFormItem("Password", v.verifyPassword),
+		),
+		v.verifyError,
+		container.NewHBox(verifyCode, confirm),
+		container.NewHBox(resend, backFromVerify),
 	)
 
 	v.account = widget.NewLabel("Signed out")
-	v.primary = widget.NewLabelWithStyle("Sign in", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	v.primary = heading("Sign in")
 	v.status = widget.NewLabel("")
 	v.status.Wrapping = fyne.TextWrapWord
 	v.progress = widget.NewProgressBar()
@@ -271,19 +409,42 @@ func (v *guiView) build() {
 	)
 }
 
-func (v *guiView) content() fyne.CanvasObject {
-	return container.NewStack(v.login, v.main)
+// setInline shows an error only on the screen that owns it.
+func setInline(label *widget.Label, snapshot presenter.Snapshot, screen presenter.Screen) {
+	if snapshot.Screen == screen {
+		label.SetText(snapshot.AccountError)
+		return
+	}
+	label.SetText("")
 }
 
 func (v *guiView) render() {
 	snapshot := v.presenter.Snapshot()
+	for screen, object := range map[presenter.Screen]fyne.CanvasObject{
+		presenter.ScreenSignIn: v.signIn,
+		presenter.ScreenSignUp: v.signUp,
+		presenter.ScreenVerify: v.verify,
+		presenter.ScreenMain:   v.main,
+	} {
+		if snapshot.Screen == screen {
+			object.Show()
+		} else {
+			object.Hide()
+		}
+	}
+	setInline(v.signInError, snapshot, presenter.ScreenSignIn)
+	setInline(v.signUpError, snapshot, presenter.ScreenSignUp)
+	setInline(v.verifyError, snapshot, presenter.ScreenVerify)
+	v.signInNotice.SetText(snapshot.Notice)
+	v.verifyNotice.SetText(snapshot.Notice)
+	if snapshot.Screen != presenter.ScreenSignIn {
+		v.signInNotice.SetText("")
+	}
+	if snapshot.Screen != presenter.ScreenVerify {
+		v.verifyNotice.SetText("")
+	}
 	if snapshot.SignedIn {
-		v.login.Hide()
-		v.main.Show()
 		v.account.SetText(snapshot.AccountEmail)
-	} else {
-		v.login.Show()
-		v.main.Hide()
 	}
 	v.primary.SetText(snapshot.PrimaryLabel)
 	v.play.Enable()

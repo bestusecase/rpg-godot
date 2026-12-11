@@ -146,7 +146,7 @@ func (p *Presenter) ConfirmLinkVerified(ctx context.Context, password string) er
 		message, field := describeAccountError(opSignIn, err)
 		return p.failWith(err, field, message)
 	}
-	return p.completeSignIn(email, token)
+	return p.finishLogin(ctx, email, password, token)
 }
 
 // ResendVerification asks for a fresh verification email for the pending

@@ -695,6 +695,30 @@ drives a server enemy through each state and asserts what the client shows; the
 `enemy_can_be_fought` probe in `net.wss_process_harness` walks to a real enemy
 over WSS, hits it, and checks the server's damage and an enemy's windup.
 
+## Pre-entry rejection screens
+
+Every stable pre-entry rejection becomes a recoverable in-game screen (the HUD
+status overlay, built by `PreEntryScreens`) that shows the server's reason. Quit
+is always available; the table lists the other actions.
+
+| Code | Screen | Actions |
+| --- | --- | --- |
+| `server_full` | The town is full | Retry, Quit |
+| `already_online` | Already signed in | Quit |
+| `character_online` | Character already online | Quit |
+| `invalid_game_token`, `missing_game_token`, `session_expired`, `invalid_session` | Session expired: sign in again from the launcher | Quit; exits by itself after 8 s (the shared rule from #250) |
+| `unreachable` (connect failure or dropped before the welcome), `handshake_timeout` | Cannot reach the town | Retry, Quit |
+| `auth_unavailable`, `invalid_auth_response`, `lobby_open_failed`, `character_entry_failed` | Town temporarily unavailable | Retry, Quit |
+| `incompatible_protocol`, `incompatible_build`, `incompatible_content` | No screen: the client exits with code 1 so the launcher can update | none |
+| any other code | Cannot enter the town | Quit |
+| `invalid_lobby_token`, `lobby_expired`, `lobby_logged_out`, `lobby_reset` | Owned by the character screen (see above) | Quit |
+
+Retry reconnects the client. To keep that useful, a full server refuses a lobby
+`hello` with `server_full` **before** the lobby spends the single-use game token.
+The screens are scripted by `tests/pre_entry_screens_smoke.tscn`
+(`client.pre_entry_screens`): each code through the presenter, plus the real
+client shell against a real server for full, session-expired, and unreachable.
+
 ## Per-player temporary death and waypoint respawn
 
 Death is a per-player, temporary event. Combat damage or the town harbour kill

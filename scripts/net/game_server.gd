@@ -647,6 +647,18 @@ func _handle_hello(connection: Connection, message: Dictionary) -> void:
 	if not reconnect_token.is_empty():
 		_resume_character(connection, message, reconnect_token)
 		return
+	# A full server refuses before the lobby spends the single-use game token, so
+	# the client's Retry can present the same token again.
+	var wants_lobby := character_store != null and character_store.requires_token() \
+		and bool(message.get("lobby", false))
+	if wants_lobby and _character_count_total() >= MAX_CHARACTERS:
+		_reject(
+			connection,
+			"server_full",
+			"the server already has four active characters",
+			{"max_players": MAX_CHARACTERS}
+		)
+		return
 	# The new two-phase entry opens an authenticated lobby instead of attaching
 	# a character. No admission slot is consumed until `lobby_enter`.
 	if character_store != null and character_store.requires_token() \

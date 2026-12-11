@@ -20,6 +20,15 @@ var reconnect_attempted := false
 ## Set once the character screen owns the exit (expired or revoked lobby). The
 ## connection closing afterwards must not quit or reconnect underneath it.
 var lobby_closed := false
+## A pre-entry screen is up; the connection closing must not quit under it.
+var screen_open := false
+## Seconds a session-ending screen waits before exiting by itself.
+var exit_delay_seconds := PreEntryScreens.EXIT_DELAY_SECONDS
+
+## The process exit and the Retry reconnect, as signals so a test can observe
+## them. With no listener the shell quits or reloads the scene itself.
+signal exit_requested(code: int)
+signal retry_requested
 
 
 func _ready() -> void:
@@ -100,8 +109,7 @@ func _ready() -> void:
 	})
 	if error != OK:
 		printerr("CLIENT CONFIG FAIL: ", error_string(error))
-		if hud != null:
-			hud.show_status("CANNOT REACH THE TOWN", error_string(error), true)
+		_show_screen("unreachable", error_string(error))
 		return
 	print("CLIENT READY ", JSON.stringify({"url": connect_url}))
 
@@ -181,6 +189,11 @@ func _on_prediction_updated(_state: Dictionary) -> void:
 	pass
 
 
+## Scenario seam: deliver a server rejection as the network client would.
+func receive_rejection(code: String, message: String) -> void:
+	_on_rejected(code, message)
+
+
 func _on_rejected(code: String, message: String) -> void:
 	rejected = true
 	# The launcher parses this one structured line to explain an update-required
@@ -197,23 +210,29 @@ func _on_rejected(code: String, message: String) -> void:
 		# The character screen shows the reason and owns the exit.
 		lobby_closed = true
 		return
-	if NetProtocol.is_update_required(code):
+	if PreEntryScreens.exits_immediately(code):
 		# Incompatibility quits so the launcher can run a compatibility update.
-		get_tree().quit(1)
+		_exit(1)
 		return
-	if hud != null:
-		var title := "CANNOT ENTER THE TOWN"
-		if code == "server_full":
-			title = "THE TOWN IS FULL"
-		elif code == "character_online":
-			title = "CHARACTER ALREADY ONLINE"
-		elif code == "invalid_game_token" or code == "session_expired":
-			title = "SESSION EXPIRED"
-			hud.show_status(title, message + "\nSign in again from the launcher.", false)
-			return
-		hud.show_status(title, message, code == "server_full")
+	_show_screen(code, message)
+
+
+## Shows the recoverable pre-entry screen for `code` over everything else.
+func _show_screen(code: String, message: String) -> void:
+	screen_open = true
+	if character_select != null:
+		character_select.visible = false
+	if hud == null:
+		_exit(1)
+		return
+	PreEntryScreens.present(hud, code, message, exit_delay_seconds)
+
+
+func _exit(code: int) -> void:
+	if exit_requested.get_connections().is_empty():
+		get_tree().quit(code)
 	else:
-		get_tree().quit(1)
+		exit_requested.emit(code)
 
 
 func _on_lobby_closed(code: String) -> void:
@@ -226,11 +245,14 @@ func _on_lobby_closed(code: String) -> void:
 func _on_status_retry() -> void:
 	if hud != null:
 		hud.hide_status()
-	get_tree().reload_current_scene()
+	if retry_requested.get_connections().is_empty():
+		get_tree().reload_current_scene()
+	else:
+		retry_requested.emit()
 
 
 func _on_status_quit() -> void:
-	get_tree().quit(0)
+	_exit(0)
 
 
 func _on_disconnected(code: int, reason: String) -> void:
@@ -238,7 +260,7 @@ func _on_disconnected(code: int, reason: String) -> void:
 		"CLIENT DISCONNECTED ",
 		JSON.stringify({"code": code, "reason": reason})
 	)
-	if lobby_closed:
+	if lobby_closed or screen_open:
 		return
 	# A dropped connection can use the single-use reconnect token from the last
 	# welcome while the server's ten-second grace window is open. The token is
@@ -256,14 +278,23 @@ func _on_disconnected(code: int, reason: String) -> void:
 		)
 		if client.reconnect() == OK:
 			return
-	if not rejected and hud != null:
+	if rejected:
+		_exit(1)
+		return
+	if client == null or client.welcome.is_empty():
+		_show_screen("unreachable", "The server could not be reached.")
+		return
+	screen_open = true
+	if character_select != null:
+		character_select.visible = false
+	if hud != null:
 		hud.show_status(
 			"DISCONNECTED FROM THE TOWN",
 			"The connection dropped. Retry, or quit and relaunch from the launcher.",
 			true
 		)
-		return
-	get_tree().quit(1 if rejected else 0)
+	else:
+		_exit(0)
 
 
 func _name_from_args() -> String:

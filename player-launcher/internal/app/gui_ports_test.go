@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -130,8 +131,10 @@ func TestWindowRememberPasswordGoesOnlyToTheCredentialStore(t *testing.T) {
 	if stored.ExpiresAt != portal.expiresAt.Unix() {
 		t.Fatalf("session expiry = %d, want the service's %d", stored.ExpiresAt, portal.expiresAt.Unix())
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("session file mode = %v err=%v", info, err)
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("session file mode = %v err=%v", info, err)
+		}
 	}
 }
 

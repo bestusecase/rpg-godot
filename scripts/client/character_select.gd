@@ -388,7 +388,6 @@ func _on_enter_pressed(character_id: int) -> void:
 	if client == null:
 		return
 	_pending_enter = character_id
-	client.request_lobby_select(character_id)
 	client.request_lobby_enter(character_id)
 
 

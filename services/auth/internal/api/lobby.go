@@ -271,8 +271,15 @@ func (h *handler) enterLobby(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Single use: revoke before the store call so a retried or leaked token
-	// cannot attach a second body.
+	// cannot attach a second body. Choosing a character from the screen also
+	// persists the account's saved selection.
 	h.lobbies.revoke(token)
+	if request.CharacterID > 0 {
+		if _, err := h.characters.Select(r.Context(), entry.accountID, request.CharacterID); err != nil {
+			h.writeError(w, r, "game-lobby-enter", err)
+			return
+		}
+	}
 	session, err := h.game.Enter(r.Context(), gamesession.EnterRequest{
 		AccountID:   entry.accountID,
 		SessionID:   entry.sessionID,

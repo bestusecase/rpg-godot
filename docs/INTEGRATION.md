@@ -63,7 +63,7 @@ Measured on the development host with the pinned Godot 4.7.2 toolchain:
 | `auth` | 6 | ~8 s |
 | `persistence` | 5 | ~16 s |
 | `content` | 7 | ~8 s |
-| `launcher` | 7 | ~5 s |
+| `launcher` | 10 | ~30 s |
 | `deployment` | 8 | ~12 s |
 | **All, sequential** | **43** | **~2 min 10 s** |
 
@@ -150,6 +150,17 @@ real. The Godot content scenarios run the real pack validator and applier.
 | `launcher.offline_startup` | Loopback auth/server startup, isolated offline database, saved session, expired session, process lifecycle |
 | `launcher.token_handoff` | Single-use token, private descriptor, TTL, wrong/missing/expired denial, no argv/environment exposure |
 | `launcher.app_cli` | Login/register/verify/reset, remembered password, offline run, token handoff, redaction |
+| `launcher.presenter` | Signed-in gating, parallel update states, progress, retry, and Play lifecycle |
+| `launcher.fyne_build` | The Fyne window builds with cgo and the X11/OpenGL libraries |
+| `launcher.linux_package_install` | Builds the Fyne launcher, packages it, extracts the tarball and installs it with `install.sh --prefix` into a throwaway prefix (HOME and XDG variables also point at an empty throwaway home): the installed launcher passes `--self-test`; the desktop entry has the required keys, an absolute `Exec` that resolves to the installed launcher, and passes `desktop-file-validate` when present; the icon is installed; the command link works; the CLI stub is refused; reinstall is idempotent; an upgrade keeps the paths, entry and managed state; uninstall removes the owned launcher, managed root, icon, entry and link and leaves unrelated files and the throwaway home untouched |
+
+`launcher.linux_package_install` drives the installer through one mechanism,
+`--prefix` (the canonical one in [`LAUNCHER.md`](LAUNCHER.md#linux-desktop-install));
+the installer's own Go tests assert that the XDG defaults place the same files.
+It runs the real installer and the real Fyne build; only the OS desktop shell is
+absent, so menu, task-bar pin, relaunch and self-update behaviour on GNOME and
+KDE Plasma are recorded as a manual checklist in
+[`acceptance/LINUX_LAUNCHER_ACCEPTANCE.md`](acceptance/LINUX_LAUNCHER_ACCEPTANCE.md).
 
 The OS credential manager is a fake seam. The release server is a real HTTPS
 `httptest` server with generated test keys; the install directory, files, and
@@ -182,6 +193,7 @@ services through the ops CLI.
 | Persistence: restart, offline cooldown/regeneration, transactional character updates, backup restore | `persistence.*` |
 | Content: valid/invalid packs, scalar updates, structural staging, client/server agreement, previous-pack rollback | `content.*` |
 | Launcher: release verification, update rollback, credential storage, offline startup, token handoff without password exposure | `launcher.*` |
+| Launcher package installs into a throwaway home (#256): install, self-test, entry, icon, idempotent reinstall, upgrade, uninstall | `launcher.linux_package_install` |
 | Deployment: empty-server guard, autosave, snapshot, migration-failure rollback, health-check rollback, occupied refusal | `deployment.*` |
 | CI named pass/fail and nonzero exit | `.github/workflows/integration.yml`, `run.sh` summary/exit code |
 
@@ -222,7 +234,9 @@ categories:
 6. `Integration (deployment)`
 
 Each job installs Go 1.27.x and the pinned Godot 4.7.2 build, imports the
-project, and runs `./scripts/integration/run.sh --category <name>`. The final
+project (the `launcher` job also installs `gcc`, the X11/OpenGL development
+packages, and `desktop-file-utils` for the window build and desktop-entry
+validation), and runs `./scripts/integration/run.sh --category <name>`. The final
 `Full-stack integration suite` job is the single aggregate gate: it fails unless
 all six matrix jobs succeed. Failed jobs upload `build/integration/**` logs.
 

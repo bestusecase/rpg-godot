@@ -75,6 +75,7 @@ launcher	launcher.token_handoff	180s	player-launcher	go test ./internal/handoff 
 launcher	launcher.app_cli	240s	player-launcher	go test ./internal/app -count=1 -v	Login/register/reset, remembered password, offline run, token handoff, redaction
 launcher	launcher.presenter	120s	player-launcher	go test ./internal/presenter -count=1 -v	Signed-in gating, parallel update states, progress, retry, and Play lifecycle
 launcher	launcher.fyne_build	300s	player-launcher	go build -tags fyne ./cmd/player-launcher	Native Fyne window builds with cgo and platform X11/OpenGL libraries
+launcher	launcher.linux_package_install	600s	.	bash "$ROOT/scripts/integration/linux-launcher-install.sh"	Packaged Fyne launcher installs into a throwaway prefix: self-test, desktop entry, icon, reinstall, upgrade, uninstall
 
 # --- Deployment: guards, snapshots, rollback, health, config -----------------
 

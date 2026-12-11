@@ -479,6 +479,12 @@ credential store; run `player-launcher credential forget` (or sign out in the
 window) first to delete a remembered password. Keep your own files out of the
 managed root: uninstall deletes it.
 
+The throwaway-prefix install, reinstall, upgrade and uninstall are an
+integration scenario (`launcher.linux_package_install`). What a desktop shell
+does with the entry (menu, task-bar pin, window grouping) is a manual
+checklist for GNOME and KDE Plasma in
+[`acceptance/LINUX_LAUNCHER_ACCEPTANCE.md`](acceptance/LINUX_LAUNCHER_ACCEPTANCE.md).
+
 After a self-update the launcher keeps working from the same managed path:
 `player-launcher update` replaces the entry file in place, so the menu entry and
 pin stay valid.

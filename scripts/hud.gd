@@ -100,6 +100,9 @@ var status_overlay: Control
 var status_title_label: Label
 var status_message_label: Label
 var status_retry_button: Button
+var status_quit_button: Button
+var _status_message := ""
+var _status_exit_remaining := -1.0
 
 
 ## Two pips next to the health bar. Full charges are bright, spent charges are
@@ -1223,26 +1226,42 @@ func _unhandled_input(event: InputEvent) -> void:
 # --- Pre-entry / connection status screens --------------------------------
 
 ## Stable-code rejection screen used before entry and by the online client.
-## Incompatibility is handled by the caller (it exits for the launcher); this
-## screen covers server-full, already-online, unavailable, and offline states.
-func show_status(title: String, message: String, can_retry := true) -> void:
+## Incompatibility is handled by the caller (it exits for the launcher); see
+## `PreEntryScreens` for which actions each code offers. Quit is always shown.
+## A positive `exit_after` counts down on screen and then emits
+## `status_quit_requested` by itself.
+func show_status(title: String, message: String, can_retry := true, exit_after := 0.0) -> void:
 	close_equipment()
 	if status_overlay == null:
 		return
 	status_overlay.visible = true
 	status_title_label.text = title
+	_status_message = message
 	status_message_label.text = message
+	_status_exit_remaining = exit_after if exit_after > 0.0 else -1.0
 	status_retry_button.visible = can_retry
-	status_retry_button.grab_focus()
+	(status_retry_button if can_retry else status_quit_button).grab_focus()
 	if death_overlay != null:
 		death_overlay.visible = false
 	crosshair.visible = false
 
 
 func hide_status() -> void:
+	_status_exit_remaining = -1.0
 	if status_overlay != null:
 		status_overlay.visible = false
 	crosshair.visible = true
+
+
+func _process(delta: float) -> void:
+	if _status_exit_remaining < 0.0:
+		return
+	_status_exit_remaining -= delta
+	if _status_exit_remaining <= 0.0:
+		_status_exit_remaining = -1.0
+		status_quit_requested.emit()
+		return
+	status_message_label.text = "%s\nClosing in %d…" % [_status_message, ceili(_status_exit_remaining)]
 
 
 func is_status_visible() -> bool:
@@ -1297,11 +1316,14 @@ func _build_status_screen() -> void:
 	status_retry_button.pressed.connect(func() -> void: status_retry_requested.emit())
 	buttons.add_child(status_retry_button)
 
-	var quit := Button.new()
-	quit.text = "QUIT"
-	quit.custom_minimum_size = Vector2(160.0, 48.0)
-	quit.pressed.connect(func() -> void: status_quit_requested.emit())
-	buttons.add_child(quit)
+	status_quit_button = Button.new()
+	status_quit_button.text = "QUIT"
+	status_quit_button.custom_minimum_size = Vector2(160.0, 48.0)
+	status_quit_button.pressed.connect(func() -> void:
+		_status_exit_remaining = -1.0
+		status_quit_requested.emit()
+	)
+	buttons.add_child(status_quit_button)
 
 
 # --- Equipment screen ------------------------------------------------------

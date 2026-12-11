@@ -24,7 +24,7 @@ signal quit_requested
 signal closed(code: String)
 
 ## Seconds a closed lobby stays on screen before the exit is requested.
-const EXIT_DELAY_SECONDS := 8.0
+const EXIT_DELAY_SECONDS := PreEntryScreens.EXIT_DELAY_SECONDS
 
 var exit_delay_seconds := EXIT_DELAY_SECONDS
 ## Stable reason the lobby closed with, or empty while the screen is live.

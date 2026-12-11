@@ -688,10 +688,6 @@ func _handle_hello(connection: Connection, message: Dictionary) -> void:
 	_accept_session(connection, message)
 
 
-## Asks the character store to validate the game token, enforce one online
-## character per account, and load the selected character. Nothing is spawned
-## until the store accepts. The coroutine may complete synchronously for the
-## in-memory store or after an HTTP round trip for the auth-backed store.
 ## Exchanges the game token for a server-side lobby token and opens the roster
 ## screen. The client receives the roster and stable errors, never the token.
 func _begin_lobby(connection: Connection, game_token: String) -> void:
@@ -806,6 +802,10 @@ func _enter_from_lobby(connection: Connection, character_id: int) -> void:
 	_accept_session(connection, {}, connection.character)
 
 
+## Asks the character store to validate the game token, enforce one online
+## character per account, and load the selected character. Nothing is spawned
+## until the store accepts. The coroutine may complete synchronously for the
+## in-memory store or after an HTTP round trip for the auth-backed store.
 func _begin_character_entry(
 	connection: Connection, message: Dictionary, game_token: String
 ) -> void:
@@ -2806,10 +2806,6 @@ func _respawn_character(connection: Connection, waypoint_id := "") -> void:
 		"character_id": connection.character_id,
 		"waypoint": chosen,
 	}))
-
-
-## Brief post-respawn invulnerability from live content. The timer is cosmetic
-## client-side safety only; the authoritative flag lives on the server body.
 
 
 func _connection_for_slot(slot: int) -> Connection:

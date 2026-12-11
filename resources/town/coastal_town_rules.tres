@@ -1,10 +1,11 @@
-[gd_resource type="Resource" script_class="TownRules" load_steps=3 format=3]
+[gd_resource type="Resource" script_class="TownRules" load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://scripts/town_rules.gd" id="1_f3v1v"]
-[ext_resource type="Resource" path="res://resources/town/respawn_waypoint_town_spawn.tres" id="2_waypoint"]
+[ext_resource type="Script" path="res://scripts/respawn_waypoint_def.gd" id="2_waypointdef"]
+[ext_resource type="Resource" path="res://resources/town/respawn_waypoint_town_spawn.tres" id="3_waypoint"]
 
 [resource]
 script = ExtResource("1_f3v1v")
 id = &"coastal_town_rules"
 respawn_cooldown_ms = 10000
-waypoints = Array[Resource]([ExtResource("2_waypoint")])
+waypoints = Array[ExtResource("2_waypointdef")]([ExtResource("3_waypoint")])

@@ -7,8 +7,8 @@ extends Node
 ## sends input at 30 Hz, and applies only newer frequent-state snapshots. The
 ## stable actor registry is built from the reliable world state, updated by
 ## reliable spawn/death/despawn events, and converged by snapshots. The client
-## never trusts its own position as authoritative: prediction, movement
-## authority, and remote actor rendering arrive in later tickets.
+## never trusts its own position as authoritative: local prediction is
+## reconciled against the acknowledged server state on every snapshot.
 
 signal joined(welcome: Dictionary)
 signal rejected(code: String, message: String)

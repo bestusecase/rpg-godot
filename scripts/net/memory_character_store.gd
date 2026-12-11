@@ -43,7 +43,7 @@ func seed_character(
 		"id": character_id,
 		"account_id": account_id,
 		"name": name,
-		"body_color": body_color,
+		"body_color": body_color.strip_edges().to_lower(),
 		"created_at": "2026-03-01T10:00:00Z",
 		"state": CharacterStore.whitelist_state(state),
 	}
@@ -91,7 +91,6 @@ func enter(request: Dictionary) -> Dictionary:
 	)
 
 
-const MAX_CHARACTERS := 3
 const LOBBY_TTL_MS := 300_000
 
 var lobby_tokens: Dictionary = {}
@@ -137,9 +136,9 @@ func lobby_create(lobby_token: String, name: String, body_color: String) -> Dict
 		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
 	var account_id := int(lobby.get("account_id", 0))
 	var clean_name := name.strip_edges()
-	if clean_name.length() < 3 or clean_name.length() > 16:
+	if not CharacterStore.is_valid_character_name(clean_name):
 		return _failure("invalid_character_name", "character names are 3-16 characters")
-	if not _is_valid_body_color(body_color):
+	if not CharacterStore.is_valid_body_color(body_color):
 		return _failure("invalid_body_color", "body colour is invalid")
 	var owned := _owned_characters(account_id)
 	for record in owned:
@@ -284,15 +283,6 @@ func _next_character_id() -> int:
 		highest = maxi(highest, int(character_id))
 	# Keep IDs disjoint from seeded account-scoped ranges (101, 201, ...).
 	return maxi(highest + 1, 1000)
-
-
-func _is_valid_body_color(value: String) -> bool:
-	var color := value.strip_edges()
-	if color.is_empty():
-		return false
-	var regex := RegEx.new()
-	regex.compile("^#?[0-9a-fA-F]{3,8}$")
-	return regex.search(color) != null or not Color.from_string(color, Color(0, 0, 0, 0)).is_equal_approx(Color(0, 0, 0, 0))
 
 
 func save(run_token: String, state: Dictionary) -> Dictionary:

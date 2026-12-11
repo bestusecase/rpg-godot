@@ -186,6 +186,43 @@ The CLI distinguishes the states the service reports:
 Verification success prints `Email verified. You can continue to character
 selection.` Resend prints `Resend accepted.` and the same sent/delayed state.
 
+## Window account flow
+
+The launcher window (`gui`, build tag `fyne`) handles sign-up and email
+verification without a terminal. The GUI-independent presenter
+(`internal/presenter`) owns the flow and returns a `Snapshot` after every
+action; Fyne only renders it. Fake-port tests cover each transition and the
+headless `--self-test` drives the main states without opening a window.
+
+| Screen    | What the player does |
+| --------- | -------------------- |
+| `sign-in` | Email and password; links to create an account or verify an address. |
+| `sign-up` | Email, password, confirmation, and the invitation (join) code. |
+| `verify`  | Enter the emailed code, or click the link in the email and choose **Continue**; **Resend** asks for a fresh code. |
+| `main`    | Signed in: update progress and Play. |
+
+- **Sign-up** is checked inline before any request (valid email, at least eight
+  characters, matching confirmation, non-empty invitation code). A rejected
+  invitation code, email, or password comes back from the service and appears
+  next to the form.
+- **Verify by code** consumes the code and returns to sign-in with the address
+  filled in. **Verify by link** is two steps: the link in the email verifies the
+  account in the browser, then **Continue** in the launcher signs in with the
+  address and password the player chose. Until the account is verified that
+  sign-in is refused, and the window says the email is not verified yet.
+- **Resend** says whether the new email was sent or delayed. A delayed
+  registration tells the player the account already exists, to wait a few
+  minutes and use Resend, and not to register again.
+- Failures are plain-language inline text, never a dialog: wrong credentials
+  (with a hint to verify the email, because the service deliberately reports an
+  unverified account the same way), an account that is already online, a rate
+  limit with the wait time, and an unreachable server. Transport detail and
+  request input, including the password, are never shown.
+
+Passwords live only in the entry widgets and the request body. The presenter
+does not keep them after an action, and they never reach argv, the environment,
+or the log. The window clears the password entries once an action succeeds.
+
 ## Handoff protocol
 
 The launcher never passes a password or token to Godot in `argv` or the

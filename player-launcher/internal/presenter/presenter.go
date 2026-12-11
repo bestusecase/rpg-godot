@@ -16,6 +16,9 @@ import (
 
 // Snapshot is the complete externally observable launcher state.
 type Snapshot struct {
+	// Screen is the account screen to render. It is ScreenMain whenever the
+	// player is signed in.
+	Screen       Screen
 	SignedIn     bool
 	AccountEmail string
 	// PrimaryLabel is the single primary action: "Sign in", "Checking",
@@ -33,6 +36,17 @@ type Snapshot struct {
 	// installed but the update check failed.
 	Warning string
 	Error   string
+	// AccountError is the inline sign-in, sign-up, or verification error in
+	// plain language; AccountErrorField names the input it belongs to
+	// ("email", "password", "confirm", "join_code", "code"), empty when it
+	// applies to the whole form. Update and Play problems use Error instead.
+	AccountError      string
+	AccountErrorField string
+	// Notice is a non-error confirmation such as "Email verified".
+	Notice string
+	// VerifyEmail is the address awaiting verification; the sign-in screen
+	// prefills it.
+	VerifyEmail string
 	// ClientVersion and LauncherVersion are shown for support.
 	ClientVersion   string
 	LauncherVersion string
@@ -59,6 +73,13 @@ type Ports struct {
 	Login        func(ctx context.Context, email, password string) (sessionToken string, err error)
 	Logout       func(ctx context.Context, sessionToken string) error
 
+	// Register creates an account and reports whether the verification email
+	// was delayed. VerifyEmail consumes the emailed code. ResendVerification
+	// asks for a fresh code and reports the same delayed state.
+	Register           func(ctx context.Context, email, password, joinCode string) (delayed bool, err error)
+	VerifyEmail        func(ctx context.Context, code string) error
+	ResendVerification func(ctx context.Context, email string) (delayed bool, err error)
+
 	CheckUpdate   func(ctx context.Context) (UpdateResult, error)
 	InstallUpdate func(ctx context.Context, progress func(fraction float64, stage string)) error
 
@@ -83,12 +104,14 @@ type Presenter struct {
 	snapshot Snapshot
 	token    string
 	clientOK bool
+	screen   Screen
 }
 
 // New builds a presenter in the signed-out, checking state.
 func New(ports Ports) *Presenter {
 	return &Presenter{
-		ports: ports,
+		ports:  ports,
+		screen: ScreenSignIn,
 		snapshot: Snapshot{
 			PrimaryLabel:    "Sign in",
 			LauncherVersion: ports.LauncherVersion,
@@ -100,7 +123,16 @@ func New(ports Ports) *Presenter {
 func (p *Presenter) Snapshot() Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.snapshot
+	return p.snapshotLocked()
+}
+
+func (p *Presenter) snapshotLocked() Snapshot {
+	snapshot := p.snapshot
+	snapshot.Screen = p.screen
+	if snapshot.SignedIn {
+		snapshot.Screen = ScreenMain
+	}
+	return snapshot
 }
 
 // SetGameEndpoint updates the signed game address after the release check. A
@@ -137,28 +169,31 @@ func (p *Presenter) Start(ctx context.Context) {
 // state. The password is never retained after this call.
 func (p *Presenter) SignIn(ctx context.Context, email, password string) error {
 	if p.ports.Login == nil {
-		return errors.New("sign-in is not configured")
+		return p.fail("", "Sign-in is not available in this build.")
 	}
 	token, err := p.ports.Login(ctx, email, password)
 	if err != nil {
-		p.fail("Sign-in failed: " + userMessage(err))
-		return err
+		message, field := describeAccountError(opSignIn, err)
+		return p.failWith(err, field, message)
 	}
+	return p.completeSignIn(email, token)
+}
+
+// completeSignIn stores the opaque session and moves to the signed-in screen.
+func (p *Presenter) completeSignIn(email, token string) error {
 	if token == "" {
-		p.fail("Sign-in failed: the server returned no session")
-		return errors.New("sign-in returned no session")
+		return p.fail("", "Sign-in failed: the server returned no session.")
 	}
 	if p.ports.SaveSession != nil {
 		if err := p.ports.SaveSession(email, token); err != nil {
-			p.fail("Could not save the session: " + err.Error())
-			return err
+			return p.failWith(err, "", "Could not save the session: "+err.Error())
 		}
 	}
 	p.mu.Lock()
 	p.token = token
 	p.snapshot.SignedIn = true
 	p.snapshot.AccountEmail = email
-	p.snapshot.Error = ""
+	p.snapshot.AccountError, p.snapshot.AccountErrorField, p.snapshot.Notice = "", "", ""
 	p.mu.Unlock()
 	p.refreshGate()
 	return nil
@@ -173,6 +208,7 @@ func (p *Presenter) Logout(ctx context.Context) {
 	p.snapshot.SignedIn = false
 	p.snapshot.AccountEmail = ""
 	p.snapshot.Playing = false
+	p.screen = ScreenSignIn
 	p.mu.Unlock()
 	if p.ports.Logout != nil && token != "" {
 		_ = p.ports.Logout(ctx, token)
@@ -345,10 +381,18 @@ func (p *Presenter) refreshGate() {
 	}
 }
 
-func (p *Presenter) fail(message string) {
+// fail records an inline error and returns it as an error.
+func (p *Presenter) fail(field, message string) error {
+	return p.failWith(errors.New(message), field, message)
+}
+
+func (p *Presenter) failWith(err error, field, message string) error {
 	p.mu.Lock()
-	p.snapshot.Error = message
+	p.snapshot.AccountError = message
+	p.snapshot.AccountErrorField = field
+	p.snapshot.Notice = ""
 	p.mu.Unlock()
+	return err
 }
 
 func clamp01(value float64) float64 {

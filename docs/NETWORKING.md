@@ -644,8 +644,11 @@ When the authoritative body dies, the server:
 1. removes the dead actor with a reliable `actor_event` `despawn` to every
    client,
 2. keeps the living character row, its online lease, and its roster slot,
-3. enters an awaiting-respawn state whose durable save is the pre-death state
-   minus the dead body, and
+3. enters an awaiting-respawn state whose durable save is the state captured
+   from the body at the moment of death (equipped weapon, absolute skill
+   cooldown and dodge deadlines, lifetime deaths and playtime) with the last
+   living health and position, so it never records a dead body or the death
+   position, and
 4. sends one `player_death` message to the dying connection only.
 
 No reliable `death` actor event is broadcast for a player death. Other clients
@@ -665,6 +668,13 @@ interruption, and only the dead player sees the respawn screen:
 event is ignored. `waypoints` is the server-owned list resolved from live
 `TownRules` content. The client renders pins from these positions and only
 echoes an ID back; it never invents a waypoint.
+
+Cooldown and dodge deadlines are absolute server time, so the dead time counts
+toward them: after a respawn the cooldowns and dodge recharge have advanced by
+the time spent dead instead of freezing or returning to the last save. Respawn
+rebases the durable baseline on this captured state (lifetime deaths and
+playtime, dead time included) and re-equips the pre-death items, so local and
+online play follow the same rule (see [`SIMULATION.md`](SIMULATION.md)).
 
 The dying client sends `{"t":"respawn","waypoint_id":"town_spawn"}`. The server
 validates that the sender is awaiting respawn, that the ID resolves through the

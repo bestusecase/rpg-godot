@@ -706,7 +706,16 @@ func _test_clear_flow() -> void:
 
 
 func _test_water_death() -> void:
+	player.equip_item("bow")
+	player.equip_item("iron_helm")
+	var armed_cooldown_s := 8.0
 	var weapon_before: String = String(player.get_active_weapon_id())
+	var armed_skill := String(player.weapons[player.active_weapon_index].skills.skills[0].id)
+	var armed_now := Time.get_ticks_msec()
+	player._moveset.apply_skill_deadlines(
+		{armed_skill: armed_now + int(armed_cooldown_s * 1000.0)}, armed_now
+	)
+	player._moveset.restore_dodge_state(0, 0.0, 0.0)
 	player.global_position = Vector3(-30.0, 3.0, 32.0)
 	player.velocity = Vector3.ZERO
 	var died := false
@@ -716,6 +725,7 @@ func _test_water_death() -> void:
 			died = true
 			break
 	_check(died, "falling into the water opens the death screen")
+	var death_msec := Time.get_ticks_msec()
 	_check(player.global_position.y < 0.0, "player fell below the town floor into the water")
 	_check(not town.ended, "environmental death no longer ends the shared run")
 	_check(town.run_outcome != "death", "death is not a run outcome")
@@ -731,6 +741,7 @@ func _test_water_death() -> void:
 	_check(hud.is_death_visible(), "closing the map keeps the death screen")
 
 	hud.show_death_map()
+	await _wait(1.0)
 	hud.respawn_requested.emit("town_spawn")
 	await _wait(0.2)
 	var respawned: PlayerCharacter = town.get_node_or_null("Player") as PlayerCharacter
@@ -744,6 +755,24 @@ func _test_water_death() -> void:
 		_check(
 			respawned.get_active_weapon_id() == weapon_before,
 			"the local respawn keeps the equipped weapon"
+		)
+		var dead_s := float(Time.get_ticks_msec() - death_msec) / 1000.0
+		var remaining := float(respawned.get_skill_remaining()[0])
+		_check(
+			remaining > 0.0 and remaining <= armed_cooldown_s - dead_s * 0.8,
+			"the local skill cooldown advanced while dead (%.2fs left after %.2fs)" % [remaining, dead_s]
+		)
+		_check(
+			remaining >= armed_cooldown_s - dead_s - 1.0,
+			"the local cooldown is not skipped past the dead time (%.2fs left)" % remaining
+		)
+		_check(
+			respawned.get_dodge_charges() > 0 or respawned.get_dodge_recharge_ratio() > 0.15,
+			"the local dodge recharge advanced while dead"
+		)
+		_check(
+			respawned.get_equipment().get_equipped_id(EquipmentDef.Slot.HELMET) == "iron_helm",
+			"the local respawn keeps the pre-death cosmetics"
 		)
 		player = respawned
 	_check(not hud.is_death_visible(), "a successful local respawn hides the death screen")

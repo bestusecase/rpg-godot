@@ -101,6 +101,8 @@ var _recording_roster := false
 var players: Array[PlayerCharacter] = []
 var enemies: Array[EnemyCharacter] = []
 var player_slots: Dictionary = {}
+## Per-slot state captured when a body dies, consumed by `respawn_player`.
+var _death_captures: Dictionary = {}
 var enemy_slots: Dictionary = {}
 var enemies_alive := 0
 var ended := false
@@ -704,11 +706,13 @@ func respawn_player(player: PlayerCharacter, waypoint_id: String) -> PlayerChara
 	if not position.is_finite():
 		return null
 	var slot := player.player_slot
-	# Capture the durable combat state and cosmetics before the corpse leaves.
-	# Death must not reset cooldowns, dodge charges, the equipped weapon, or the
-	# player's gear.
-	var retained_state := player.capture_persistent_state(Time.get_ticks_msec())
-	var retained_cosmetics := player.get_equipped_cosmetics()
+	# Death must not reset cooldowns, dodge charges, or the loadout. The state
+	# captured at the moment of death holds absolute deadlines, so the dead time
+	# has already advanced them when it is applied to the new body.
+	var capture: Dictionary = _death_captures.get(slot, {})
+	_death_captures.erase(slot)
+	if capture.is_empty():
+		capture = _capture_death(player)
 	if content_applier != null:
 		content_applier.unbind_actor(player)
 	if is_instance_valid(player):
@@ -719,16 +723,21 @@ func respawn_player(player: PlayerCharacter, waypoint_id: String) -> PlayerChara
 	var body := spawn_player_slot(slot, position, true)
 	if body == null:
 		return null
-	body.apply_persistent_state(retained_state, content, Time.get_ticks_msec())
-	for item in retained_cosmetics:
-		if item != null:
-			body.equip_item(String(item.id))
+	body.apply_persistent_state(capture["state"], content, Time.get_ticks_msec())
+	body.restore_equipment_ids(capture["equipment"])
 	body.global_position = position
 	body.velocity = Vector3.ZERO
 	body.health = body.max_health
 	body.health_changed.emit(body.health, body.max_health)
 	grant_spawn_protection(body)
 	return body
+
+
+func _capture_death(player: PlayerCharacter) -> Dictionary:
+	return {
+		"state": player.capture_death_state(Time.get_ticks_msec()),
+		"equipment": player.capture_equipment_ids(),
+	}
 
 
 ## Brief post-respawn invulnerability from live content. Shared by local play and
@@ -914,6 +923,7 @@ func reset() -> void:
 	players.clear()
 	enemies.clear()
 	player_slots.clear()
+	_death_captures.clear()
 	enemy_slots.clear()
 	enemies_alive = 0
 	ended = false
@@ -996,6 +1006,7 @@ func _build_navmesh() -> void:
 
 
 func _on_player_died(player: PlayerCharacter) -> void:
+	_death_captures[player.player_slot] = _capture_death(player)
 	# A dead body leaves the active slot arrays immediately but stays in the
 	# scene for its presentation until reset or the future character menu.
 	if content_applier != null:

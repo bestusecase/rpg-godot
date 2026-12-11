@@ -110,6 +110,8 @@ func MainWithOptions(ctx context.Context, args []string, options Options, stdout
 			return updateCommand(ctx, args[1:], stdout, stderr)
 		case "rollback":
 			return rollbackCommand(ctx, args[1:], stdout, stderr)
+		case "gui":
+			return guiCommand(ctx, args[1:], options, stdout, stderr)
 		}
 	}
 
@@ -362,6 +364,7 @@ func printUsage(w io.Writer) {
   player-launcher [--screen <%s>] [--action <action> ...]
   player-launcher --self-test
   player-launcher --version
+  player-launcher gui [--auth-url <url>] [--game-url <wss-url>] [--session-file <path>] [--release-url <url>] [--client <path>]
   player-launcher run --godot <path> --mode online|offline [--connect <wss-url>] [--game <dir>] [--session-file <path>] [--offline-data-dir <dir>] [--offline-auth-binary <path>] [--offline-content-repo <url>] [--offline-content-poll <duration>] [-- <extra engine args>]
   player-launcher login --email <address> [--remember-password] [--auth-url <url>] [--session-file <path>]
   player-launcher logout [--session-file <path>]

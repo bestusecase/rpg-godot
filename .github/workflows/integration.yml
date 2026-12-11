@@ -74,6 +74,16 @@ jobs:
       - name: Import Godot resources
         run: godot --headless --path . --import
 
+      # The launcher category builds the native Fyne window with cgo. The
+      # runner image has no GL/Wayland/X11 development packages by default.
+      - name: Install Fyne build dependencies
+        if: matrix.category == 'launcher'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc libgl1-mesa-dev libwayland-dev libxkbcommon-dev \
+            wayland-protocols xorg-dev
+
       - name: Run ${{ matrix.category }} integration scenarios
         env:
           GODOT_BIN: /tmp/godot-${{ env.GODOT_VERSION }}/godot

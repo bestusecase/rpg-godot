@@ -1,13 +1,14 @@
 # Auth / portal service
 
 Go service that owns accounts, email tokens, sessions, characters, town state,
-and content-version metadata for online and offline play. It uses a CGO-free SQLite driver (`modernc.org/sqlite`) so Linux and
-Windows CI need only the Go toolchain.
+and content-version metadata for online and offline play. It uses a CGO-free
+SQLite driver (`modernc.org/sqlite`) so Linux and Windows CI need only the Go
+toolchain.
 
 It covers password reset and recovery (#93) on top of registration,
 verification, resend, login, logout, session validation, and short-lived game
-handoff tokens (#91 and #92), the living-character roster (#94),
-and authenticated character entry with durable gameplay state (#95). Player
+handoff tokens (#91 and #92), the living-character roster (#94), and
+authenticated character entry with durable gameplay state (#95). Player
 death is temporary: the dedicated server keeps the character, its roster slot,
 and its online lease, and the player respawns at a waypoint, so this service
 exposes no death or archive endpoint. The `email`, `clock`, and
@@ -636,9 +637,9 @@ listener. It reaches these endpoints over loopback with
 
 All game endpoints are `POST`, return `Cache-Control: no-store`, and use the
 same generic JSON envelope as the account API. Character entry, save, switch,
-and leave authenticate with the per-character run token. The town
-timeline endpoints are service-internal and rely on the listener being
-loopback-only; they carry no account credential because the town is global.
+and leave authenticate with the per-character run token. The town timeline
+endpoints are service-internal and rely on the listener being loopback-only;
+they carry no account credential because the town is global.
 
 ### Enter
 

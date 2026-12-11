@@ -40,8 +40,6 @@ func _ready() -> void:
 
 	hud = Hud.new()
 	add_child(hud)
-	if not hud.respawn_requested.is_connected(_on_respawn_requested):
-		hud.respawn_requested.connect(_on_respawn_requested)
 	if not hud.status_retry_requested.is_connected(_on_status_retry):
 		hud.status_retry_requested.connect(_on_status_retry)
 	if not hud.status_quit_requested.is_connected(_on_status_quit):
@@ -74,8 +72,6 @@ func _ready() -> void:
 	client.disconnected.connect(_on_disconnected)
 	client.presence_changed.connect(_on_presence_changed)
 	client.prediction_updated.connect(_on_prediction_updated)
-	client.player_death_received.connect(_on_player_death)
-	client.player_respawned.connect(_on_player_respawned)
 	client.content_applied.connect(_on_content_applied)
 	client.content_status_received.connect(_on_content_status)
 
@@ -171,61 +167,6 @@ func _on_prediction_updated(_state: Dictionary) -> void:
 	# A real client draws its local avatar at the predicted render position here.
 	# The headless client proves the data path without a 3D presentation.
 	pass
-
-
-## Only the dying client receives this. The shared HUD shows the red death
-## screen; the local simulation is not running client-side, so the server owns
-## the respawn placement and the client only echoes the chosen waypoint ID.
-func _on_player_death(event: Dictionary) -> void:
-	var waypoints: Array = event.get("waypoints", [])
-	var focus := Vector3.ZERO
-	if not waypoints.is_empty():
-		var raw: Variant = (waypoints[0] as Dictionary).get("position", [])
-		if typeof(raw) == TYPE_ARRAY and (raw as Array).size() == 3:
-			var values: Array = raw
-			focus = Vector3(float(values[0]), float(values[1]), float(values[2]))
-	if hud != null:
-		hud.show_death(waypoints, focus, 70.0)
-	if DisplayServer.get_name() != "headless":
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	print(
-		"CLIENT PLAYER DEATH ",
-		JSON.stringify({
-			"death_id": event.get("death_id", 0),
-			"cause": event.get("cause", ""),
-			"can_respawn": event.get("can_respawn", false),
-			"waypoints": waypoints.size(),
-		})
-	)
-
-
-func _on_respawn_requested(waypoint_id: String) -> void:
-	if client != null:
-		client.request_respawn(waypoint_id)
-
-
-func _on_player_respawned(event: Dictionary) -> void:
-	if not bool(event.get("ok", false)):
-		printerr(
-			"CLIENT RESPAWN FAIL ",
-			JSON.stringify({"code": event.get("code", ""), "message": event.get("message", "")})
-		)
-		return
-	if hud != null:
-		hud.hide_death()
-	if world_presentation != null:
-		world_presentation.on_local_respawned(event)
-	if DisplayServer.get_name() != "headless":
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	print(
-		"CLIENT PLAYER RESPAWNED ",
-		JSON.stringify({
-			"actor_id": event.get("actor_id", -1),
-			"slot": event.get("slot", -1),
-			"position": event.get("position", []),
-		})
-	)
-	_refresh_presence()
 
 
 func _on_rejected(code: String, message: String) -> void:

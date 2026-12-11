@@ -29,6 +29,7 @@ net	net.reconnect_grace	180s	.	"$GODOT_BIN" --headless --path "$ROOT" res://test
 net	net.town_clear_respawn	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/town_clear_smoke.tscn	Shared clear countdown and timed roster respawn across reconnect
 net	net.actor_replication	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/actor_replication_smoke.tscn	Stable actor IDs, lifecycle events, and late-join world state
 net	net.online_world	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/online_world_smoke.tscn	Presentation-only town, local prediction, remote bodies, and death/respawn
+net	net.online_death_owner	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/online_death_owner_smoke.tscn	One component owns online death and respawn presentation; replayed events apply exactly once
 net	net.character_lobby	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/character_lobby_smoke.tscn	Two-phase lobby, roster create/select/delete, entry, and token reuse
 net	net.death_reconnect	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/death_reconnect_smoke.tscn	Death screen restored inside grace; fresh entry alive at the waypoint after expiry
 client	client.character_select	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/character_select_smoke.tscn	Character cards, inline errors, full/empty roster, and typed deletion

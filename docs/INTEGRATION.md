@@ -86,6 +86,7 @@ The manifest is `scripts/integration/scenarios.txt`. Each line is
 | `net.projectile_authority` | Server-owned arrows, cover, first hit, shared projectile state |
 | `net.bow_skills`, `net.greatsword_skills` | Server-authoritative weapon skills, cooldowns, status, storms, knockback, stun, carry |
 | `net.per_player_death` | One player dies while the town keeps running for everyone else |
+| `net.online_death_owner` | The online client shell and world presentation share one death/respawn owner; replayed death and respawn events apply exactly once |
 | `net.reconnect_grace` | Slot/actor reservation, ephemeral reconnect, offline invulnerability |
 | `net.town_clear_respawn` | Shared clear countdown and timed roster respawn across a reconnect |
 | `net.actor_replication` | Stable actor IDs, reliable lifecycle events, late-join world state |

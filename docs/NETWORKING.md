@@ -675,6 +675,15 @@ with `code:"unknown_waypoint"`, and a request while alive with
 `code:"not_dead"`. Repeated successful requests are harmless: the awaiting flag
 is cleared by the first success and later requests report `not_dead`.
 
+On the client, `OnlineWorldPresentation` is the only subscriber to
+`player_death_received` and `player_respawned`. It owns the red screen, the
+waypoint map and pins, hiding and restoring the local body, the HUD and cursor
+transitions, and forwarding the chosen waypoint to `request_respawn`. A death is
+recognised by its monotonic `death_id` and a respawn by its fresh actor ID, so a
+repeated or replayed event is ignored. `ClientApp` does not touch these signals.
+`tests/online_death_owner_smoke.tscn` runs the real shell against a real server
+and fails if either layer handles an event twice.
+
 A disconnect while dead reserves the slot, actor identity, and lease for the
 grace window. A reconnect inside the window restores the death screen rather
 than choosing a waypoint for the player. After the grace expires, or on a later

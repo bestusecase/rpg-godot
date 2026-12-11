@@ -20,6 +20,10 @@ var local_actor_id := -1
 var _enemies: Dictionary = {}
 var _remote_players: Dictionary = {}
 
+var death_events_applied := 0
+var respawn_events_applied := 0
+var _dead := false
+var _last_death_id := 0
 var _bound_health := false
 var _bound_skills := false
 
@@ -41,6 +45,8 @@ func setup(world: LevelSimulation, network_client: NetworkClient, target_hud: Hu
 	client.player_respawned.connect(_on_local_respawned)
 	client.combat_event_received.connect(_on_combat_event)
 	client.content_applied.connect(_on_content_applied)
+	if hud != null and not hud.respawn_requested.is_connected(_on_respawn_requested):
+		hud.respawn_requested.connect(_on_respawn_requested)
 
 
 ## Replicated enemy count with a live presentation body. Read-only view for
@@ -82,6 +88,8 @@ func _on_joined(welcome: Dictionary) -> void:
 			var colour := String(welcome.get("character", {}).get("body_color", ""))
 			if not colour.is_empty():
 				local_body.set_body_color(Color.from_string(colour, Color(0.30, 0.45, 0.72)))
+	_dead = false
+	_last_death_id = 0
 	if hud != null:
 		hud.hide_death()
 		_bind_hud()
@@ -239,12 +247,24 @@ func _on_content_applied(_version: String, _fingerprint: String) -> void:
 			enemy.rebind_content(client.content.get_enemy_tunables(actor.content_id))
 
 
+## The single owner of the online death and respawn presentation: the red
+## screen, the waypoint map and pins, the local body, and the HUD and cursor
+## transitions. A death carries a monotonic id and a respawn creates a fresh
+## actor, so a replayed event is recognised and ignored.
 func _on_local_death(event: Dictionary) -> void:
+	var death_id := int(event.get("death_id", 0))
+	if death_id > 0 and death_id <= _last_death_id:
+		return
+	if death_id == 0 and _dead:
+		return
+	_dead = true
+	_last_death_id = maxi(_last_death_id, death_id)
+	death_events_applied += 1
 	if local_body != null and is_instance_valid(local_body):
 		local_body.visible = false
 		local_body.set_physics_process(false)
+	var waypoints: Array = event.get("waypoints", [])
 	if hud != null:
-		var waypoints: Array = event.get("waypoints", [])
 		var focus := Vector3.ZERO
 		if not waypoints.is_empty():
 			var raw: Variant = (waypoints[0] as Dictionary).get("position", [])
@@ -252,15 +272,38 @@ func _on_local_death(event: Dictionary) -> void:
 				var values: Array = raw
 				focus = Vector3(float(values[0]), float(values[1]), float(values[2]))
 		hud.show_death(waypoints, focus, 70.0)
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	print(
+		"CLIENT PLAYER DEATH ",
+		JSON.stringify({
+			"death_id": death_id,
+			"cause": event.get("cause", ""),
+			"can_respawn": event.get("can_respawn", false),
+			"waypoints": waypoints.size(),
+		})
+	)
+
+
+## The server owns respawn placement; the client only echoes the chosen
+## waypoint ID from the death map.
+func _on_respawn_requested(waypoint_id: String) -> void:
+	if client != null:
+		client.request_respawn(waypoint_id)
 
 
 func _on_local_respawned(event: Dictionary) -> void:
 	if not bool(event.get("ok", false)):
+		printerr(
+			"CLIENT RESPAWN FAIL ",
+			JSON.stringify({"code": event.get("code", ""), "message": event.get("message", "")})
+		)
 		return
-	on_local_respawned(event)
-
-
-func on_local_respawned(event: Dictionary) -> void:
+	var actor_id := int(event.get("actor_id", local_actor_id))
+	if not _dead and actor_id == local_actor_id:
+		return
+	_dead = false
+	respawn_events_applied += 1
 	var position_raw: Variant = event.get("position", [])
 	var position := Vector3.ZERO
 	if position_raw is Array and (position_raw as Array).size() == 3:
@@ -278,9 +321,19 @@ func on_local_respawned(event: Dictionary) -> void:
 		local_body.set_physics_process(true)
 	if local_body != null:
 		local_body.camera.current = true
-	local_actor_id = int(event.get("actor_id", local_actor_id))
+	local_actor_id = actor_id
 	if hud != null:
 		hud.hide_death()
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	print(
+		"CLIENT PLAYER RESPAWNED ",
+		JSON.stringify({
+			"actor_id": actor_id,
+			"slot": event.get("slot", -1),
+			"position": event.get("position", []),
+		})
+	)
 
 
 func _spawn_remote_player(actor: ClientActorRegistry.Actor) -> void:

@@ -78,6 +78,7 @@ func _on_joined(welcome: Dictionary) -> void:
 			if not colour.is_empty():
 				local_body.set_body_color(Color.from_string(colour, Color(0.30, 0.45, 0.72)))
 	_dead = false
+	_last_death_id = 0
 	if hud != null:
 		hud.hide_death()
 		_bind_hud()

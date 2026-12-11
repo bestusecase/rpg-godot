@@ -73,6 +73,22 @@ func (s *lobbyStore) revoke(token string) {
 	delete(s.entries, token)
 }
 
+func (s *lobbyStore) revokeAccount(accountID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for token, entry := range s.entries {
+		if entry.accountID == accountID {
+			delete(s.entries, token)
+		}
+	}
+}
+
+func (s *lobbyStore) revokeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries = map[string]lobbyEntry{}
+}
+
 func (s *lobbyStore) pruneLocked(now time.Time) {
 	for token, entry := range s.entries {
 		if now.After(entry.expiresAt) {
@@ -270,10 +286,9 @@ func (h *handler) enterLobby(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// Single use: revoke before the store call so a retried or leaked token
-	// cannot attach a second body. Choosing a character from the screen also
-	// persists the account's saved selection.
-	h.lobbies.revoke(token)
+	// Choosing a character from the screen also persists the account's saved
+	// selection. The lobby token is revoked only after a successful attach so a
+	// transient character_online refusal can be retried without relaunching.
 	if request.CharacterID > 0 {
 		if _, err := h.characters.Select(r.Context(), entry.accountID, request.CharacterID); err != nil {
 			h.writeError(w, r, "game-lobby-enter", err)
@@ -291,6 +306,7 @@ func (h *handler) enterLobby(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, "game-lobby-enter", err)
 		return
 	}
+	h.lobbies.revoke(token)
 	writeJSON(w, http.StatusOK, gameEnterResponse{
 		Status:    "entered",
 		Token:     session.Token,

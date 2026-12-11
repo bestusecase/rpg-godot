@@ -39,6 +39,8 @@ func setup(world: LevelSimulation, network_client: NetworkClient, target_hud: Hu
 	client.prediction_updated.connect(_on_prediction_updated)
 	client.player_death_received.connect(_on_local_death)
 	client.player_respawned.connect(_on_local_respawned)
+	client.combat_event_received.connect(_on_combat_event)
+	client.content_applied.connect(_on_content_applied)
 
 
 func _process(_delta: float) -> void:
@@ -181,6 +183,49 @@ func _on_prediction_updated(state: Dictionary) -> void:
 	var raw: Variant = state.get("render_position", state.get("position", null))
 	if raw is Vector3 and (raw as Vector3).is_finite():
 		local_body.global_position = raw
+
+
+## Reliable combat feedback. The server stays authoritative; this only maps an
+## already-applied event to the shared presentation primitives.
+func _on_combat_event(event: Dictionary) -> void:
+	var kind := String(event.get("event", ""))
+	match kind:
+		"swing":
+			var attacker := int(event.get("attacker", -1))
+			var enemy: EnemyCharacter = _enemies.get(attacker, null)
+			if enemy != null and is_instance_valid(enemy) and enemy.presentation != null:
+				enemy.presentation.swing_weapon()
+		"damage":
+			var target := int(event.get("target", -1))
+			if target == local_actor_id and local_body != null and is_instance_valid(local_body):
+				if local_body.appearance != null:
+					local_body.appearance.flash()
+				return
+			var enemy: EnemyCharacter = _enemies.get(target, null)
+			if enemy != null and is_instance_valid(enemy):
+				if enemy.presentation != null:
+					enemy.presentation.flash()
+					enemy.presentation.update_health_bar()
+		"death":
+			var target := int(event.get("target", -1))
+			var enemy: EnemyCharacter = _enemies.get(target, null)
+			if enemy != null and is_instance_valid(enemy) and enemy.presentation != null:
+				enemy.presentation.set_dead()
+
+
+## The server activated a compatible live pack. Rebind the presentation to the
+## new tunables at the same boundary; geometry remains deploy-only.
+func _on_content_applied(_version: String, _fingerprint: String) -> void:
+	if simulation == null or client == null or client.content == null:
+		return
+	simulation.content = client.content
+	simulation.spawn_layout = client.content.get_town_spawn_layout("coastal_town_spawns")
+	simulation.town_rules = client.content.get_town_rules("coastal_town_rules")
+	for actor_id in _enemies:
+		var enemy: EnemyCharacter = _enemies[actor_id]
+		var actor := client.get_actor(actor_id)
+		if enemy != null and is_instance_valid(enemy) and actor != null:
+			enemy.rebind_content(client.content.get_enemy_tunables(actor.content_id))
 
 
 func _on_local_death(event: Dictionary) -> void:

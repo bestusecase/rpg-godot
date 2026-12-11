@@ -2778,7 +2778,8 @@ func _respawn_character(connection: Connection, waypoint_id := "") -> void:
 		body.velocity = Vector3.ZERO
 		body.health = body.max_health
 		body.health_changed.emit(body.health, body.max_health)
-		_apply_spawn_protection(body)
+		if simulation != null:
+			simulation.grant_spawn_protection(body)
 	connection.awaiting_respawn = false
 	connection.death_state = {}
 	connection.death_captured_ms = 0
@@ -2809,19 +2810,6 @@ func _respawn_character(connection: Connection, waypoint_id := "") -> void:
 
 ## Brief post-respawn invulnerability from live content. The timer is cosmetic
 ## client-side safety only; the authoritative flag lives on the server body.
-func _apply_spawn_protection(body: PlayerCharacter) -> void:
-	var duration_ms := 0
-	if simulation != null and simulation.town_rules != null:
-		duration_ms = simulation.town_rules.respawn_invulnerability_ms
-	if duration_ms <= 0:
-		return
-	body.invulnerable = true
-	var tree := get_tree()
-	if tree == null:
-		return
-	await tree.create_timer(float(duration_ms) / 1000.0).timeout
-	if is_instance_valid(body) and body.is_alive():
-		body.invulnerable = false
 
 
 func _connection_for_slot(slot: int) -> Connection:

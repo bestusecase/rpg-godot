@@ -123,6 +123,13 @@ func _run() -> void:
 	screen.quit_requested.emit()
 	_check(quit_seen, "Quit reaches the process owner")
 
+	screen.show_connecting()
+	_check(screen._status.text.contains("Connecting"), "the connecting state is visible")
+	screen.show_server_full()
+	_check(screen._status.text.contains("full"), "the server-full state explains the wait")
+	screen.show_session_expired()
+	_check(screen._status.text.contains("expired"), "the session-expired state sends the player back")
+
 	screen.queue_free()
 	await _wait(0.05)
 

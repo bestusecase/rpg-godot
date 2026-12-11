@@ -472,6 +472,9 @@ func (h *handler) resetComplete(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, "reset-complete", err)
 		return
 	}
+	// A reset revokes account sessions; every outstanding character lobby dies
+	// with them.
+	h.lobbies.revokeAll()
 	writeJSON(w, http.StatusOK, resetCompleteResponse{
 		Status:  "password_reset",
 		Message: "Password updated. Sign in with the new password.",
@@ -515,7 +518,12 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 
 	// Logout is deliberately idempotent and non-disclosing: an absent,
 	// unknown, expired, or already-revoked token all receive the same success.
-	if err := h.service.Logout(r.Context(), presentedToken(w, r)); err != nil {
+	token := presentedToken(w, r)
+	if info, err := h.service.ValidateSession(r.Context(), token); err == nil {
+		// A logout invalidates any character lobby opened from this account.
+		h.lobbies.revokeAccount(info.AccountID)
+	}
+	if err := h.service.Logout(r.Context(), token); err != nil {
 		h.writeError(w, r, "logout", err)
 		return
 	}

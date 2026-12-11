@@ -58,6 +58,7 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 		}
 	}
 
+	var view *guiView
 	ports := presenter.Ports{
 		LauncherVersion: Version,
 		GameEndpoint:    *gameURL,
@@ -100,13 +101,23 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 			result, err := update.Check(ctx, update.Config{
 				ReleaseBaseURL: *releaseURL,
 				CurrentVersion: Version,
+				WithClient:     true,
 			})
-			client := installedClient
-			_, statErr := os.Stat(client)
-			installed := client != "" && statErr == nil
+			if result.ClientPath != "" {
+				installedClient = result.ClientPath
+			}
+			if result.Endpoints.Portal != "" {
+				*authURL = result.Endpoints.Portal
+			}
+			if result.Endpoints.Game != "" {
+				*gameURL = result.Endpoints.Game
+				if view != nil {
+					view.presenter.SetGameEndpoint(result.Endpoints.Game)
+				}
+			}
 			return presenter.UpdateResult{
-				ClientCurrent:   err == nil && result.UpToDate && installed,
-				ClientInstalled: installed,
+				ClientCurrent:   result.ClientCurrent,
+				ClientInstalled: result.ClientInstalled,
 				ClientVersion:   result.Version,
 			}, err
 		},
@@ -154,13 +165,9 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 		},
 	}
 
-	view := &guiView{
-		presenter: presenter.New(ports),
-		authURL:   *authURL,
-	}
+	view = &guiView{authURL: *authURL}
 	ports.OnGameStarted = func() { view.hide() }
 	ports.OnGameExited = func() { view.show() }
-	// Rebind the ports that capture the callbacks.
 	view.presenter = presenter.New(ports)
 	view.run(ctx)
 	return ExitOK

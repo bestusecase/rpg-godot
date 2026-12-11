@@ -103,6 +103,15 @@ func (p *Presenter) Snapshot() Snapshot {
 	return p.snapshot
 }
 
+// SetGameEndpoint updates the signed game address after the release check. A
+// compliant launcher never accepts a player-entered address.
+func (p *Presenter) SetGameEndpoint(endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	p.ports.GameEndpoint = endpoint
+}
+
 // Start loads the saved session and begins the signed-release check. The GUI
 // opens immediately; callers may render the signed-in or signed-out screen
 // while Startup runs in the background.
@@ -206,21 +215,18 @@ func (p *Presenter) Play(ctx context.Context) error {
 	if p.ports.ClientPath != nil {
 		clientPath, _ = p.ports.ClientPath()
 	}
-	done := make(chan struct{})
 	if p.ports.OnGameStarted != nil {
 		p.ports.OnGameStarted()
 	}
-	go func() {
-		_ = p.ports.Launch(ctx, token, p.ports.GameEndpoint, clientPath, func() {})
-		close(done)
-	}()
-	<-done
+	// Launch blocks for the life of the child process. The GUI dispatches this
+	// call from its own goroutine so the window can hide.
+	err := p.ports.Launch(ctx, token, p.ports.GameEndpoint, clientPath, func() {})
 	if p.ports.OnGameExited != nil {
 		p.ports.OnGameExited()
 	}
 	p.finishGame()
 	p.RetryUpdate(ctx)
-	return nil
+	return err
 }
 
 // GameExited returns the launcher to Ready and re-checks the release feed, as

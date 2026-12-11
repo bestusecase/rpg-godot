@@ -68,9 +68,6 @@ const RESPAWN_SEARCH_STEPS := 16
 ## presentation adapter creates actor visuals from replicated events instead.
 @export var presentation_only := false
 
-## Local play does not end the run on death: the presentation layer shows the
-## respawn screen and the character returns at a waypoint.
-
 ## Manifest this simulation validates at startup. Production uses the
 ## checked-in pack; tests can point it at a generated pack.
 @export var content_manifest_path := CONTENT_MANIFEST
@@ -707,6 +704,11 @@ func respawn_player(player: PlayerCharacter, waypoint_id: String) -> PlayerChara
 	if not position.is_finite():
 		return null
 	var slot := player.player_slot
+	# Capture the durable combat state and cosmetics before the corpse leaves.
+	# Death must not reset cooldowns, dodge charges, the equipped weapon, or the
+	# player's gear.
+	var retained_state := player.capture_persistent_state(Time.get_ticks_msec())
+	var retained_cosmetics := player.get_equipped_cosmetics()
 	if content_applier != null:
 		content_applier.unbind_actor(player)
 	if is_instance_valid(player):
@@ -717,14 +719,21 @@ func respawn_player(player: PlayerCharacter, waypoint_id: String) -> PlayerChara
 	var body := spawn_player_slot(slot, position, true)
 	if body == null:
 		return null
+	body.apply_persistent_state(retained_state, content, Time.get_ticks_msec())
+	for item in retained_cosmetics:
+		if item != null:
+			body.equip_item(String(item.id))
+	body.global_position = position
+	body.velocity = Vector3.ZERO
 	body.health = body.max_health
 	body.health_changed.emit(body.health, body.max_health)
-	_apply_local_spawn_protection(body)
+	grant_spawn_protection(body)
 	return body
 
 
-## Mirrors the server's brief post-respawn invulnerability from live content.
-func _apply_local_spawn_protection(body: PlayerCharacter) -> void:
+## Brief post-respawn invulnerability from live content. Shared by local play and
+## the authoritative server; the death handler never hardcodes a duration.
+func grant_spawn_protection(body: PlayerCharacter) -> void:
 	var duration_ms := 0
 	if town_rules != null:
 		duration_ms = town_rules.respawn_invulnerability_ms

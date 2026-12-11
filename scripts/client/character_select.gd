@@ -33,7 +33,6 @@ var _delete_status: Label
 var _roster: Array = []
 var _limit := 3
 var _selected_id := 0
-var _pending_enter := -1
 
 
 func setup(network_client: NetworkClient, local_appearance: PlayerAppearance = null) -> void:
@@ -387,7 +386,6 @@ func _build_empty_card() -> Control:
 func _on_enter_pressed(character_id: int) -> void:
 	if client == null:
 		return
-	_pending_enter = character_id
 	client.request_lobby_enter(character_id)
 
 
@@ -460,3 +458,21 @@ func _error_text(code: String, fallback: String) -> String:
 			return "The lobby expired. Quit and sign in again from the launcher."
 		_:
 			return fallback if not fallback.is_empty() else "The server rejected that change."
+
+
+## Screen-level states used before entry and by a rejected lobby.
+func show_connecting() -> void:
+	if _status != null:
+		_status.text = "Connecting to the town…"
+
+
+func show_server_full() -> void:
+	if _status != null:
+		_status.text = "The town is full. Retry in a moment or quit to the launcher."
+
+
+func show_session_expired() -> void:
+	if _status != null:
+		_status.text = "Your session expired. Quit and sign in again from the launcher."
+	_form_panel.visible = false
+	_delete_panel.visible = false

@@ -690,10 +690,23 @@ func _test_clear_flow() -> void:
 	_check(town.simulation_ticks > 0, "the simulation keeps ticking after clear")
 	_check(hud.overlay.visible, "clear overlay is visible")
 	_check(hud.title_label.text == "AREA CLEARED", "clear title is AREA CLEARED")
+	# The town-clear restart key is unchanged.
+	var old_player := player
+	var event := InputEventAction.new()
+	event.action = &"reload"
+	event.pressed = true
+	Input.parse_input_event(event)
+	await _wait(0.5)
+	_check(not town.ended, "R restarts the cleared town")
+	_check(
+		town.get_node_or_null("Player") != old_player,
+		"R respawns the player after a clear"
+	)
 	Engine.time_scale = 1.0
 
 
 func _test_water_death() -> void:
+	var weapon_before: String = String(player.get_active_weapon_id())
 	player.global_position = Vector3(-30.0, 3.0, 32.0)
 	player.velocity = Vector3.ZERO
 	var died := false
@@ -727,6 +740,10 @@ func _test_water_death() -> void:
 		_check(
 			respawned.global_position.distance_to(TownPosts.position("player_east_gate")) < 0.5,
 			"the local body returns at the content waypoint"
+		)
+		_check(
+			respawned.get_active_weapon_id() == weapon_before,
+			"the local respawn keeps the equipped weapon"
 		)
 		player = respawned
 	_check(not hud.is_death_visible(), "a successful local respawn hides the death screen")

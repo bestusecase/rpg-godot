@@ -558,6 +558,71 @@ func TestCheckDoesNotInstall(t *testing.T) {
 	}
 }
 
+func TestCheckReportsMissingClientWhenLauncherIsCurrent(t *testing.T) {
+	fixture := newFixture(t, nil)
+	server, client := startReleaseServer(t, fixture.dir)
+	installDir, executable := installLayout(t, "current-launcher")
+	config := testConfig(t, server, client, installDir, executable, &bytes.Buffer{})
+	config.TrustedKeys = trustedKeys(fixture)
+	config.CurrentVersion = fixture.manifest.Launcher.Version
+	config.WithClient = true
+
+	result, err := Check(context.Background(), config)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if !result.Available || result.UpToDate {
+		t.Fatalf("current launcher skipped a missing client: %+v", result)
+	}
+	if result.ClientCurrent || result.ClientInstalled {
+		t.Fatalf("missing client reported current/installed: %+v", result)
+	}
+}
+
+func TestCheckReportsStaleClientWhenLauncherIsCurrent(t *testing.T) {
+	fixture := newFixture(t, nil)
+	server, client := startReleaseServer(t, fixture.dir)
+	installDir, executable := installLayout(t, "current-launcher")
+	stalePath := filepath.Join(installDir, fixture.clientName)
+	if err := os.WriteFile(stalePath, []byte("stale-client"), 0o644); err != nil {
+		t.Fatalf("write stale client: %v", err)
+	}
+	staleDigest, err := release.SHA256File(stalePath)
+	if err != nil {
+		t.Fatalf("hash stale client: %v", err)
+	}
+	state := State{
+		Schema: StateSchema,
+		Current: &Record{
+			Version:     fixture.manifest.Version,
+			InstalledAt: "2026-12-01T12:00:00Z",
+			Directory:   "current",
+			Components: []ComponentRecord{{
+				Kind: "client", Name: fixture.clientName, Entry: fixture.clientName,
+				SHA256: staleDigest, Size: int64(len("stale-client")),
+			}},
+		},
+	}
+	if err := writeState(installDir, state); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+	config := testConfig(t, server, client, installDir, executable, &bytes.Buffer{})
+	config.TrustedKeys = trustedKeys(fixture)
+	config.CurrentVersion = fixture.manifest.Launcher.Version
+	config.WithClient = true
+
+	result, err := Check(context.Background(), config)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if !result.Available || result.UpToDate {
+		t.Fatalf("current launcher skipped a stale client: %+v", result)
+	}
+	if result.ClientCurrent || !result.ClientInstalled {
+		t.Fatalf("stale client report = %+v", result)
+	}
+}
+
 func TestUpdateWithClientInstallsBothAndRollsBack(t *testing.T) {
 	fixture := newFixture(t, nil)
 	server, client := startReleaseServer(t, fixture.dir)

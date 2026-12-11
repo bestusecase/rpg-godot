@@ -146,3 +146,28 @@ func TestLobbyRejectsUnknownAndStaleTokens(t *testing.T) {
 		t.Fatalf("token after incompatible protocol = %d (body %s), want 200", status, body)
 	}
 }
+
+func TestLogoutInvalidatesAnOpenLobby(t *testing.T) {
+	f := newFixture(t)
+	sessionToken := f.characterSessionToken(t, "logout-lobby@example.com")
+	f.createCharacter(t, sessionToken, "Ayla", "#aabbcc")
+	status, _, body := f.post(t, "/api/v1/game/lobby", map[string]any{
+		"game_token": f.issueGameToken(t, sessionToken), "protocol": 1,
+	}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("open lobby = %d (body %s)", status, body)
+	}
+	lobbyToken := decodeBody(t, body)["lobby_token"].(string)
+
+	status, _, body = f.authedPost(t, "/api/v1/logout", sessionToken, struct{}{})
+	if status != http.StatusOK {
+		t.Fatalf("logout = %d (body %s)", status, body)
+	}
+	status, _, body = f.authedPost(t, "/api/v1/game/lobby/list", lobbyToken, struct{}{})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("lobby after logout = %d (body %s), want 401", status, body)
+	}
+	if decodeBody(t, body)["status"] != "invalid_lobby_token" {
+		t.Fatalf("lobby-after-logout status = %v", decodeBody(t, body)["status"])
+	}
+}

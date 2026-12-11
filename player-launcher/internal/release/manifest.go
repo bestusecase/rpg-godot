@@ -245,11 +245,17 @@ func ValidateManifest(manifest Manifest) error {
 		return fmt.Errorf("compatibility content_schema %d does not match game content_schema %d",
 			manifest.Compatibility.ContentSchema, manifest.Game.ContentSchema)
 	}
-	if err := validateEndpoint(manifest.Endpoints.Portal, "https", "portal"); err != nil {
-		return err
-	}
-	if err := validateEndpoint(manifest.Endpoints.Game, "wss", "game"); err != nil {
-		return err
+	// Endpoints were added after the first signed releases. A manifest that
+	// predates them carries neither address, and launchers fall back to their
+	// compiled defaults. A manifest that carries only one is always a mistake:
+	// the published pair must rotate together, so reject a partial block.
+	if manifest.Endpoints.Portal != "" || manifest.Endpoints.Game != "" {
+		if err := validateEndpoint(manifest.Endpoints.Portal, "https", "portal"); err != nil {
+			return err
+		}
+		if err := validateEndpoint(manifest.Endpoints.Game, "wss", "game"); err != nil {
+			return err
+		}
 	}
 	if manifest.SignatureFile == "" {
 		return errors.New("signature_file must not be empty")

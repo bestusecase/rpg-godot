@@ -98,10 +98,14 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 			return client.Logout(ctx, token)
 		},
 		CheckUpdate: func(ctx context.Context) (presenter.UpdateResult, error) {
+			// An explicit --client is an operator override: use that build as
+			// is and never replace it with the release feed. The normal
+			// installed layout (<launcher>-client) still checks and updates.
+			withClient := !(*clientPath != "" && clientFilePresent(installedClient))
 			result, err := update.Check(ctx, update.Config{
 				ReleaseBaseURL: *releaseURL,
 				CurrentVersion: Version,
-				WithClient:     true,
+				WithClient:     withClient,
 			})
 			if result.ClientPath != "" {
 				installedClient = result.ClientPath
@@ -115,9 +119,14 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 					view.presenter.SetGameEndpoint(result.Endpoints.Game)
 				}
 			}
+			// A failed update check must not strand a client the operator
+			// installed explicitly (--client or <launcher>-client). The
+			// presenter keeps Play enabled with a warning when this reports
+			// true, so the launcher still starts a known-good local build.
+			installed := result.ClientInstalled || clientFilePresent(installedClient)
 			return presenter.UpdateResult{
 				ClientCurrent:   result.ClientCurrent,
-				ClientInstalled: result.ClientInstalled,
+				ClientInstalled: installed,
 				ClientVersion:   result.Version,
 			}, err
 		},

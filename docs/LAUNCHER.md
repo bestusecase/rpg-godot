@@ -310,7 +310,11 @@ launcher chooses its own loopback URL.
 release check and progress, press Play, and return to Ready when the game exits.
 The presenter is display-free and covered by fake-port tests; the window is a
 thin view. Manifest `endpoints.portal` and `endpoints.game` are the signed
-addresses production builds use, so no player types a server URL.
+addresses production builds use, so no player types a server URL. Releases
+signed before endpoints existed carry none; the launcher then keeps its compiled
+defaults. Passing `--client` names a build the operator installed themselves: it
+is used as-is, never replaced by the release feed, and stays playable with a
+warning when the release check fails.
 `run --mode online` fails with a clear `login required` message when there is no
 saved session, the local expiry has passed, or the service rejects the saved
 session; it never falls back to starting the game without authentication.

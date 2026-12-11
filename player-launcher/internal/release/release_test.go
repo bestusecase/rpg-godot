@@ -266,6 +266,25 @@ func TestManifestValidation(t *testing.T) {
 	_ = dir
 }
 
+func TestManifestWithoutEndpointsIsAccepted(t *testing.T) {
+	_, manifestBytes, _, _ := writeTestRelease(t)
+	manifest, err := ParseManifest(manifestBytes)
+	if err != nil {
+		t.Fatalf("ParseManifest() error = %v", err)
+	}
+	// Releases published before endpoints existed carry neither address; the
+	// launcher falls back to its compiled defaults for those.
+	manifest.Endpoints = Endpoints{}
+	if err := ValidateManifest(manifest); err != nil {
+		t.Fatalf("legacy manifest without endpoints was rejected: %v", err)
+	}
+	// Half a block is still a mistake, because the pair must rotate together.
+	manifest.Endpoints.Portal = "https://portal.ravine.fun"
+	if err := ValidateManifest(manifest); err == nil {
+		t.Fatal("manifest with only one endpoint was accepted")
+	}
+}
+
 func TestArtifactSizeMismatch(t *testing.T) {
 	dir, manifestBytes, signatureBytes, publicKey := writeTestRelease(t)
 	keys := []TrustedKey{{ID: testKeyID, PublicKey: PublicKeyBase64(publicKey)}}

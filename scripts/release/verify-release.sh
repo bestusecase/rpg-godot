@@ -16,6 +16,7 @@ if [[ -z "$DIR" ]]; then
   echo "usage: $0 <release-dir> [--allow-test-key]" >&2
   exit 2
 fi
+DIR="$(realpath "$DIR")"
 shift || true
 
 extra=()
@@ -29,8 +30,8 @@ for arg in "$@"; do
   esac
 done
 
-cd "$ROOT"
-go run ./player-launcher/cmd/release-tool verify \
+cd "$ROOT/player-launcher"
+go run ./cmd/release-tool verify \
   --manifest "$DIR/release-manifest.json" \
   --signature "$DIR/release-manifest.json.sig" \
   --artifact-dir "$DIR" \

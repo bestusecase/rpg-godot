@@ -22,7 +22,7 @@ import (
 
 // Version is the launcher version. A signed release tag must match it; the
 // updater also uses it to decide whether a release is newer.
-const Version = "0.1.3"
+const Version = "0.1.4"
 
 // SupportedProtocol and SupportedContentSchema are the release compatibility
 // versions this launcher build understands.

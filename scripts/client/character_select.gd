@@ -458,8 +458,14 @@ func _error_text(code: String, fallback: String) -> String:
 			return "The typed name does not match this character."
 		"character_online":
 			return "That character is already online on another machine."
-		"invalid_lobby_token":
+		"lobby_expired":
 			return "The lobby expired. Quit and sign in again from the launcher."
+		"lobby_logged_out":
+			return "You signed out. Quit and sign in again from the launcher."
+		"lobby_reset":
+			return "Your password was reset. Quit and sign in again from the launcher."
+		"invalid_lobby_token":
+			return "The lobby is no longer valid. Quit and sign in again from the launcher."
 		_:
 			return fallback if not fallback.is_empty() else "The server rejected that change."
 

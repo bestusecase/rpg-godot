@@ -697,6 +697,29 @@ lease is replaced, so a crashed game server cannot lock a player out for more
 than the two-minute lease window. A clean disconnect releases the lease
 immediately.
 
+### Character lobby token lifecycle
+
+`POST /api/v1/game/lobby` consumes a game token and returns the roster, a
+`lobby_token`, and `expires_in_ms`. The lobby endpoints (`/game/lobby/list`,
+`create`, `select`, `delete`, `enter`) present that token as
+`Authorization: Bearer <lobby token>`; no endpoint exists beyond these.
+
+The token lives in process memory and is timed only by the injected clock. One
+constant, `gamesession.LobbyTTL` (five minutes), is the lifetime: the lobby
+enforces it, reports it as `expires_in_ms`, and the game server adopts it as its
+lobby timeout. A refused token returns HTTP 401 with one stable `status`:
+
+| `status` | Meaning |
+| --- | --- |
+| `lobby_expired` | The TTL elapsed on the injected clock |
+| `lobby_logged_out` | The account logged out |
+| `lobby_reset` | A password reset revoked every lobby |
+| `invalid_lobby_token` | Unknown: never issued here, already used by `lobby/enter`, pruned, or issued by another auth instance |
+
+Expired and revoked entries are kept for one more TTL so a stale token keeps its
+precise reason, then pruned on the same clock. A second auth instance has its own
+memory, so its tokens are unknown here; no instance-aware token format exists.
+
 ### Save
 
 `POST /api/v1/game/save` with a run token and `{"state":{...}}`. The service

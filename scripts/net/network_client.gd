@@ -1035,14 +1035,19 @@ func _handle_player_respawned(message: Dictionary) -> void:
 	player_respawned.emit(message)
 
 
-## Requests the server-owned temporary respawn after a death menu.
-func request_respawn() -> Error:
+## Requests the server-owned temporary respawn after a death menu. The chosen
+## waypoint ID is validated by the server against its live content; an empty ID
+## asks for the default/current waypoint.
+func request_respawn(waypoint_id: String = "") -> Error:
 	if _peer == null or state != State.JOINED or _closing:
 		return ERR_UNCONFIGURED
-	return _peer.send_text(NetProtocol.encode({
+	var message := {
 		"t": "respawn",
 		"ch": NetProtocol.CHANNEL_RELIABLE,
-	}))
+	}
+	if not waypoint_id.is_empty():
+		message["waypoint_id"] = waypoint_id
+	return _peer.send_text(NetProtocol.encode(message))
 
 
 func _vector_from_array(value: Variant) -> Vector3:

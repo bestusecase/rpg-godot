@@ -1,21 +1,18 @@
 package api_test
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
-// TestHTTPSFullJourneyThroughArchiveCap is the auth/portal integration
+// TestHTTPSFullJourneyThroughCharacterManagement is the auth/portal integration
 // scenario. It runs the real handler stack, real temporary SQLite database, and
 // the recording fake email provider behind a real TLS listener, then drives the
 // public HTTPS API through registration, verification, login, session
-// validation, password reset, character management, permadeath, and the public
-// dead archive cap. Every assertion observes an HTTP response or the public
-// archive document, never a private service method.
-func TestHTTPSFullJourneyThroughArchiveCap(t *testing.T) {
+// validation, password reset, and character management. Every assertion
+// observes an HTTP response, never a private service method.
+func TestHTTPSFullJourneyThroughCharacterManagement(t *testing.T) {
 	f := newTLSFixture(t)
 	if !strings.HasPrefix(f.server.URL, "https://") {
 		t.Fatalf("fixture URL = %q, want an HTTPS listener", f.server.URL)
@@ -74,10 +71,11 @@ func TestHTTPSFullJourneyThroughArchiveCap(t *testing.T) {
 	}
 	session = decodeBody(t, body)["token"].(string)
 
-	// Three living characters, then a permanent death and a public archive row.
+	// Three living characters fill the account roster, and the game API can
+	// attach one of them with a single-use handoff token.
 	ayla := f.createCharacter(t, session, "Ayla", "#aabbcc")
-	bran := f.createCharacter(t, session, "Bran", "#112233")
-	cyra := f.createCharacter(t, session, "Cyra", "#445566")
+	f.createCharacter(t, session, "Bran", "#112233")
+	f.createCharacter(t, session, "Cyra", "#445566")
 	status, _, body = f.authedPost(t, "/api/v1/characters/list", session, struct{}{})
 	if status != http.StatusOK {
 		t.Fatalf("roster status = %d (body %s)", status, body)
@@ -91,66 +89,7 @@ func TestHTTPSFullJourneyThroughArchiveCap(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("character entry = %d %v", status, entered)
 	}
-	status, death := f.dieGame(t, gameRunToken(t, entered), ayla)
-	if status != http.StatusOK || death["status"] != "dead" || death["name"] != "Ayla" {
-		t.Fatalf("permanent death = %d %v", status, death)
-	}
-	status, _, body = f.authedPost(t, "/api/v1/characters/list", session, struct{}{})
-	if status != http.StatusOK {
-		t.Fatalf("roster after death status = %d (body %s)", status, body)
-	}
-	if got := len(decodeBody(t, body)["characters"].([]any)); got != 2 {
-		t.Fatalf("roster after death = %d living characters, want 2", got)
-	}
-	archive := f.archive(t)
-	entries := archive["characters"].([]any)
-	if archive["status"] != "ok" || len(entries) != 1 {
-		t.Fatalf("archive after first death = %v", archive)
-	}
-	first := entries[0].(map[string]any)
-	if len(first) != 2 || first["name"] != "Ayla" {
-		t.Fatalf("public archive entry = %v, want only name and died_at", first)
-	}
-
-	// Kill through the public game API until the 51st archive insert triggers
-	// the cap. The living roster is refilled each round; the fake clock is
-	// advanced periodically so the per-account mutation window does not block
-	// the scenario.
-	f.clock.Advance(15*time.Minute + time.Second)
-	living := []int64{bran, cyra}
-	for i := 0; i < 50; i++ {
-		if len(living) == 0 {
-			name := fmt.Sprintf("Hero%02d", i)
-			living = append(living, f.createCharacter(t, session, name, "#778899"))
-		}
-		character := living[0]
-		living = living[1:]
-		status, entered := f.enterGame(t, f.issueGameToken(t, session), character)
-		if status != http.StatusOK {
-			t.Fatalf("loop entry %d = %d %v", i, status, entered)
-		}
-		status, death := f.dieGame(t, gameRunToken(t, entered), character)
-		if status != http.StatusOK || death["status"] != "dead" {
-			t.Fatalf("loop death %d = %d %v", i, status, death)
-		}
-		if (i+1)%10 == 0 {
-			f.clock.Advance(15*time.Minute + time.Second)
-		}
-	}
-
-	archive = f.archive(t)
-	entries = archive["characters"].([]any)
-	if len(entries) != 50 {
-		t.Fatalf("archive entries = %d, want the 50-record cap", len(entries))
-	}
-	for _, raw := range entries {
-		if len(raw.(map[string]any)) != 2 {
-			t.Fatalf("archive entry exposes extra fields: %v", raw)
-		}
-	}
-	for _, raw := range entries {
-		if raw.(map[string]any)["name"] == "Ayla" {
-			t.Fatal("the oldest archive record was not evicted at the cap")
-		}
+	if gameRunToken(t, entered) == "" {
+		t.Fatal("character entry has no run token")
 	}
 }

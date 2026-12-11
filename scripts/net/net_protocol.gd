@@ -620,11 +620,11 @@ static func character_switched(
 	return reply
 
 
-## Reliable per-player permanent-death event. Sent only to the dying player's
+## Reliable per-player temporary-death event. Sent only to the dying player's
 ## connection; every other client learns the actor left the world from the
-## reliable `actor_event` despawn. `can_respawn` stays false because #97 makes
-## death permanent; `archived` reports whether the one archive transaction
-## committed. This is additive within protocol 1.
+## reliable `actor_event` despawn. `can_respawn` is true because death is a
+## temporary state; `waypoints` is the server-owned list the death map renders.
+## This is additive within protocol 1.
 const PLAYER_DEATH_CAUSES := ["combat", "harbour"]
 
 
@@ -634,9 +634,9 @@ static func player_death(
 	slot_id: int,
 	cause: String,
 	character: Dictionary = {},
-	can_respawn: bool = false,
+	can_respawn: bool = true,
 	can_switch: bool = false,
-	archived: bool = false
+	waypoints: Array = []
 ) -> Dictionary:
 	var message := {
 		"t": "player_death",
@@ -647,8 +647,9 @@ static func player_death(
 		"cause": cause if cause in PLAYER_DEATH_CAUSES else "combat",
 		"can_respawn": can_respawn,
 		"can_switch": can_switch,
-		"archived": archived,
 	}
+	if not waypoints.is_empty():
+		message["waypoints"] = waypoints.duplicate(true)
 	if not character.is_empty():
 		message["character"] = {
 			"id": int(character.get("id", 0)),

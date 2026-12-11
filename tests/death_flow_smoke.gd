@@ -1,15 +1,16 @@
 extends Node
 
-## Permanent death and dead-archive acceptance test (#97).
+## Temporary death and waypoint-respawn acceptance test (#233).
 ##
 ## Starts the real town simulation, GameServer, and MemoryCharacterStore, then
 ## drives two authenticated clients to prove:
-## - combat death permanently removes only the dying character and archives
-##   exactly one record with its name and death time,
-## - only the dying client receives the death/menu event, and the menu does not
-##   offer a respawn,
-## - the town, the surviving player, snapshots, and movement keep running,
-## - the archived character cannot rejoin from the menu or a fresh token.
+## - combat death keeps the living character, its roster slot, and its lease,
+## - only the dying client receives the respawnable death event with the
+##   server-owned waypoint list,
+## - an unknown waypoint and a respawn while alive are refused,
+## - respawning at the town waypoint restores full health and placement,
+## - the surviving player and the town keep running throughout,
+## - a second death works and no archive path is involved.
 ##
 ## Run: godot --headless --path . res://tests/death_flow_smoke.tscn
 
@@ -76,10 +77,13 @@ func _run() -> void:
 
 	var old_actor := int(first.welcome.get("actor_id", -1))
 	var teammate_actor := int(second.welcome.get("actor_id", -1))
+	var max_health := body_a.max_health
 
-	await _test_permanent_death(first, second, body_a, body_b, old_actor, teammate_actor)
-	await _test_respawn_is_refused(first)
-	await _test_dead_character_cannot_rejoin()
+	await _test_temporary_death(first, second, body_a, body_b, old_actor, teammate_actor)
+	await _test_unknown_waypoint_is_refused(first)
+	await _test_waypoint_respawn(first, max_health)
+	await _test_respawn_while_alive_is_refused(second)
+	await _test_second_death_and_default_waypoint(first)
 
 	await _shutdown()
 
@@ -117,7 +121,7 @@ func _start_world() -> void:
 	server.simulation = town
 	server.character_store = store
 	# This scenario proves death, not the reconnect grace. Shorten it so a
-	# death-menu disconnect releases its admission slot promptly.
+	# death-screen disconnect releases its admission slot promptly.
 	server.reconnect_grace_ms = 250
 	add_child(server)
 	var error := server.start({
@@ -130,7 +134,7 @@ func _start_world() -> void:
 	await _wait(0.1)
 
 
-func _test_permanent_death(
+func _test_temporary_death(
 	first_client: NetworkClient,
 	second_client: NetworkClient,
 	body_a: PlayerCharacter,
@@ -150,33 +154,39 @@ func _test_permanent_death(
 	)
 	await _wait(0.3)
 
-	_check(first_client.death_events_applied == 1, "the dying client receives exactly one death menu event")
-	_check(int(first_client.death_event.get("death_id", 0)) > 0, "the death menu carries the server death id")
+	_check(first_client.death_events_applied == 1, "the dying client receives exactly one death event")
+	_check(int(first_client.death_event.get("death_id", 0)) > 0, "the death event carries the server death id")
 	_check(
 		String(first_client.death_event.get("cause", "")) == "combat",
-		"the death menu reports the combat cause"
+		"the death event reports the combat cause"
 	)
 	_check(
-		not bool(first_client.death_event.get("can_respawn", true)),
-		"the death menu does not offer a respawn"
+		bool(first_client.death_event.get("can_respawn", false)),
+		"the death event offers a respawn"
 	)
-	_check(
-		bool(first_client.death_event.get("archived", false)),
-		"the server reports the archive transaction committed"
-	)
-	_check(not first_client.awaiting_respawn, "a permanent death does not enter a respawn wait")
-	_check(second_client.death_events_applied == 0, "no other client receives the death menu event")
+	_check(first_client.awaiting_respawn, "the dying client enters a respawn wait")
+	_check(second_client.death_events_applied == 0, "no other client receives the death event")
 
-	# The living row is gone and exactly one archive record exists.
-	_check(store.get_character(AYLA).is_empty(), "death removes the living character from the roster")
-	_check(store.has_dead_archive_record(AYLA), "death creates a dead-archive record")
-	_check(store.get_dead_archive().size() == 1, "exactly one dead-archive record is created")
-	var entry: Dictionary = store.get_dead_archive()[0]
-	_check(String(entry.get("name", "")) == "Ayla", "the archive exposes the character name")
-	_check(not String(entry.get("died_at", "")).is_empty(), "the archive exposes the death timestamp")
-	_check(not store.is_online(ACCOUNT_A), "death releases the archived character's online lease")
+	var waypoints: Array = first_client.death_event.get("waypoints", [])
+	_check(waypoints.size() == 1, "the server advertises exactly one waypoint")
+	if waypoints.size() == 1:
+		var waypoint: Dictionary = waypoints[0]
+		_check(String(waypoint.get("id", "")) == "town_spawn", "the waypoint carries its stable ID")
+		_check(String(waypoint.get("name", "")) == "Town Spawn", "the waypoint carries its display name")
+		var raw: Variant = waypoint.get("position", [])
+		_check(
+			typeof(raw) == TYPE_ARRAY and (raw as Array).size() == 3,
+			"the waypoint carries a world position"
+		)
 
-	# Every client removes the actor; only the dying client gets a menu.
+	# The character, roster slot, and lease all survive.
+	_check(not store.get_character(AYLA).is_empty(), "death keeps the living character in the roster")
+	_check(store.is_online(ACCOUNT_A), "death keeps the character's online lease")
+	_check(server._sessions.size() == 2, "death keeps the dying connection admitted")
+	var saved: Dictionary = store.get_character(AYLA).get("state", {})
+	_check(float(saved.get("health", 0.0)) > 0.0, "the saved state never records a dead body")
+
+	# Every client removes the actor; only the dying client gets a death event.
 	_check(
 		not second_client.actor_registry.has_actor(old_actor),
 		"other clients lose the dead player's actor"
@@ -194,8 +204,7 @@ func _test_permanent_death(
 		"other clients receive exactly one despawn for the dead player"
 	)
 
-	# The town and the surviving client must keep simulating without a pause,
-	# reload, or snapshot interruption.
+	# The town and the surviving client keep simulating.
 	await _wait_until(
 		func() -> bool:
 			return (
@@ -211,7 +220,7 @@ func _test_permanent_death(
 	)
 	_check(
 		first_client.latest_snapshot_seq > snapshots_a_before,
-		"the dying client keeps receiving the live town while in the menu"
+		"the dying client keeps receiving the live town while on the death screen"
 	)
 	_check(town.simulation_ticks > ticks_before, "the authoritative simulation keeps ticking")
 	_check(not get_tree().paused, "a player death never pauses the shared scene tree")
@@ -233,42 +242,117 @@ func _test_permanent_death(
 	_check(town.enemies_alive == 15, "the town roster is not reset by a player death")
 
 
-func _test_respawn_is_refused(client: NetworkClient) -> void:
-	_check(client.request_respawn() == OK, "the dead client can send a stale respawn request")
+func _test_unknown_waypoint_is_refused(client: NetworkClient) -> void:
+	var before: int = _respawn_events[client.get_instance_id()].size()
+	_check(client.request_respawn("not_a_waypoint") == OK, "the dead client can ask for a waypoint")
 	await _wait_until(
-		func() -> bool: return not _respawn_events[client.get_instance_id()].is_empty(),
+		func() -> bool: return _respawn_events[client.get_instance_id()].size() > before,
 		DEFAULT_TIMEOUT
 	)
 	var replies: Array = _respawn_events[client.get_instance_id()]
-	_check(not replies.is_empty(), "the server answers the stale respawn request")
-	if replies.is_empty():
+	if replies.size() <= before:
+		_check(false, "the server answers an unknown waypoint")
 		return
-	var reply: Dictionary = replies[0]
-	_check(not bool(reply.get("ok", true)), "permanent death refuses a respawn")
+	var reply: Dictionary = replies[before]
+	_check(not bool(reply.get("ok", true)), "an unknown waypoint is refused")
 	_check(
-		String(reply.get("code", "")) == "permanent_death",
-		"the refusal carries the permanent_death code"
+		String(reply.get("code", "")) == "unknown_waypoint",
+		"the refusal carries the unknown_waypoint code"
 	)
-	_check(_body_for(client) == null, "the refused respawn does not recreate the body")
-	_check(store.get_dead_archive().size() == 1, "the stale menu does not duplicate the archive record")
+	_check(client.awaiting_respawn, "a refused waypoint keeps the death screen open")
+	_check(_body_for(client) == null, "a refused waypoint does not recreate the body")
 
 
-func _test_dead_character_cannot_rejoin() -> void:
-	var token := store.issue_game_token(ACCOUNT_A)
-	var result: Dictionary = store.enter({
-		"game_token": token,
-		"character_id": AYLA,
-		"protocol": 1,
-		"server_id": "death-flow-smoke",
-	})
+func _test_waypoint_respawn(client: NetworkClient, max_health: float) -> void:
+	var before: int = _respawn_events[client.get_instance_id()].size()
+	_check(client.request_respawn("town_spawn") == OK, "the dead client asks for the town waypoint")
+	await _wait_until(
+		func() -> bool: return _respawn_events[client.get_instance_id()].size() > before,
+		DEFAULT_TIMEOUT
+	)
+	var replies: Array = _respawn_events[client.get_instance_id()]
+	if replies.size() <= before:
+		_check(false, "the server answers the waypoint respawn")
+		return
+	var reply: Dictionary = replies[before]
+	_check(bool(reply.get("ok", false)), "the waypoint respawn succeeds")
+	_check(not client.awaiting_respawn, "a successful respawn clears the death wait")
+
+	var body := _body_for(client)
+	_check(body != null, "a successful respawn recreates the authoritative body")
+	if body == null:
+		return
+	var expected := TownPosts.position("player_east_gate")
 	_check(
-		not bool(result.get("ok", true)),
-		"the archived character cannot rejoin a fresh server"
+		body.global_position.distance_to(expected) < 0.5,
+		"the body returns at the content waypoint"
+	)
+	_check(is_equal_approx(body.health, max_health), "the body returns at full health")
+	_check(body.invulnerable, "the body has brief spawn protection")
+	_check(
+		int(client.welcome.get("actor_id", -1)) > 0,
+		"the respawn issues a stable actor identity"
 	)
 	_check(
-		String(result.get("code", "")) == "character_not_found",
-		"the rejected rejoin reports character_not_found"
+		client.actor_registry.has_actor(int(client.welcome.get("actor_id", -1))),
+		"the client rebuilds the respawned actor"
 	)
+
+	# The server persists full health at the chosen waypoint immediately.
+	await _wait_until(
+		func() -> bool: return _saved_health_is(max_health),
+		DEFAULT_TIMEOUT
+	)
+	var state: Dictionary = store.get_character(AYLA).get("state", {})
+	var position: Array = state.get("position", [])
+	_check(
+		position.size() == 3
+		and Vector3(float(position[0]), float(position[1]), float(position[2])).distance_to(expected) < 0.5,
+		"the saved state records the waypoint position"
+	)
+	_check(int(state.get("deaths", 0)) >= 3, "the lifetime death count increments")
+
+
+func _test_respawn_while_alive_is_refused(client: NetworkClient) -> void:
+	var before: int = _respawn_events[client.get_instance_id()].size()
+	_check(client.request_respawn("town_spawn") == OK, "a living client can send a respawn request")
+	await _wait_until(
+		func() -> bool: return _respawn_events[client.get_instance_id()].size() > before,
+		DEFAULT_TIMEOUT
+	)
+	var replies: Array = _respawn_events[client.get_instance_id()]
+	if replies.size() <= before:
+		_check(false, "the server answers a living respawn request")
+		return
+	var reply: Dictionary = replies[before]
+	_check(not bool(reply.get("ok", true)), "a respawn while alive is refused")
+	_check(String(reply.get("code", "")) == "not_dead", "the refusal carries the not_dead code")
+
+
+func _test_second_death_and_default_waypoint(client: NetworkClient) -> void:
+	var body := _body_for(client)
+	if body == null:
+		_check(false, "the respawned body exists for a second death")
+		return
+	body.invulnerable = false
+	body.take_damage(body.max_health + 1.0, body.global_position, "harbour")
+	await _wait_until(
+		func() -> bool: return int(client.death_events_applied) == 2,
+		DEFAULT_TIMEOUT
+	)
+	_check(client.death_events_applied == 2, "a second death produces a second death event")
+	var before: int = _respawn_events[client.get_instance_id()].size()
+	_check(client.request_respawn() == OK, "the dead client can ask for the default waypoint")
+	await _wait_until(
+		func() -> bool: return _respawn_events[client.get_instance_id()].size() > before,
+		DEFAULT_TIMEOUT
+	)
+	var replies: Array = _respawn_events[client.get_instance_id()]
+	_check(
+		replies.size() > before and bool(replies[before].get("ok", false)),
+		"the default waypoint respawn succeeds"
+	)
+	_check(_body_for(client) != null, "the second respawn recreates the body")
 
 
 func _connect_client(label: String, account_id: int, character_id: int) -> NetworkClient:
@@ -312,6 +396,11 @@ func _connect_client(label: String, account_id: int, character_id: int) -> Netwo
 	return client
 
 
+func _saved_health_is(health: float) -> bool:
+	var state: Dictionary = store.get_character(AYLA).get("state", {})
+	return is_equal_approx(float(state.get("health", 0.0)), health)
+
+
 func _body_for(client: NetworkClient) -> PlayerCharacter:
 	if client == null or client.state != NetworkClient.State.JOINED:
 		return null
@@ -338,40 +427,38 @@ func _on_respawn(event: Dictionary, client_id: int) -> void:
 	_respawn_events[client_id].append(event.duplicate(true))
 
 
-func _on_actor_event(message: Dictionary, client_id: int, target: Dictionary) -> void:
-	target[client_id].append(message.duplicate(true))
+func _on_actor_event(event: Dictionary, client_id: int, events: Dictionary) -> void:
+	events[client_id].append(event.duplicate(true))
 
 
-func _shutdown() -> void:
-	for client in clients.duplicate():
-		if client != null and client.state != NetworkClient.State.CLOSED:
-			client.close()
-	await _wait(0.25)
-	if server != null:
-		server.stop()
-		server.queue_free()
-	if town != null:
-		town.queue_free()
-	if store != null:
-		store.queue_free()
-	await _wait(0.1)
-
-
-func _wait_until(predicate: Callable, seconds: float) -> void:
-	var deadline := Time.get_ticks_msec() + int(seconds * 1000.0)
-	while Time.get_ticks_msec() < deadline:
-		if bool(predicate.call()):
-			return
-		await get_tree().create_timer(WAIT_STEP).timeout
+func _check(condition: bool, message: String) -> void:
+	if not condition:
+		failures.append(message)
 
 
 func _wait(seconds: float) -> void:
-	await get_tree().create_timer(seconds, true, false, true).timeout
+	await get_tree().create_timer(seconds).timeout
 
 
-func _check(condition: bool, label: String) -> void:
-	if condition:
-		print("ok - ", label)
-	else:
-		failures.append(label)
-		printerr("FAIL - ", label)
+func _wait_until(predicate: Callable, timeout := DEFAULT_TIMEOUT) -> void:
+	var elapsed := 0.0
+	while elapsed < timeout:
+		if predicate.call():
+			return
+		await get_tree().create_timer(WAIT_STEP).timeout
+		elapsed += WAIT_STEP
+
+
+func _shutdown() -> void:
+	for client in clients:
+		if is_instance_valid(client):
+			client.queue_free()
+	clients.clear()
+	if server != null:
+		server.stop()
+		server.queue_free()
+		server = null
+	if town != null:
+		town.queue_free()
+		town = null
+	await _wait(0.1)

@@ -659,6 +659,16 @@ func _test_town_content(registry) -> void:
 			rules.respawn_min_player_distance_m > 0.0,
 			"the respawn safe distance is a positive content value"
 		)
+		_check(rules.waypoints.size() == 1, "the town rules author exactly one waypoint")
+		if rules.waypoints.size() == 1:
+			var waypoint: RespawnWaypointDef = rules.waypoints[0]
+			_check(String(waypoint.id) == "town_spawn", "the waypoint has its stable ID")
+			_check(String(waypoint.display_name) == "Town Spawn", "the waypoint has a display name")
+			_check(TownPosts.has_post(String(waypoint.post_id)), "the waypoint names a valid post")
+			_check(
+				ResourceLoader.exists(waypoint.halo_scene_path),
+				"the waypoint names an existing halo scene"
+			)
 
 	var summoner: EnemyTunables = registry.get_enemy_tunables("summoner")
 	_check(
@@ -976,6 +986,9 @@ func _test_invalid_manifests() -> void:
 			"clear_countdown_ms must be >= 0",
 			"respawn_cooldown_ms must be >= 0",
 			"respawn_min_player_distance_m must be > 0",
+			"display_name must not be empty",
+			"references unknown post 'missing_post'",
+			"duplicate waypoint ID 'town_spawn'",
 		]
 	)
 
@@ -1213,6 +1226,19 @@ func _write_invalid_town_rules_resource() -> String:
 	invalid.clear_countdown_ms = -1
 	invalid.respawn_cooldown_ms = -1
 	invalid.respawn_min_player_distance_m = 0.0
+	# Resource references are shared by a shallow duplicate at this depth, so
+	# copy each waypoint before mutating the fixture.
+	var copied_waypoints: Array[RespawnWaypointDef] = []
+	for waypoint in invalid.waypoints:
+		copied_waypoints.append(waypoint.duplicate(true))
+	invalid.waypoints = copied_waypoints
+	if not invalid.waypoints.is_empty():
+		invalid.waypoints[0].display_name = ""
+		invalid.waypoints[0].post_id = &"missing_post"
+		var duplicate: RespawnWaypointDef = invalid.waypoints[0].duplicate(true)
+		duplicate.display_name = "Duplicate spawn"
+		duplicate.post_id = &"player_east_gate"
+		invalid.waypoints.append(duplicate)
 	var error := ResourceSaver.save(invalid, TEMP_INVALID_RULES_PATH)
 	if error != OK:
 		_check(false, "could not generate invalid town rules: %s" % error_string(error))

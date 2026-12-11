@@ -360,7 +360,7 @@ Isolation is structural:
   shell cannot accidentally point the local stack at the shared world.
 - The offline server never opens SQLite; it reaches only the local auth/portal
   over loopback, exactly like the public server.
-- No character, town, archive, session, or account transfer exists between
+- No character, town, session, or account transfer exists between
   modes. The launcher prefers the online session when both files exist; pass
   `--session-file <offline session>` to manage the local roster explicitly.
 

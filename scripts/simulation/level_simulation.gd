@@ -62,10 +62,11 @@ const RESPAWN_SEARCH_STEPS := 16
 ## A headless server starts without a local body. Local scenes keep this true.
 @export var spawn_local_player := true
 
-## Local play ends the run when the last player dies. A dedicated co-op server
-## keeps the world running and treats each death as temporary, so GameServer
-## disables this when it takes ownership of the simulation.
-@export var end_run_on_last_player_death := true
+## Presentation-only mode reuses the town geometry, environment, and content
+## anchors for the online client. It never spawns the authored roster, never
+## ticks the local simulation, and never owns combat or progression. The online
+## presentation adapter creates actor visuals from replicated events instead.
+@export var presentation_only := false
 
 ## Manifest this simulation validates at startup. Production uses the
 ## checked-in pack; tests can point it at a generated pack.
@@ -108,6 +109,7 @@ var simulation_ticks := 0
 
 var _summon_serial := 0
 var _content_actor_serial := 0
+var _waypoint_markers: Array[Node3D] = []
 
 
 func _ready() -> void:
@@ -119,9 +121,11 @@ func _ready() -> void:
 		return
 	_build_environment()
 	_build_level_geometry()
-	_record_initial_roster()
 	_capture_posts()
-	_build_navmesh()
+	_refresh_waypoint_markers()
+	if not presentation_only:
+		_record_initial_roster()
+		_build_navmesh()
 	simulation_ready.emit()
 
 
@@ -194,7 +198,81 @@ func get_respawn_min_player_distance() -> float:
 	return town_rules.respawn_min_player_distance_m if town_rules != null else 0.0
 
 
+## Server-owned respawn waypoint list in stable content order. The client only
+## renders these pins and echoes an ID back; it never invents a position.
+func get_respawn_waypoints() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if town_rules == null:
+		return result
+	for waypoint in town_rules.waypoints:
+		if waypoint == null:
+			continue
+		var position := get_respawn_waypoint_position(String(waypoint.id))
+		if not position.is_finite():
+			continue
+		result.append(town_rules.describe_waypoint(waypoint, position))
+	return result
+
+
+## Resolves one waypoint ID to its authored town post. Returns an infinite
+## vector for an unknown, malformed, or missing waypoint so callers refuse it.
+func get_respawn_waypoint_position(waypoint_id: String) -> Vector3:
+	if town_rules == null or waypoint_id.is_empty():
+		return Vector3.INF
+	var waypoint := town_rules.get_waypoint(waypoint_id)
+	if waypoint == null:
+		return Vector3.INF
+	var post_id := String(waypoint.post_id)
+	if not TownPosts.has_post(post_id):
+		return Vector3.INF
+	return TownPosts.position(post_id)
+
+
+func get_default_respawn_waypoint_id() -> String:
+	if town_rules == null:
+		return ""
+	var waypoint := town_rules.get_default_waypoint()
+	return String(waypoint.id) if waypoint != null else ""
+
+
+func get_player_max_health() -> float:
+	if content == null:
+		return 100.0
+	var tunables: PlayerTunables = content.get_player_tunables(PLAYER_TUNABLES_ID)
+	return tunables.max_health if tunables != null else 100.0
+
+
+## Rebuilds the shared in-world halo for every authored waypoint. Content is
+## the only source of positions; a malformed waypoint is skipped rather than
+## guessed. Called at startup and after a live content activation.
+func _refresh_waypoint_markers() -> void:
+	for marker in _waypoint_markers:
+		if is_instance_valid(marker):
+			marker.queue_free()
+	_waypoint_markers.clear()
+	if town_rules == null:
+		return
+	for waypoint in town_rules.waypoints:
+		if waypoint == null:
+			continue
+		var position := get_respawn_waypoint_position(String(waypoint.id))
+		if not position.is_finite():
+			continue
+		var scene: PackedScene = load(String(waypoint.halo_scene_path))
+		if scene == null:
+			continue
+		var marker: Node3D = scene.instantiate()
+		marker.name = "Waypoint_%s" % String(waypoint.id)
+		add_child(marker)
+		marker.global_position = position
+		_waypoint_markers.append(marker)
+
+
 func _physics_process(delta: float) -> void:
+	if presentation_only:
+		# The server owns movement, damage, AI, and town progression. Presentation
+		# nodes are driven only by replicated state.
+		return
 	# Safe content boundary: the registry swap and every actor/HUD rebind happen
 	# synchronously before this tick's actor callbacks. An in-flight action makes
 	# the applier defer the whole update to a later tick instead of splitting it.
@@ -226,6 +304,7 @@ func apply_content_update() -> RuntimeContentApplier.UpdateResult:
 		if content != null:
 			spawn_layout = content.get_town_spawn_layout(TOWN_SPAWN_LAYOUT_ID)
 			town_rules = content.get_town_rules(TOWN_RULES_ID)
+			_refresh_waypoint_markers()
 	return result
 
 
@@ -614,6 +693,61 @@ func despawn_player_slot(slot_id: int) -> void:
 	player_removed.emit(body)
 
 
+## Local respawn at a content waypoint. The dead body is freed and a fresh body
+## with the same slot and loadout spawns at the waypoint with full health and a
+## brief invulnerability window from TownRules. Returns null for an unknown
+## waypoint so the caller can refuse it without guessing a position.
+func respawn_player(player: PlayerCharacter, waypoint_id: String) -> PlayerCharacter:
+	if player == null:
+		return null
+	var position := get_respawn_waypoint_position(waypoint_id)
+	if not position.is_finite():
+		return null
+	var slot := player.player_slot
+	# Capture the durable combat state and cosmetics before the corpse leaves.
+	# Death must not reset cooldowns, dodge charges, the equipped weapon, or the
+	# player's gear.
+	var retained_state := player.capture_persistent_state(Time.get_ticks_msec())
+	var retained_cosmetics := player.get_equipped_cosmetics()
+	if content_applier != null:
+		content_applier.unbind_actor(player)
+	if is_instance_valid(player):
+		player.targetable = false
+		if player.get_parent() == self:
+			remove_child(player)
+		player.queue_free()
+	var body := spawn_player_slot(slot, position, true)
+	if body == null:
+		return null
+	body.apply_persistent_state(retained_state, content, Time.get_ticks_msec())
+	for item in retained_cosmetics:
+		if item != null:
+			body.equip_item(String(item.id))
+	body.global_position = position
+	body.velocity = Vector3.ZERO
+	body.health = body.max_health
+	body.health_changed.emit(body.health, body.max_health)
+	grant_spawn_protection(body)
+	return body
+
+
+## Brief post-respawn invulnerability from live content. Shared by local play and
+## the authoritative server; the death handler never hardcodes a duration.
+func grant_spawn_protection(body: PlayerCharacter) -> void:
+	var duration_ms := 0
+	if town_rules != null:
+		duration_ms = town_rules.respawn_invulnerability_ms
+	if duration_ms <= 0:
+		return
+	body.invulnerable = true
+	var tree := get_tree()
+	if tree == null:
+		return
+	await tree.create_timer(float(duration_ms) / 1000.0).timeout
+	if is_instance_valid(body) and body.is_alive():
+		body.invulnerable = false
+
+
 ## Creates one enemy slot from the shared enemy scene. Every archetype resolves
 ## its combat stats, awareness timings, behaviour, and body from stable-ID
 ## content instead of a hard-coded profile in the simulation. Placed and
@@ -661,6 +795,60 @@ func spawn_enemy(
 		})
 	enemy_spawned.emit(body)
 	enemies_changed.emit(enemies_alive)
+	return body
+
+
+## Creates a presentation-only enemy body from the shared scene and content
+## tunables. It is never added to the simulation roster, never ticks AI or
+## physics, and owns no authority; the online adapter drives its transform and
+## health from replicated actor state.
+func spawn_presentation_enemy(
+	node_name: String,
+	spawn_position: Vector3,
+	tunables_id: String = GRUNT_TUNABLES_ID
+) -> EnemyCharacter:
+	if content == null:
+		return null
+	var tunables: EnemyTunables = content.get_enemy_tunables(tunables_id)
+	if tunables == null:
+		return null
+	var body: EnemyCharacter = ENEMY_SCENE.instantiate()
+	body.name = node_name
+	body.apply_tunables(tunables)
+	body.simulation = self
+	add_child(body)
+	body.global_position = spawn_position
+	body.collision_layer = 0
+	body.collision_mask = 0
+	body.set_physics_process(false)
+	body.set_process(false)
+	return body
+
+
+## Creates a presentation-only remote player body from the shared appearance
+## stack. The adapter drives its transform from interpolated snapshots.
+func spawn_presentation_player(node_name: String, body_color: String) -> PlayerCharacter:
+	if content == null:
+		return null
+	var tunables: PlayerTunables = content.get_player_tunables(PLAYER_TUNABLES_ID)
+	if tunables == null:
+		return null
+	var body: PlayerCharacter = PLAYER_SCENE.instantiate()
+	body.name = node_name
+	body.local_control = false
+	body.apply_tunables(tunables)
+	body.apply_content_loadout(
+		content,
+		PlayerCharacter.DEFAULT_WEAPON_IDS,
+		PlayerCharacter.DEFAULT_ACTIVE_WEAPON_ID
+	)
+	add_child(body)
+	body.targetable = false
+	body.set_physics_process(false)
+	body.set_process(false)
+	if not body_color.is_empty():
+		body.set_body_color(Color.from_string(body_color, Color(0.30, 0.45, 0.72)))
+	body.camera.current = false
 	return body
 
 
@@ -816,11 +1004,8 @@ func _on_player_died(player: PlayerCharacter) -> void:
 	players.erase(player)
 	player_died.emit(player)
 	player_removed.emit(player)
-	# The run ends when the last local body dies. Future co-op slots keep the
-	# world running while another player is still alive. A dedicated server
-	# disables this so a temporary per-player death never ends the shared run.
-	if end_run_on_last_player_death and get_living_players().is_empty():
-		_end_run("death", "YOU DIED", Color(0.92, 0.20, 0.20))
+	# Death is temporary in every mode. The presentation layer shows the
+	# respawn screen and calls `respawn_player`; the shared run keeps ticking.
 
 
 func _on_player_hit_landed(kind: String) -> void:

@@ -340,7 +340,6 @@ func renderScreen(w io.Writer, state *shell.State) {
 	case shell.ScreenCharacter:
 		fmt.Fprintln(w, "List, create, select, or delete living characters with: player-launcher character list|create|select|delete")
 		fmt.Fprintln(w, "An account owns at most three living characters. Deletion requires typing the character name.")
-		fmt.Fprintln(w, "See the public dead archive with: player-launcher character archive")
 	case shell.ScreenOnline:
 		fmt.Fprintln(w, "Online play uses the saved auth session and a short-lived game token in the local handoff.")
 	case shell.ScreenOffline:
@@ -372,7 +371,7 @@ func printUsage(w io.Writer) {
   player-launcher resend --email <address> [--auth-url <url>]
   player-launcher forgot-password --email <address> [--auth-url <url>]
   player-launcher reset-password --token <reset-code> [--auth-url <url>]
-  player-launcher character list|create|select|delete|archive --help
+  player-launcher character list|create|select|delete --help
   player-launcher update [--check] [--with-client] [--release-url <url>] [--install-dir <dir>]
   player-launcher rollback [--install-dir <dir>]
   player-launcher release verify --manifest <file> [--signature <file>] [--artifact-dir <dir>]

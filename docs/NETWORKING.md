@@ -599,62 +599,63 @@ Swing, damage, and death are reliable `combat_event` messages:
   existing clients, and no new field is required in `hello`, `welcome`, or a
   snapshot.
 
-## Per-player permanent death and the dead archive
+## Per-player temporary death and waypoint respawn
 
-Issue #88 makes death a per-player event; issue #97 makes it permanent. Combat
-damage or the town harbour kill plane kills only the player that was hit or
-fell. The town and every other player keep simulating on the same scene, with no
-pause, world reload, reset, or run-wide overlay. The dedicated server disables
-the local "last player dies" run outcome when it takes ownership.
+Death is a per-player, temporary event. Combat damage or the town harbour kill
+plane kills only the player that was hit or fell. The town and every other
+player keep simulating on the same scene, with no pause, world reload, reset, or
+run-wide overlay. Local play and the dedicated server share the rule: a death
+never ends the run and never removes the character.
 
 When the authoritative body dies, the server:
 
 1. removes the dead actor with a reliable `actor_event` `despawn` to every
    client,
-2. calls the auth service's `POST /api/v1/game/death` with the character's run
-   token. One database transaction deletes the living character, releases its
-   online lease through the foreign-key cascade, and inserts exactly one row
-   into `dead_characters` (`name` and `died_at` only), and
-3. sends one `player_death` menu message to the dying connection only.
+2. keeps the living character row, its online lease, and its roster slot,
+3. enters an awaiting-respawn state whose durable save is the pre-death state
+   minus the dead body, and
+4. sends one `player_death` message to the dying connection only.
 
 No reliable `death` actor event is broadcast for a player death. Other clients
 therefore update their actor set without receiving a death UI or an
-interruption, and only the dead player is sent back to the character menu:
+interruption, and only the dead player sees the respawn screen:
 
 ```json
 {"t":"player_death","ch":"reliable","death_id":3,
  "actor_id":19,"slot":0,"cause":"harbour",
  "character":{"id":101,"name":"Ayla","body_color":"#aabbcc"},
- "can_respawn":false,"can_switch":false,"archived":true}
+ "can_respawn":true,"can_switch":false,
+ "waypoints":[{"id":"town_spawn","name":"Town Spawn",
+               "position":[44.0,0.05,14.0]}]}
 ```
 
 `cause` is `combat` or `harbour`; `death_id` is server-monotonic, so a replayed
-menu event is ignored. `archived` reports whether the one archive transaction
-committed. The client's actor is already gone from its registry because the
-reliable despawn precedes the menu. There is no respawn: the dead character no
-longer exists in the roster, so a fresh game token cannot rejoin it, and a
-stale `respawn` request is refused with `ok:false` and `code:"permanent_death"`.
-Disconnecting from the menu never saves or resurrects the character.
+event is ignored. `waypoints` is the server-owned list resolved from live
+`TownRules` content. The client renders pins from these positions and only
+echoes an ID back; it never invents a waypoint.
 
-A retried death request is idempotent. The internal archive row keeps the
-character id, so a lost HTTP response returns the existing public record instead
-of inserting a duplicate; a retry cannot archive a character that is still
-living. The archive is global, newest first, and capped at fifty: inserting the
-fifty-first record deletes the oldest in the same transaction and statement.
-Roster deletion is unrelated and still never writes an archive row.
+The dying client sends `{"t":"respawn","waypoint_id":"town_spawn"}`. The server
+validates that the sender is awaiting respawn, that the ID resolves through the
+validated content registry, and then spawns the same character at that post with
+full health and a brief content-defined spawn protection. An empty
+`waypoint_id` selects the default/current waypoint. An unknown ID is refused
+with `code:"unknown_waypoint"`, and a request while alive with
+`code:"not_dead"`. Repeated successful requests are harmless: the awaiting flag
+is cleared by the first success and later requests report `not_dead`.
 
-The archive is public and read with `POST /api/v1/archive/list` (no session).
-It returns only names and death times:
+A disconnect while dead reserves the slot, actor identity, and lease for the
+grace window. A reconnect inside the window restores the death screen rather
+than choosing a waypoint for the player. After the grace expires, or on a later
+relaunch, the character is treated as respawned at the default/current waypoint
+with full health; no dead durable state survives a session. Lifetime death and
+playtime counters keep advancing.
 
-```json
-{"status":"ok","limit":50,
- "characters":[{"name":"Ayla","died_at":"2026-03-01T10:00:00Z"}]}
-```
-
-The launcher exposes the same list with
-`player-launcher character archive`. The message and endpoint additions stay
-inside protocol 1; a client that does not know `archived` ignores it and keeps
-its existing actor-event handling.
+The former permanent-death endpoint, public archive endpoints, and launcher
+archive command are gone. The `dead_characters` table and its migrations remain
+as dormant historical schema; existing rows are not rewritten or deleted. The
+`player_death` additions stay inside protocol 1: a client that does not know
+`waypoints` ignores it, and a client that omits `waypoint_id` gets the default
+waypoint.
 
 ## Authoritative bow projectiles
 

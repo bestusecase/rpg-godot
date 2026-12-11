@@ -2,6 +2,7 @@ package alert_test
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +192,13 @@ func TestStatePersistsDedupeAcrossManagers(t *testing.T) {
 	}
 	if len(active) != 1 || active[0] != "rpg-godot-auth/crash" {
 		t.Fatalf("active = %v", active)
+	}
+	info, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Fatalf("state file mode = %o, want 640", got)
 	}
 }
 

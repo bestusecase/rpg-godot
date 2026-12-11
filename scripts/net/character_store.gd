@@ -19,6 +19,16 @@ extends Node
 
 const STABLE_ID_PATTERN := "^[a-z][a-z0-9_]{0,63}$"
 
+## Roster rules shared by the in-memory store and the character screen. The auth
+## character service (`services/auth/internal/character`) stays the authoritative
+## validator for real accounts; these mirror its limits so tests and screen
+## hints cannot drift from it.
+const MAX_CHARACTERS := 3
+const NAME_MIN_LENGTH := 3
+const NAME_MAX_LENGTH := 16
+const NAME_PATTERN := "^[\\p{L}\\p{N} '\\-\u2019]+$"
+const BODY_COLOR_PATTERN := "^(#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|[a-zA-Z]{4,24})$"
+
 const STATE_KEYS := [
 	"health",
 	"position",
@@ -42,6 +52,37 @@ func requires_token() -> bool:
 ## Request: `{game_token, character_id, protocol, server_id}`.
 ## Success: `{ok:true, token, expires_at, character:{...}}`.
 func enter(_request: Dictionary) -> Dictionary:
+	return _unimplemented()
+
+
+## Exchanges a single-use game token for a short-lived lobby token and the
+## account's roster. Request: `{game_token, protocol, server_id}`.
+func begin_lobby(_request: Dictionary) -> Dictionary:
+	return _unimplemented()
+
+
+## Returns the roster for an authenticated lobby token.
+func lobby_list(_lobby_token: String) -> Dictionary:
+	return _unimplemented()
+
+
+## Creates and selects one character through the lobby.
+func lobby_create(_lobby_token: String, _name: String, _body_color: String) -> Dictionary:
+	return _unimplemented()
+
+
+## Saves a selection through the lobby.
+func lobby_select(_lobby_token: String, _character_id: int) -> Dictionary:
+	return _unimplemented()
+
+
+## Deletes one character after the typed-name confirmation.
+func lobby_delete(_lobby_token: String, _character_id: int, _name: String) -> Dictionary:
+	return _unimplemented()
+
+
+## Consumes the lobby token and attaches the chosen character.
+func lobby_enter(_lobby_token: String, _character_id: int) -> Dictionary:
 	return _unimplemented()
 
 
@@ -114,6 +155,26 @@ static func whitelist_state(state: Dictionary) -> Dictionary:
 	cleaned["deaths"] = maxi(0, int(state.get("deaths", 0)))
 	cleaned["played_seconds"] = maxf(0.0, float(state.get("played_seconds", 0.0)))
 	return cleaned
+
+
+## True when `value` passes the roster name rules after trimming.
+static func is_valid_character_name(value: String) -> bool:
+	for index in value.length():
+		if value.unicode_at(index) < 32 or value.unicode_at(index) == 127:
+			return false
+	var trimmed := value.strip_edges()
+	if trimmed.length() < NAME_MIN_LENGTH or trimmed.length() > NAME_MAX_LENGTH:
+		return false
+	var regex := RegEx.new()
+	regex.compile(NAME_PATTERN)
+	return regex.search(trimmed) != null
+
+
+## True for a hex colour (#rgb, #rrggbb, #rrggbbaa) or a 4-24 letter name.
+static func is_valid_body_color(value: String) -> bool:
+	var regex := RegEx.new()
+	regex.compile(BODY_COLOR_PATTERN)
+	return regex.search(value.strip_edges()) != null
 
 
 ## Returns true for the shared stable content-ID grammar.

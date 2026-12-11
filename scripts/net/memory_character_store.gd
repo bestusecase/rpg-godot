@@ -81,21 +81,136 @@ func enter(request: Dictionary) -> Dictionary:
 	enter_calls += 1
 	if not reject_enter_code.is_empty():
 		return _failure(reject_enter_code, "entry rejected by the test store")
-
 	if int(request.get("protocol", 0)) != PROTOCOL:
 		return _failure("incompatible_protocol", "game protocol is incompatible")
+	var grant := _consume_game_token(str(request.get("game_token", "")))
+	if not bool(grant.get("ok", false)):
+		return grant
+	return _attach_character(
+		int(grant.get("account_id", 0)), int(request.get("character_id", 0))
+	)
 
-	var token := str(request.get("game_token", ""))
-	var grant: Variant = game_tokens.get(token)
+
+const LOBBY_TTL_MS := 300_000
+
+var lobby_tokens: Dictionary = {}
+var lobby_calls := 0
+
+
+## Exchanges a game token for a short-lived lobby token and returns the roster.
+func begin_lobby(request: Dictionary) -> Dictionary:
+	lobby_calls += 1
+	if not reject_enter_code.is_empty():
+		return _failure(reject_enter_code, "entry rejected by the test store")
+	if int(request.get("protocol", 0)) != PROTOCOL:
+		return _failure("incompatible_protocol", "game protocol is incompatible")
+	var grant := _consume_game_token(str(request.get("game_token", "")))
+	if not bool(grant.get("ok", false)):
+		return grant
+	var account_id := int(grant.get("account_id", 0))
+	var token := "lobby-token-%d" % _next_token
+	_next_token += 1
+	lobby_tokens[token] = {
+		"account_id": account_id,
+		"expires_at_ms": _now_ms() + LOBBY_TTL_MS,
+	}
+	var state := _lobby_state(account_id)
+	state["ok"] = true
+	state["lobby_token"] = token
+	state["account_id"] = account_id
+	return state
+
+
+func lobby_list(lobby_token: String) -> Dictionary:
+	lobby_calls += 1
+	var lobby := _lobby(lobby_token)
+	if lobby.is_empty():
+		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	return _lobby_state(int(lobby.get("account_id", 0)))
+
+
+func lobby_create(lobby_token: String, name: String, body_color: String) -> Dictionary:
+	lobby_calls += 1
+	var lobby := _lobby(lobby_token)
+	if lobby.is_empty():
+		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	var account_id := int(lobby.get("account_id", 0))
+	var clean_name := name.strip_edges()
+	if not CharacterStore.is_valid_character_name(clean_name):
+		return _failure("invalid_character_name", "character names are 3-16 characters")
+	if not CharacterStore.is_valid_body_color(body_color):
+		return _failure("invalid_body_color", "body colour is invalid")
+	var owned := _owned_characters(account_id)
+	for record in owned:
+		if String(record.get("name", "")).to_lower() == clean_name.to_lower():
+			return _failure("duplicate_character_name", "another character already uses that name")
+	if owned.size() >= MAX_CHARACTERS:
+		return _failure("character_limit_reached", "account already has three living characters")
+	var character_id := _next_character_id()
+	characters[character_id] = {
+		"id": character_id,
+		"account_id": account_id,
+		"name": clean_name,
+		"body_color": body_color,
+		"created_at": "2026-03-01T10:00:00Z",
+		"state": CharacterStore.whitelist_state({}),
+	}
+	selected[account_id] = character_id
+	return _lobby_state(account_id)
+
+
+func lobby_select(lobby_token: String, character_id: int) -> Dictionary:
+	lobby_calls += 1
+	var lobby := _lobby(lobby_token)
+	if lobby.is_empty():
+		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	var account_id := int(lobby.get("account_id", 0))
+	var record: Variant = characters.get(character_id)
+	if typeof(record) != TYPE_DICTIONARY or int(record.get("account_id", 0)) != account_id:
+		return _failure("character_not_found", "character not found")
+	selected[account_id] = character_id
+	return _lobby_state(account_id)
+
+
+func lobby_delete(lobby_token: String, character_id: int, typed_name: String) -> Dictionary:
+	lobby_calls += 1
+	var lobby := _lobby(lobby_token)
+	if lobby.is_empty():
+		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	var account_id := int(lobby.get("account_id", 0))
+	var record: Variant = characters.get(character_id)
+	if typeof(record) != TYPE_DICTIONARY or int(record.get("account_id", 0)) != account_id:
+		return _failure("character_not_found", "character not found")
+	if String(record.get("name", "")) != typed_name:
+		return _failure("character_name_mismatch", "typed character name does not match")
+	characters.erase(character_id)
+	if int(selected.get(account_id, 0)) == character_id:
+		selected.erase(account_id)
+	return _lobby_state(account_id)
+
+
+func lobby_enter(lobby_token: String, character_id: int) -> Dictionary:
+	lobby_calls += 1
+	var lobby := _lobby(lobby_token)
+	if lobby.is_empty():
+		return _failure("invalid_lobby_token", "lobby token is invalid or expired")
+	lobby_tokens.erase(lobby_token)
+	return _attach_character(int(lobby.get("account_id", 0)), character_id)
+
+
+func _consume_game_token(game_token: String) -> Dictionary:
+	var grant: Variant = game_tokens.get(game_token)
 	if typeof(grant) != TYPE_DICTIONARY:
 		return _failure("invalid_game_token", "game token is invalid or expired")
 	if int(grant.get("expires_at_ms", 0)) <= _now_ms():
-		game_tokens.erase(token)
+		game_tokens.erase(game_token)
 		return _failure("invalid_game_token", "game token is invalid or expired")
-	var account_id := int(grant.get("account_id", 0))
-	game_tokens.erase(token)
+	game_tokens.erase(game_token)
+	return {"ok": true, "account_id": int(grant.get("account_id", 0))}
 
-	var character_id := int(request.get("character_id", 0))
+
+func _attach_character(account_id: int, requested_character_id: int) -> Dictionary:
+	var character_id := requested_character_id
 	if character_id <= 0:
 		character_id = int(selected.get(account_id, 0))
 	if character_id <= 0:
@@ -125,6 +240,49 @@ func enter(request: Dictionary) -> Dictionary:
 		"expires_at": int(run_tokens[run_token]["expires_at_ms"]),
 		"character": _public_character(record),
 	}
+
+
+func _lobby(lobby_token: String) -> Dictionary:
+	var entry: Variant = lobby_tokens.get(lobby_token)
+	if typeof(entry) != TYPE_DICTIONARY:
+		return {}
+	if int(entry.get("expires_at_ms", 0)) <= _now_ms():
+		lobby_tokens.erase(lobby_token)
+		return {}
+	return entry
+
+
+func _lobby_state(account_id: int) -> Dictionary:
+	var owned := _owned_characters(account_id)
+	var entries: Array = []
+	for record in owned:
+		entries.append(_public_character(record))
+	return {
+		"ok": true,
+		"characters": entries,
+		"selected_id": int(selected.get(account_id, 0)),
+		"limit": MAX_CHARACTERS,
+	}
+
+
+func _owned_characters(account_id: int) -> Array:
+	var owned: Array = []
+	for character_id in characters.keys():
+		var record: Dictionary = characters[character_id]
+		if int(record.get("account_id", 0)) == account_id:
+			owned.append(record)
+	owned.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("id", 0)) < int(b.get("id", 0))
+	)
+	return owned
+
+
+func _next_character_id() -> int:
+	var highest := 0
+	for character_id in characters.keys():
+		highest = maxi(highest, int(character_id))
+	# Keep IDs disjoint from seeded account-scoped ranges (101, 201, ...).
+	return maxi(highest + 1, 1000)
 
 
 func save(run_token: String, state: Dictionary) -> Dictionary:

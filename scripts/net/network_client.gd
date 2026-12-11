@@ -7,8 +7,8 @@ extends Node
 ## sends input at 30 Hz, and applies only newer frequent-state snapshots. The
 ## stable actor registry is built from the reliable world state, updated by
 ## reliable spawn/death/despawn events, and converged by snapshots. The client
-## never trusts its own position as authoritative: prediction, movement
-## authority, and remote actor rendering arrive in later tickets.
+## never trusts its own position as authoritative: local prediction is
+## reconciled against the acknowledged server state on every snapshot.
 
 signal joined(welcome: Dictionary)
 signal rejected(code: String, message: String)
@@ -39,6 +39,7 @@ signal storm_tick_received(event: Dictionary)
 ## Reliable temporary-death menu, sent only to the dying player.
 signal player_death_received(event: Dictionary)
 signal player_respawned(event: Dictionary)
+signal lobby_state_received(state: Dictionary)
 ## Versioned shared town state from a transition message, world state, or
 ## snapshot: clear phase, absolute respawn deadline, and authored enemy slots.
 signal town_state_received(state: Dictionary)
@@ -154,6 +155,11 @@ var game_token := ""
 ## Selected character. Zero asks the auth service to use the account's saved
 ## selection.
 var character_id := 0
+## True when the caller wants the two-phase character lobby instead of direct
+## entry. The game token is exchanged for a server-side lobby token.
+var lobby_requested := false
+## Latest roster snapshot, if the lobby is open.
+var lobby_state: Dictionary = {}
 ## Ephemeral, single-use reconnect capability. It is received in `welcome` and
 ## sent only in a reconnect hello, never in a URL, argv, or log line. A fresh
 ## `welcome` rotates it.
@@ -246,6 +252,8 @@ func connect_to(target_url: String, options: Dictionary = {}) -> Error:
 	reconnect_token = str(options.get("reconnect_token", ""))
 	reconnect_grace_ms = int(options.get("reconnect_grace_ms", 0))
 	character_id = int(options.get("character_id", character_id))
+	lobby_requested = bool(options.get("lobby", false))
+	lobby_state = {}
 	character = {}
 	rejection_code = ""
 	rejection_message = ""
@@ -527,6 +535,8 @@ func _send_hello() -> void:
 		hello["reconnect_token"] = reconnect_token
 	if character_id > 0:
 		hello["character_id"] = character_id
+	if lobby_requested:
+		hello["lobby"] = true
 	_peer.send_text(NetProtocol.encode(hello))
 
 
@@ -558,6 +568,8 @@ func _handle_packet(packet: PackedByteArray) -> void:
 			_handle_player_death(message)
 		"player_respawned":
 			_handle_player_respawned(message)
+		"lobby_state":
+			_handle_lobby_state(message)
 		"lifecycle":
 			lifecycle_received.emit(message)
 		"character_saved":
@@ -577,7 +589,7 @@ func _handle_packet(packet: PackedByteArray) -> void:
 
 
 func _handle_welcome(message: Dictionary) -> void:
-	if state != State.HANDSHAKING:
+	if state != State.HANDSHAKING and state != State.JOINED:
 		return
 	if int(message.get("protocol", -1)) != NetProtocol.PROTOCOL_VERSION:
 		_fail_handshake("incompatible_protocol", "server welcome has a different protocol")
@@ -1033,6 +1045,44 @@ func _handle_player_respawned(message: Dictionary) -> void:
 		last_storm_event = {}
 		last_storm_tick = {}
 	player_respawned.emit(message)
+
+
+## Reliable lobby roster snapshot. A failed operation carries a stable code and
+## leaves the previous roster visible.
+func _handle_lobby_state(message: Dictionary) -> void:
+	if state != State.JOINED:
+		return
+	lobby_state = message.duplicate(true)
+	lobby_state_received.emit(lobby_state)
+
+
+## Sends one lobby command. The caller only ever names stable character IDs.
+func request_lobby(command: String, payload: Dictionary = {}) -> Error:
+	if _peer == null or state != State.JOINED or _closing:
+		return ERR_UNCONFIGURED
+	var message := {
+		"t": command,
+		"ch": NetProtocol.CHANNEL_RELIABLE,
+	}
+	for key in payload:
+		message[key] = payload[key]
+	return _peer.send_text(NetProtocol.encode(message))
+
+
+func request_lobby_create(name: String, body_color: String) -> Error:
+	return request_lobby("lobby_create", {"name": name, "body_color": body_color})
+
+
+func request_lobby_select(character_id: int) -> Error:
+	return request_lobby("lobby_select", {"character_id": character_id})
+
+
+func request_lobby_delete(character_id: int, name: String) -> Error:
+	return request_lobby("lobby_delete", {"character_id": character_id, "name": name})
+
+
+func request_lobby_enter(character_id: int) -> Error:
+	return request_lobby("lobby_enter", {"character_id": character_id})
 
 
 ## Requests the server-owned temporary respawn after a death menu. The chosen

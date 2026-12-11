@@ -128,6 +128,13 @@ type Result struct {
 	Pending bool
 	// ClientPath is the installed game client, when WithClient was set.
 	ClientPath string
+	// ClientCurrent reports whether the installed client matches the signed
+	// release artifact. ClientInstalled reports whether any client component is
+	// recorded, even if stale or missing on disk.
+	ClientCurrent   bool
+	ClientInstalled bool
+	// Endpoints are the signed portal and game addresses from the manifest.
+	Endpoints release.Endpoints
 }
 
 type candidate struct {
@@ -163,26 +170,38 @@ func Update(ctx context.Context, config Config) (Result, error) {
 		return Result{}, err
 	}
 	manifest := candidate.verified.Manifest
-	if upToDate {
-		progressf(config.Progress, "update: launcher %s is up to date (latest %s)\n",
+	clientCurrent, clientInstalled, clientPath := true, false, ""
+	if config.WithClient && candidate.client != nil {
+		clientCurrent, clientInstalled, clientPath = config.clientArtifactCurrent(*candidate.client)
+	}
+	if upToDate && clientCurrent {
+		progressf(config.Progress, "update: launcher %s and client are up to date (latest %s)\n",
 			config.CurrentVersion, manifest.Launcher.Version)
 		return Result{
-			UpToDate:       true,
-			Version:        manifest.Launcher.Version,
-			CurrentVersion: config.CurrentVersion,
-			Tag:            manifest.Tag,
-			InstallDir:     config.InstallDir,
+			UpToDate:        true,
+			Version:         manifest.Launcher.Version,
+			CurrentVersion:  config.CurrentVersion,
+			Tag:             manifest.Tag,
+			InstallDir:      config.InstallDir,
+			ClientPath:      clientPath,
+			ClientCurrent:   clientCurrent,
+			ClientInstalled: clientInstalled,
+			Endpoints:       manifest.Endpoints,
 		}, nil
 	}
 	if config.CheckOnly {
 		progressf(config.Progress, "update: update available: %s -> %s (tag %s); run 'player-launcher update' to install\n",
 			config.CurrentVersion, manifest.Launcher.Version, manifest.Tag)
 		return Result{
-			Available:      true,
-			Version:        manifest.Launcher.Version,
-			CurrentVersion: config.CurrentVersion,
-			Tag:            manifest.Tag,
-			InstallDir:     config.InstallDir,
+			Available:       true,
+			Version:         manifest.Launcher.Version,
+			CurrentVersion:  config.CurrentVersion,
+			Tag:             manifest.Tag,
+			InstallDir:      config.InstallDir,
+			ClientPath:      clientPath,
+			ClientCurrent:   clientCurrent,
+			ClientInstalled: clientInstalled,
+			Endpoints:       manifest.Endpoints,
 		}, nil
 	}
 	return config.install(ctx, candidate)
@@ -364,6 +383,39 @@ func (c *Config) verificationKeys(signatureBytes []byte) ([]release.TrustedKey, 
 		ID:        signature.KeyID,
 		PublicKey: release.PublicKeyBase64(parsed),
 	}}, nil
+}
+
+// clientArtifactCurrent reports whether the recorded client component still
+// matches the signed release artifact. A missing state record, missing file, or
+// any hash/size mismatch makes the client stale even when the launcher version
+// is current; this is the bug that previously skipped client installs.
+func (c *Config) clientArtifactCurrent(artifact release.Artifact) (bool, bool, string) {
+	state, err := loadState(c.InstallDir)
+	if err != nil || state.Current == nil {
+		return false, false, ""
+	}
+	for _, component := range state.Current.Components {
+		if component.Kind != "client" {
+			continue
+		}
+		path, err := safeJoin(c.InstallDir, component.Entry)
+		if err != nil {
+			return false, true, ""
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return false, true, path
+		}
+		digest, err := release.SHA256File(path)
+		if err != nil {
+			return false, true, path
+		}
+		current := component.SHA256 == artifact.SHA256 &&
+			info.Size() == artifact.Size &&
+			digest == artifact.SHA256
+		return current, true, path
+	}
+	return false, false, ""
 }
 
 func (c *Config) checkManifest(manifest release.Manifest) (bool, error) {

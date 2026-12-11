@@ -30,13 +30,16 @@ net	net.town_clear_respawn	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://t
 net	net.actor_replication	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/actor_replication_smoke.tscn	Stable actor IDs, lifecycle events, and late-join world state
 net	net.online_world	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/online_world_smoke.tscn	Presentation-only town, local prediction, remote bodies, and death/respawn
 net	net.online_death_owner	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/online_death_owner_smoke.tscn	One component owns online death and respawn presentation; replayed events apply exactly once
+net	net.character_lobby	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/character_lobby_smoke.tscn	Two-phase lobby, roster create/select/delete, entry, and token reuse
+net	net.death_reconnect	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/death_reconnect_smoke.tscn	Death screen restored inside grace; fresh entry alive at the waypoint after expiry
+client	client.character_select	120s	.	"$GODOT_BIN" --headless --path "$ROOT" res://tests/character_select_smoke.tscn	Character cards, inline errors, full/empty roster, and typed deletion
 
 # --- Auth/portal: real HTTPS + temporary SQLite + Fake email ----------------
 
 auth	auth.https_api_journey	300s	services/auth	go test ./internal/api -count=1 -v	HTTPS registration, verification, login, reset, sessions, characters, and game save/switch/leave
 auth	auth.account_sessions	180s	services/auth	go test ./internal/account -count=1 -v	Join-code policy, token expiry, sessions, reset, rate limits
 auth	auth.character_roster	180s	services/auth	go test ./internal/character -count=1 -v	Three-character cap, unique names, typed deletion, ownership isolation
-auth	auth.database_migrations	180s	services/auth	go test ./internal/database -count=1 -v	WAL/foreign keys, migrations, checksums, archive cap, transactions
+auth	auth.database_migrations	180s	services/auth	go test ./internal/database -count=1 -v	WAL/foreign keys, migrations, checksums, dormant legacy schema, transactions
 auth	auth.townstate	180s	services/auth	go test ./internal/townstate -count=1 -v	Town timeline validation and transactional persistence
 auth	auth.offline_parity	180s	services/auth	go test . -count=1 -v	Online/offline databases share rules but stay isolated
 
@@ -67,6 +70,8 @@ launcher	launcher.credential_storage	180s	player-launcher	go test ./internal/cre
 launcher	launcher.offline_startup	180s	player-launcher	go test ./internal/offline -count=1 -v	Loopback auth/server startup, isolated database, session and process handling
 launcher	launcher.token_handoff	180s	player-launcher	go test ./internal/handoff -count=1 -v	Single-use token, 0600 descriptor, TTL, denial paths, no argv/env exposure
 launcher	launcher.app_cli	240s	player-launcher	go test ./internal/app -count=1 -v	Login/register/reset, remembered password, offline run, token handoff, redaction
+launcher	launcher.presenter	120s	player-launcher	go test ./internal/presenter -count=1 -v	Signed-in gating, parallel update states, progress, retry, and Play lifecycle
+launcher	launcher.fyne_build	300s	player-launcher	go build -tags fyne ./cmd/player-launcher	Native Fyne window builds with cgo and platform X11/OpenGL libraries
 
 # --- Deployment: guards, snapshots, rollback, health, config -----------------
 

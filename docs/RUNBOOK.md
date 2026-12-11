@@ -672,10 +672,10 @@ public VPS must use `s3` or another genuine off-site store.
 
 Run a drill after the first backup, after changing the key, before public play,
 and on a regular operator cadence. The drill downloads the newest object (or
-`--backup-from <name>`), authenticates before writing plaintext, restores into a
-scratch directory, opens it read-only, verifies integrity, accounts, living
-characters, the dead archive, town state, content versions, schema version,
-hash, and size, then removes the scratch database.
+`--backup-from <name>`), authenticates before writing plaintext, restores into
+a scratch directory, opens it read-only, verifies integrity, accounts, living
+characters, the dormant dead-character count, town state, content versions,
+schema version, hash, and size, then removes the scratch database.
 
 The systemd-run form supplies the root-owned environment files without putting
 secrets in your shell:
@@ -1024,8 +1024,8 @@ or a backup create by default. `--help` documents every switch, and
 After the harness, complete the human-observed sections in
 [`docs/acceptance/VPS_ACCEPTANCE.md`](acceptance/VPS_ACCEPTANCE.md): two friends
 on different networks, latency, packet loss, input responsiveness,
-interpolation quality, combat reconciliation, death/reconnect, the dead-archive
-cap, the live content deploy while connected, the code-deploy refusal, the
+interpolation quality, combat reconciliation, death/waypoint respawn/reconnect,
+the live content deploy while connected, the code-deploy refusal, the
 empty-server deploy, the launcher update, the backup restore drill, and the
 crash/reboot runs. Attach the JSON report and logs to issue #120. The live
 acceptance is not satisfied by this runbook or by a local test.

@@ -71,7 +71,10 @@ godot --headless --path . -- --client --connect=wss://127.0.0.1:9443 --tls-unsaf
 
 See [`docs/NETWORKING.md`](docs/NETWORKING.md) for the handshake, channel
 semantics, limits, local certificate generation, and the real-process WSS
-harness. Gameplay replication and prediction are follow-up work.
+harness. The online client loads the town in presentation-only mode, renders
+predicted local movement, teammate bodies, enemies, projectiles, storms, and the
+shared death/respawn flow. It opens the in-game character screen on first entry
+and never talks to the portal.
 
 ## Tests
 

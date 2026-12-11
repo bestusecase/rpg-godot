@@ -66,6 +66,7 @@ func runSelfTest(stdout, stderr io.Writer) int {
 	check("handoff descriptor is private and valid", selfTestDescriptor(stderr))
 	check("handoff accepts a valid token", selfTestValidHandshake())
 	check("handoff rejects a wrong token", selfTestWrongHandshake())
+	selfTestAccountFlow(check)
 
 	fmt.Fprintln(stdout, "")
 	if !ok {

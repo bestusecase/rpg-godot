@@ -55,6 +55,70 @@ func save(run_token: String, state: Dictionary) -> Dictionary:
 	return await _state_call("/api/v1/game/save", run_token, {"state": state})
 
 
+func begin_lobby(request: Dictionary) -> Dictionary:
+	var response := await _post("/api/v1/game/lobby", "", {
+		"game_token": str(request.get("game_token", "")),
+		"protocol": int(request.get("protocol", 0)),
+		"server_id": str(request.get("server_id", server_id)),
+	})
+	if not bool(response.get("ok", false)):
+		return response
+	var body: Dictionary = response["body"]
+	return {
+		"ok": true,
+		"lobby_token": str(body.get("lobby_token", "")),
+		"account_id": int(body.get("account_id", 0)),
+		"characters": body.get("characters", []),
+		"selected_id": int(body.get("selected_id", 0)),
+		"limit": int(body.get("limit", 0)),
+	}
+
+
+func lobby_list(lobby_token: String) -> Dictionary:
+	return await _lobby_call("/api/v1/game/lobby/list", lobby_token, {})
+
+
+func lobby_create(lobby_token: String, name: String, body_color: String) -> Dictionary:
+	return await _lobby_call("/api/v1/game/lobby/create", lobby_token, {
+		"name": name,
+		"body_color": body_color,
+	})
+
+
+func lobby_select(lobby_token: String, character_id: int) -> Dictionary:
+	return await _lobby_call("/api/v1/game/lobby/select", lobby_token, {
+		"character_id": character_id,
+	})
+
+
+func lobby_delete(lobby_token: String, character_id: int, name: String) -> Dictionary:
+	return await _lobby_call("/api/v1/game/lobby/delete", lobby_token, {
+		"character_id": character_id,
+		"name": name,
+	})
+
+
+func lobby_enter(lobby_token: String, character_id: int) -> Dictionary:
+	var response := await _post("/api/v1/game/lobby/enter", lobby_token, {
+		"character_id": character_id,
+		"protocol": NetProtocol.PROTOCOL_VERSION,
+		"server_id": server_id,
+	})
+	if not bool(response.get("ok", false)):
+		return response
+	var body: Dictionary = response["body"]
+	var character: Variant = body.get("character")
+	if typeof(character) != TYPE_DICTIONARY:
+		return _failure("invalid_auth_response", "lobby entry response has no character")
+	return {
+		"ok": true,
+		"token": str(body.get("token", "")),
+		"account_id": int(body.get("account_id", 0)),
+		"expires_at": str(body.get("expires_at", "")),
+		"character": character,
+	}
+
+
 func switch_character(
 	run_token: String, character_id: int, outgoing_state: Dictionary
 ) -> Dictionary:
@@ -86,6 +150,19 @@ func _state_call(path: String, run_token: String, payload: Dictionary) -> Dictio
 	if typeof(character) != TYPE_DICTIONARY:
 		return _failure("invalid_auth_response", "game state response has no character")
 	return {"ok": true, "character": character}
+
+
+func _lobby_call(path: String, lobby_token: String, payload: Dictionary) -> Dictionary:
+	var response := await _post(path, lobby_token, payload)
+	if not bool(response.get("ok", false)):
+		return response
+	var body: Dictionary = response["body"]
+	return {
+		"ok": true,
+		"characters": body.get("characters", []),
+		"selected_id": int(body.get("selected_id", 0)),
+		"limit": int(body.get("limit", 0)),
+	}
 
 
 func _post(path: String, run_token: String, payload: Dictionary) -> Dictionary:

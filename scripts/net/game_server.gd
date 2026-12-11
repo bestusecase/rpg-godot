@@ -28,6 +28,9 @@ const STATE_CLOSING := 2
 ## A connection waiting for the character store to attach a character. It owns
 ## no slot and no body until the store accepts the game token.
 const STATE_ENTERING := 3
+## An authenticated character lobby. The game token was already exchanged for a
+## server-side lobby token; no body or admission slot exists yet.
+const STATE_LOBBY := 4
 
 ## Periodic durable save. An idle character still renews its online lease.
 const AUTOSAVE_MS := 10_000
@@ -85,6 +88,9 @@ class Connection:
 	var save_pending := false
 	var switch_pending := false
 	var session_deaths := 0
+	# Server-brokered lobby. The token is held only by this process and never
+	# sent to the client; the client exchanges roster operations over WSS.
+	var lobby_token := ""
 	# Temporary per-player death. The character row, lease, and roster slot all
 	# survive; only the body is detached while the dying client alone sees the
 	# respawn screen. Saves during this window use the pre-death durable state.
@@ -120,6 +126,7 @@ class ReconnectReservation:
 @export var bind_address := "127.0.0.1"
 @export var port := NetProtocol.DEFAULT_PORT
 @export var handshake_timeout := NetProtocol.DEFAULT_HANDSHAKE_TIMEOUT
+@export var lobby_timeout_seconds := 300.0
 @export var tls_cert_path := ""
 @export var tls_key_path := ""
 
@@ -555,6 +562,10 @@ func _poll_connection(connection: Connection) -> void:
 		and now - connection.entry_started_ms >= int(handshake_timeout * 1000.0):
 		_reject(connection, "handshake_timeout", "character entry did not complete in time")
 		return
+	if connection.state == STATE_LOBBY \
+		and now - connection.entry_started_ms >= int(lobby_timeout_seconds * 1000.0):
+		_reject(connection, "lobby_expired", "the character lobby timed out")
+		return
 
 	if connection.state == STATE_CLOSING:
 		if connection.close_sent:
@@ -594,6 +605,9 @@ func _handle_message(connection: Connection, message: Dictionary) -> void:
 	if connection.state == STATE_HANDSHAKING:
 		_handle_hello(connection, message)
 		return
+	if connection.state == STATE_LOBBY:
+		_handle_lobby_message(connection, message)
+		return
 	if connection.state == STATE_ACTIVE:
 		_handle_active_message(connection, message)
 
@@ -632,6 +646,22 @@ func _handle_hello(connection: Connection, message: Dictionary) -> void:
 	if not reconnect_token.is_empty():
 		_resume_character(connection, message, reconnect_token)
 		return
+	# The new two-phase entry opens an authenticated lobby instead of attaching
+	# a character. No admission slot is consumed until `lobby_enter`.
+	if character_store != null and character_store.requires_token() \
+		and bool(message.get("lobby", false)):
+		var lobby_game_token := str(message.get("game_token", "")).strip_edges()
+		if lobby_game_token.is_empty():
+			_reject(
+				connection,
+				"missing_game_token",
+				"this server requires an authenticated game handoff token"
+			)
+			return
+		connection.state = STATE_LOBBY
+		connection.entry_started_ms = Time.get_ticks_msec()
+		_begin_lobby(connection, lobby_game_token)
+		return
 	if _character_count_total() >= MAX_CHARACTERS:
 		_reject(
 			connection,
@@ -656,6 +686,120 @@ func _handle_hello(connection: Connection, message: Dictionary) -> void:
 		return
 
 	_accept_session(connection, message)
+
+
+## Exchanges the game token for a server-side lobby token and opens the roster
+## screen. The client receives the roster and stable errors, never the token.
+func _begin_lobby(connection: Connection, game_token: String) -> void:
+	var result: Dictionary = await character_store.begin_lobby({
+		"game_token": game_token,
+		"protocol": NetProtocol.PROTOCOL_VERSION,
+		"server_id": server_id,
+	})
+	if not _connections.has(connection.id) or connection.state != STATE_LOBBY:
+		return
+	if not bool(result.get("ok", false)):
+		_reject(
+			connection,
+			str(result.get("code", "lobby_open_failed")),
+			str(result.get("message", "the character lobby could not be opened"))
+		)
+		return
+	connection.lobby_token = str(result.get("lobby_token", ""))
+	connection.account_id = int(result.get("account_id", 0))
+	_send(connection, NetProtocol.welcome(
+		-1,
+		connection.id,
+		-1,
+		{},
+		"",
+		0,
+		_active_content_advertisement()
+	))
+	_send_lobby_state(connection, result)
+
+
+func _handle_lobby_message(connection: Connection, message: Dictionary) -> void:
+	if connection.lobby_token.is_empty():
+		_reject(connection, "lobby_not_open", "the character lobby is not open")
+		return
+	var message_type := String(message.get("t", ""))
+	if message_type == "lobby_enter":
+		await _enter_from_lobby(connection, int(message.get("character_id", 0)))
+		return
+	if message_type == "lobby_list":
+		_send_lobby_state(connection, await character_store.lobby_list(connection.lobby_token))
+		return
+	if message_type == "lobby_create":
+		_send_lobby_state(connection, await character_store.lobby_create(
+			connection.lobby_token,
+			str(message.get("name", "")),
+			str(message.get("body_color", ""))
+		))
+		return
+	if message_type == "lobby_select":
+		_send_lobby_state(connection, await character_store.lobby_select(
+			connection.lobby_token, int(message.get("character_id", 0))
+		))
+		return
+	if message_type == "lobby_delete":
+		_send_lobby_state(connection, await character_store.lobby_delete(
+			connection.lobby_token,
+			int(message.get("character_id", 0)),
+			str(message.get("name", ""))
+		))
+		return
+	_reject(connection, "bad_message", "unexpected lobby message type '%s'" % message_type)
+
+
+func _send_lobby_state(connection: Connection, result: Dictionary) -> void:
+	if not _connections.has(connection.id) or connection.state != STATE_LOBBY:
+		return
+	_send(connection, NetProtocol.lobby_state(
+		bool(result.get("ok", false)),
+		result.get("characters", []),
+		int(result.get("limit", 0)),
+		int(result.get("selected_id", 0)),
+		str(result.get("code", "")),
+		str(result.get("message", ""))
+	))
+
+
+## Consumes the lobby token and attaches the chosen character. The normal
+## admission, welcome, world-state, and persistence path follows.
+func _enter_from_lobby(connection: Connection, character_id: int) -> void:
+	var result: Dictionary = await character_store.lobby_enter(
+		connection.lobby_token, character_id
+	)
+	if not _connections.has(connection.id) or connection.state != STATE_LOBBY:
+		return
+	if not bool(result.get("ok", false)):
+		# A stale token ends the lobby; a character-specific validation failure
+		# stays on the screen so the player can choose again.
+		var code := str(result.get("code", "lobby_enter_failed"))
+		if code == "invalid_lobby_token":
+			_reject(connection, code, "the character lobby expired")
+			return
+		_send_lobby_state(connection, {
+			"ok": false,
+			"code": code,
+			"message": str(result.get("message", "lobby entry was rejected")),
+			"characters": [],
+			"limit": 0,
+			"selected_id": 0,
+		})
+		return
+	var character: Variant = result.get("character", {})
+	if typeof(character) != TYPE_DICTIONARY or (character as Dictionary).is_empty():
+		_reject(connection, "invalid_character_state", "the lobby returned no character")
+		return
+	connection.lobby_token = ""
+	connection.account_id = int(result.get("account_id", connection.account_id))
+	connection.character_id = int((character as Dictionary).get("id", character_id))
+	connection.run_token = str(result.get("token", ""))
+	connection.character = (character as Dictionary).duplicate(true)
+	connection.state = STATE_ENTERING
+	_accept_session(connection, {}, connection.character)
 
 
 ## Asks the character store to validate the game token, enforce one online
@@ -2662,10 +2806,6 @@ func _respawn_character(connection: Connection, waypoint_id := "") -> void:
 		"character_id": connection.character_id,
 		"waypoint": chosen,
 	}))
-
-
-## Brief post-respawn invulnerability from live content. The timer is cosmetic
-## client-side safety only; the authoritative flag lives on the server body.
 
 
 func _connection_for_slot(slot: int) -> Connection:

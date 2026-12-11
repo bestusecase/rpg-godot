@@ -100,7 +100,7 @@ combat staging hooks are test seams rather than network messages.
 
 | Scenario | Covers |
 | --- | --- |
-| `auth.https_api_journey` | One HTTPS listener over a real temporary SQLite file and `email.Fake`: registration, email verification, login, session validation, password reset plus session revocation, characters, and game save/switch/leave |
+| `auth.https_api_journey` | One HTTPS listener over a real temporary SQLite file and `email.Fake`: registration, email verification, login, session validation, password reset plus session revocation, characters, character lobby create/select/delete/enter, and game save/switch/leave |
 | `auth.account_sessions` | Join-code policy, token expiry/single use, non-disclosing errors, one session per account, game handoff, rate limits |
 | `auth.character_roster` | Three-character cap, unique names, body colours, typed deletion, ownership isolation, audit rows |
 | `auth.database_migrations` | Migrations, checksums, WAL/foreign keys, transaction rollback, dormant archive schema, one-active-session constraints |

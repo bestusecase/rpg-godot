@@ -125,12 +125,13 @@ secrets.
 
 ## Encrypted off-site backups
 
-`ops backup` takes a WAL-consistent snapshot, verifies `PRAGMA integrity_check`,
-and records identity counts for accounts, living characters, the dead archive,
-town state (`world_state`), content versions, the active content version, and
-the database schema version. A raw copy of only the `.db` file would miss
-committed rows still in the `-wal` sidecar; the command uses the same
-`VACUUM INTO` consistency mechanism as the deploy rollback snapshot.
+`ops backup` takes a WAL-consistent snapshot, verifies `PRAGMA
+integrity_check`, and records identity counts for accounts, living characters,
+the dormant `dead_characters` table, town state (`world_state`), content
+versions, the active content version, and the database schema version. A raw
+copy of only the `.db` file would miss committed rows still in the `-wal`
+sidecar; the command uses the same `VACUUM INTO` consistency mechanism as the
+deploy rollback snapshot.
 
 The snapshot is encrypted **before** it is written to the destination and the
 plaintext staging file is removed immediately afterwards. The container is
@@ -185,8 +186,8 @@ remains for rollback, and the encrypted object is what leaves the host.
    downloads it to the work directory under the backup lock;
 2. authenticates and decrypts it into a fresh `drill-*` scratch directory;
 3. opens the scratch database read-only, runs `PRAGMA integrity_check`, and
-   counts accounts, living characters, dead characters, `world_state`, and
-   content versions;
+   counts accounts, living characters, dormant `dead_characters` rows,
+   `world_state`, and content versions;
 4. compares every count, the schema version, the active content version, the
    SHA-256, and the size against the encrypted manifest;
 5. removes the scratch database and reports `scratch_restore: true` plus the
@@ -493,7 +494,7 @@ ops admin revoke support@example.com --actor owner@example.com \
 `--actor` (or `RPG_OPS_ADMIN_ACTOR`) is the email recorded in every audit row.
 Roles are `owner` and `operator`: owners manage grants, delete accounts, and
 run live restores; operators can inspect, recover, reset town state, inspect the
-archive, and run deploy/backup/service commands. The final owner cannot be
+dormant archive rows, and run deploy/backup/service commands. The final owner cannot be
 revoked, which prevents an accidental permanent lockout.
 
 ### Commands
@@ -507,7 +508,7 @@ revoked, which prevents an accidental permanent lockout.
 | `admin account recover <email>` | Revoke sessions and unused game tokens; optionally verify email or force a reset. |
 | `admin account delete <email> --yes` | Delete an account under the documented cascade policy. |
 | `admin town reset` | Clear `world_state.town_timeline` while the server is empty. |
-| `admin archive list` / `admin archive show <id\|name>` | Inspect the public dead archive. |
+| `admin archive list` / `admin archive show <id\|name>` | Operator-only read of the dormant historical `dead_characters` rows (nothing writes them any more). |
 | `admin audit list` | Show the newest admin audit rows. |
 | `admin deploy status` | Delegate to `ops deploy status` and audit it. |
 | `admin backup [create\|restore-drill]` | Delegate to `ops backup ...` and audit it. |
@@ -528,15 +529,16 @@ there is no persistent lockout row and an auth restart clears those windows.
    character-audit rows. These all disappear through the auth schema's
    `ON DELETE CASCADE` foreign keys, and the command verifies the counts are
    zero before committing.
-2. **Retained:** public `dead_characters` rows. They contain only a display name
-   and death time — no email, account id, or other personally identifying
-   field — so they remain as public history under the existing 50-record cap.
+2. **Retained:** dormant historical `dead_characters` rows. They contain only a
+   display name and death time — no email, account id, or other personally
+   identifying field — and are neither created nor removed by account deletion.
 3. **Retained:** the `admin_audit_log` row. It deliberately has no foreign key
    to `accounts`, so deleting an account cannot erase the record of who deleted
    it, which account was targeted, and whether the action succeeded.
 
-Manual character deletion still never archives a character; permanent death is
-the only archive path. Account deletion does not create archive rows either.
+Character and account deletion never write `dead_characters` rows. Player death
+is temporary: the character, roster slot, and lease are kept and the player
+respawns at a waypoint, so no live code path writes that table.
 
 Every successful and denied admin action writes
 `admin_audit_log(occurred_at, actor, actor_role, action, target_kind, target,
@@ -642,8 +644,8 @@ The backup tests use a temporary seeded SQLite database and a generated
 - the snapshot includes committed rows that exist only in the WAL,
 - an encrypted container decrypts to the same database (round trip),
 - a restore drill into a scratch database validates accounts, characters,
-  dead archive, town state, content versions, content version, schema version,
-  hash, and size,
+  the dormant dead-character count, town state, content versions, content
+  version, schema version, hash, and size,
 - a wrong key and a corrupt container both fail clearly and invoke the alert
   hook,
 - a manifest/count mismatch is reported with both values,
@@ -659,11 +661,12 @@ file and drive the actual CLI parser. They verify the CLI-visible state after
 each command: the first registrant is not privileged, the first explicit grant
 is an owner bootstrap, operators cannot grant or delete, recovery revokes
 sessions and writes a 0600 reset code without leaking it, deletion removes
-living characters/sessions/leases while retaining public dead history, town
-reset fails closed on an unknown player count and clears only when empty (or
-forced), archive list/show and audit rows are populated, and delegated
-deploy/backup/service commands append their own audit rows. A live-restore test
-also proves the target is replaced and the pre-restore database is preserved.
+living characters/sessions/leases while retaining dormant dead-character
+rows, town reset fails closed on an unknown player count and clears only when
+empty (or forced), the dormant archive list/show and audit rows are populated,
+and delegated deploy/backup/service commands append their own audit rows. A
+live-restore test also proves the target is replaced and the pre-restore
+database is preserved.
 
 The integration test starts the **real** auth/portal
 binary, the **real** Godot dedicated server (with the real admin socket), and a

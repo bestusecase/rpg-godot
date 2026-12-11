@@ -186,6 +186,43 @@ The CLI distinguishes the states the service reports:
 Verification success prints `Email verified. You can continue to character
 selection.` Resend prints `Resend accepted.` and the same sent/delayed state.
 
+## Window account flow
+
+The launcher window (`gui`, build tag `fyne`) handles sign-up and email
+verification without a terminal. The GUI-independent presenter
+(`internal/presenter`) owns the flow and returns a `Snapshot` after every
+action; Fyne only renders it. Fake-port tests cover each transition and the
+headless `--self-test` drives the main states without opening a window.
+
+| Screen    | What the player does |
+| --------- | -------------------- |
+| `sign-in` | Email and password; links to create an account or verify an address. |
+| `sign-up` | Email, password, confirmation, and the invitation (join) code. |
+| `verify`  | Enter the emailed code, or click the link in the email and choose **Continue**; **Resend** asks for a fresh code. |
+| `main`    | Signed in: update progress and Play. |
+
+- **Sign-up** is checked inline before any request (valid email, at least eight
+  characters, matching confirmation, non-empty invitation code). A rejected
+  invitation code, email, or password comes back from the service and appears
+  next to the form.
+- **Verify by code** consumes the code and returns to sign-in with the address
+  filled in. **Verify by link** is two steps: the link in the email verifies the
+  account in the browser, then **Continue** in the launcher signs in with the
+  address and password the player chose. Until the account is verified that
+  sign-in is refused, and the window says the email is not verified yet.
+- **Resend** says whether the new email was sent or delayed. A delayed
+  registration tells the player the account already exists, to wait a few
+  minutes and use Resend, and not to register again.
+- Failures are plain-language inline text, never a dialog: wrong credentials
+  (with a hint to verify the email, because the service deliberately reports an
+  unverified account the same way), an account that is already online, a rate
+  limit with the wait time, and an unreachable server. Transport detail and
+  request input, including the password, are never shown.
+
+Passwords live only in the entry widgets and the request body. The presenter
+does not keep them after an action, and they never reach argv, the environment,
+or the log. The window clears the password entries once an action succeeds.
+
 ## Handoff protocol
 
 The launcher never passes a password or token to Godot in `argv` or the
@@ -263,9 +300,11 @@ unused game tokens, while session expiry does not interrupt a token that was
 already issued to an active game.
 
 The online client waits for that bootstrap to finish and forwards the game token
-in its WebSocket `hello` (`game_token`, plus an optional `character_id`). The
-dedicated server consumes it through the auth service's `/api/v1/game/enter`
-before allocating a character slot. The token never appears in argv, the
+in its WebSocket `hello` (`game_token`, `lobby: true`, plus no preselected
+character). The dedicated server exchanges it for a server-side lobby token and
+opens the in-game character screen before any character slot is allocated. The
+player lists, creates, selects, deletes, and enters from that screen; the launcher
+only needs to pass the game token. The token never appears in argv, the
 environment, a URL, or a log line.
 
 ## Running the launcher
@@ -273,6 +312,14 @@ environment, a URL, or a log line.
 ```sh
 cd player-launcher
 go build -o player-launcher ./cmd/player-launcher
+
+# Native launcher window. Fyne needs cgo plus the platform X11/OpenGL
+# development packages; the headless CLI does not.
+go build -tags fyne -o player-launcher-gui ./cmd/player-launcher
+./player-launcher-gui gui \
+  --auth-url https://portal.ravine.fun \
+  --game-url wss://game.ravine.fun \
+  --client /path/to/installed/RpgGodot
 
 # Real Godot, offline mode, from a checkout. The launcher starts the local
 # auth/portal service and the authoritative Godot server first.
@@ -296,6 +343,11 @@ go build -o player-launcher ./cmd/player-launcher
 `run` uses `--godot godot` by default, so a Godot binary on `PATH` works too.
 `--connect` is required in online mode and rejected in offline mode, where the
 launcher chooses its own loopback URL.
+`gui` opens the Fyne window over the same presenter: sign in, watch the signed
+release check and progress, press Play, and return to Ready when the game exits.
+The presenter is display-free and covered by fake-port tests; the window is a
+thin view. Manifest `endpoints.portal` and `endpoints.game` are the signed
+addresses production builds use, so no player types a server URL.
 `run --mode online` fails with a clear `login required` message when there is no
 saved session, the local expiry has passed, or the service rejects the saved
 session; it never falls back to starting the game without authentication.
@@ -438,8 +490,9 @@ The check only discovers and verifies a signed manifest; it never installs until
 the player runs `update`. The parsed rejection is restricted to version metadata,
 so a password, session token, game token, reconnect capability, or arbitrary
 server field can never appear in the launcher's explanation, arguments, logs, or
-diagnostics. A compatible client receives a normal `welcome` and continues to
-character selection without any extra prompt.
+diagnostics. A compatible client receives the lobby welcome and opens the
+in-game character screen; the player enters the town after selecting or
+creating a character.
 
 ## Self-update and rollback
 

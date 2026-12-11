@@ -22,8 +22,8 @@ func TestSavedSessionAutoSignsInAndSavedClientEnablesPlay(t *testing.T) {
 	checked := false
 	p := presenter.New(presenter.Ports{
 		LauncherVersion: "0.2.0",
-		LoadSession: func() (string, string, bool) {
-			return "player@example.com", "session-secret", true
+		LoadSession: func() (string, string, presenter.SessionState) {
+			return "player@example.com", "session-secret", presenter.SessionSaved
 		},
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
 			checked = true
@@ -109,7 +109,9 @@ func TestUpdateProgressAndReadyTransition(t *testing.T) {
 func TestUpdateFailureWithInstalledClientKeepsPlay(t *testing.T) {
 	p := presenter.New(presenter.Ports{
 		LauncherVersion: "0.2.0",
-		LoadSession:     func() (string, string, bool) { return "p@example.com", "token", true },
+		LoadSession: func() (string, string, presenter.SessionState) {
+			return "p@example.com", "token", presenter.SessionSaved
+		},
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
 			return presenter.UpdateResult{ClientInstalled: true, ClientVersion: "0.2.0"}, errors.New("offline")
 		},
@@ -131,7 +133,9 @@ func TestUpdateFailureWithoutClientDisablesPlayAndRetryRecovers(t *testing.T) {
 	attempts := 0
 	p := presenter.New(presenter.Ports{
 		LauncherVersion: "0.2.0",
-		LoadSession:     func() (string, string, bool) { return "p@example.com", "token", true },
+		LoadSession: func() (string, string, presenter.SessionState) {
+			return "p@example.com", "token", presenter.SessionSaved
+		},
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
 			attempts++
 			if attempts == 1 {
@@ -158,7 +162,9 @@ func TestPlayGatesAndGameExitRechecks(t *testing.T) {
 	launched := false
 	p := presenter.New(presenter.Ports{
 		LauncherVersion: "0.2.0",
-		LoadSession:     func() (string, string, bool) { return "p@example.com", "token", true },
+		LoadSession: func() (string, string, presenter.SessionState) {
+			return "p@example.com", "token", presenter.SessionSaved
+		},
 		CheckUpdate: func(context.Context) (presenter.UpdateResult, error) {
 			checks++
 			return presenter.UpdateResult{ClientCurrent: true, ClientInstalled: true}, nil

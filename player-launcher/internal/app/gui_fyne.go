@@ -17,13 +17,7 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
-	"github.com/bestusecase/rpg-godot/player-launcher/internal/auth"
-	"github.com/bestusecase/rpg-godot/player-launcher/internal/handoff"
-	"github.com/bestusecase/rpg-godot/player-launcher/internal/launcher"
 	"github.com/bestusecase/rpg-godot/player-launcher/internal/presenter"
-	"github.com/bestusecase/rpg-godot/player-launcher/internal/session"
-	"github.com/bestusecase/rpg-godot/player-launcher/internal/shell"
-	"github.com/bestusecase/rpg-godot/player-launcher/internal/update"
 )
 
 // guiCommand opens the native launcher window. It is a thin Fyne view over the
@@ -59,152 +53,21 @@ func guiCommand(ctx context.Context, args []string, options Options, stdout, std
 	}
 
 	var view *guiView
-	ports := presenter.Ports{
-		LauncherVersion: Version,
-		GameEndpoint:    *gameURL,
-		LoadSession: func() (string, string, bool) {
-			saved, err := session.Load(path)
-			if err != nil || saved.Expired(time.Now()) {
-				return "", "", false
+	ports := newWindowPorts(windowConfig{
+		SessionPath: path,
+		AuthURL:     *authURL,
+		GameURL:     *gameURL,
+		ReleaseURL:  *releaseURL,
+		Client:      installedClient,
+		Credentials: options.CredentialStore,
+		Stdout:      stdout,
+		Stderr:      stderr,
+		OnGameEndpoint: func(endpoint string) {
+			if view != nil {
+				view.presenter.SetGameEndpoint(endpoint)
 			}
-			return saved.Email, saved.Token, true
 		},
-		SaveSession: func(email, token string) error {
-			return session.Save(path, session.Session{
-				Version:   session.Version,
-				AuthURL:   *authURL,
-				Token:     token,
-				ExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
-				Email:     email,
-			})
-		},
-		ClearSession: func() error { return session.Remove(path) },
-		Login: func(ctx context.Context, email, password string) (string, error) {
-			client, err := auth.New(*authURL)
-			if err != nil {
-				return "", err
-			}
-			result, err := client.Login(ctx, auth.LoginRequest{Email: email, Password: password})
-			if err != nil {
-				return "", err
-			}
-			return result.Token, nil
-		},
-		Logout: func(ctx context.Context, token string) error {
-			client, err := auth.New(*authURL)
-			if err != nil {
-				return err
-			}
-			return client.Logout(ctx, token)
-		},
-		Register: func(ctx context.Context, email, password, joinCode string) (bool, error) {
-			client, err := auth.New(*authURL)
-			if err != nil {
-				return false, err
-			}
-			result, err := client.Register(ctx, auth.RegisterRequest{Email: email, Password: password, JoinCode: joinCode})
-			return result.Delayed(), err
-		},
-		VerifyEmail: func(ctx context.Context, code string) error {
-			client, err := auth.New(*authURL)
-			if err != nil {
-				return err
-			}
-			_, err = client.Verify(ctx, code)
-			return err
-		},
-		ResendVerification: func(ctx context.Context, email string) (bool, error) {
-			client, err := auth.New(*authURL)
-			if err != nil {
-				return false, err
-			}
-			result, err := client.Resend(ctx, email)
-			return result.Delayed(), err
-		},
-		RequestPasswordReset: func(ctx context.Context, email string) error {
-			client, err := auth.New(*authURL)
-			if err != nil {
-				return err
-			}
-			_, err = client.RequestPasswordReset(ctx, email)
-			return err
-		},
-		CompletePasswordReset: func(ctx context.Context, code, password string) error {
-			client, err := auth.New(*authURL)
-			if err != nil {
-				return err
-			}
-			_, err = client.CompletePasswordReset(ctx, code, password)
-			return err
-		},
-		CheckUpdate: func(ctx context.Context) (presenter.UpdateResult, error) {
-			result, err := update.Check(ctx, update.Config{
-				ReleaseBaseURL: *releaseURL,
-				CurrentVersion: Version,
-				WithClient:     true,
-			})
-			if result.ClientPath != "" {
-				installedClient = result.ClientPath
-			}
-			if result.Endpoints.Portal != "" {
-				*authURL = result.Endpoints.Portal
-			}
-			if result.Endpoints.Game != "" {
-				*gameURL = result.Endpoints.Game
-				if view != nil {
-					view.presenter.SetGameEndpoint(result.Endpoints.Game)
-				}
-			}
-			return presenter.UpdateResult{
-				ClientCurrent:   result.ClientCurrent,
-				ClientInstalled: result.ClientInstalled,
-				ClientVersion:   result.Version,
-			}, err
-		},
-		InstallUpdate: func(ctx context.Context, report func(float64, string)) error {
-			report(0.0, "Downloading")
-			result, err := update.Update(ctx, update.Config{
-				ReleaseBaseURL: *releaseURL,
-				CurrentVersion: Version,
-				WithClient:     true,
-			})
-			if err != nil {
-				return err
-			}
-			if result.ClientPath != "" {
-				installedClient = result.ClientPath
-			}
-			report(1.0, "Ready")
-			return nil
-		},
-		ClientPath: func() (string, bool) {
-			_, err := os.Stat(installedClient)
-			return installedClient, installedClient != "" && err == nil
-		},
-		Launch: func(ctx context.Context, sessionToken, endpoint, client string, _ func()) error {
-			clientAuth, err := auth.New(*authURL)
-			if err != nil {
-				return err
-			}
-			gameToken, err := clientAuth.GameToken(ctx, sessionToken)
-			if err != nil {
-				return err
-			}
-			return launcher.Run(ctx, launcher.Config{
-				Executable: client,
-				Mode:       string(shell.ModeOnline),
-				UserArgs:   []string{"--connect=" + endpoint},
-				Stdout:     stdout,
-				Stderr:     stderr,
-				Log:        stderr,
-				Handoff: handoff.Options{
-					GameToken:          gameToken.Token,
-					GameTokenExpiresAt: gameToken.ExpiresAt,
-				},
-			})
-		},
-	}
-
+	})
 	view = &guiView{authURL: *authURL}
 	ports.OnGameStarted = func() { view.hide() }
 	ports.OnGameExited = func() { view.show() }
@@ -223,6 +86,7 @@ type guiView struct {
 	signIn, signUp, verify, forgot, reset, main fyne.CanvasObject
 
 	signInEmail, signInPassword                            *widget.Entry
+	remember                                               *widget.Check
 	signInNotice, signInError                              *widget.Label
 	signUpEmail, signUpPassword, signUpConfirm, signUpJoin *widget.Entry
 	signUpError                                            *widget.Label
@@ -238,6 +102,7 @@ type guiView struct {
 	status   *widget.Label
 	progress *widget.ProgressBar
 	play     *widget.Button
+	forget   *widget.Button
 }
 
 func (v *guiView) run(ctx context.Context) {
@@ -307,6 +172,9 @@ func (v *guiView) build() {
 			v.signInPassword.SetText("")
 		}
 	}))
+	v.remember = widget.NewCheck("Remember my password on this computer", func(checked bool) {
+		v.presenter.SetRememberPassword(checked)
+	})
 	toSignUp := widget.NewButton("CREATE ACCOUNT", func() {
 		v.presenter.ShowSignUp()
 		v.render()
@@ -327,6 +195,7 @@ func (v *guiView) build() {
 			widget.NewFormItem("Email", v.signInEmail),
 			widget.NewFormItem("Password", v.signInPassword),
 		),
+		v.remember,
 		v.signInError,
 		container.NewHBox(signIn, toSignUp, toVerify),
 		toForgot,
@@ -462,7 +331,8 @@ func (v *guiView) build() {
 	v.progress = widget.NewProgressBar()
 	v.play = widget.NewButton("PLAY", func() {
 		go func() {
-			if err := v.presenter.Play(context.Background()); err != nil {
+			// A rejected session is shown by the sign-in screen, not a dialog.
+			if err := v.presenter.Play(context.Background()); err != nil && !errors.Is(err, presenter.ErrSessionRejected) {
 				fyne.Do(func() { dialog.ShowError(err, v.window) })
 			}
 			fyne.Do(v.render)
@@ -471,6 +341,12 @@ func (v *guiView) build() {
 	retry := widget.NewButton("RETRY UPDATE", func() {
 		go func() {
 			v.presenter.RetryUpdate(context.Background())
+			fyne.Do(v.render)
+		}()
+	})
+	v.forget = widget.NewButton("FORGET PASSWORD", func() {
+		go func() {
+			_ = v.presenter.ForgetPassword(context.Background())
 			fyne.Do(v.render)
 		}()
 	})
@@ -483,7 +359,7 @@ func (v *guiView) build() {
 		v.primary,
 		v.progress,
 		v.status,
-		container.NewHBox(v.play, retry, logout),
+		container.NewHBox(v.play, retry, v.forget, logout),
 		widget.NewLabel(fmt.Sprintf("Launcher %s", Version)),
 	)
 }
@@ -531,6 +407,12 @@ func (v *guiView) render() {
 	}
 	if snapshot.SignedIn {
 		v.account.SetText(snapshot.AccountEmail)
+	}
+	v.remember.SetChecked(snapshot.RememberPassword)
+	if snapshot.PasswordRemembered {
+		v.forget.Show()
+	} else {
+		v.forget.Hide()
 	}
 	v.primary.SetText(snapshot.PrimaryLabel)
 	v.play.Enable()

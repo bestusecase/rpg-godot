@@ -14,6 +14,27 @@ import (
 	"sync"
 )
 
+// SessionState describes the saved session at startup.
+type SessionState int
+
+const (
+	// SessionNone means no usable session file exists.
+	SessionNone SessionState = iota
+	// SessionSaved means a session whose local expiry has not passed.
+	SessionSaved
+	// SessionExpired means a session file whose local expiry has passed.
+	SessionExpired
+)
+
+var (
+	// ErrNoCredential is returned by Ports.LoadCredential when no password is
+	// remembered.
+	ErrNoCredential = errors.New("no remembered password")
+	// ErrSessionRejected is returned by Play when the service rejected the
+	// saved session; the snapshot has already moved to the sign-in screen.
+	ErrSessionRejected = errors.New("the saved session was rejected")
+)
+
 // Snapshot is the complete externally observable launcher state.
 type Snapshot struct {
 	// Screen is the account screen to render. It is ScreenMain whenever the
@@ -42,6 +63,11 @@ type Snapshot struct {
 	// applies to the whole form. Update and Play problems use Error instead.
 	AccountError      string
 	AccountErrorField string
+	// RememberPassword is the sign-in choice; it is off by default.
+	// PasswordRemembered is true once a password is actually stored in the
+	// operating-system credential store.
+	RememberPassword   bool
+	PasswordRemembered bool
 	// Notice is a non-error confirmation such as "Email verified".
 	Notice string
 	// PendingEmail is the address an in-progress verification or password reset
@@ -67,11 +93,16 @@ type UpdateResult struct {
 type Ports struct {
 	LauncherVersion string
 
-	LoadSession  func() (email, sessionToken string, ok bool)
-	SaveSession  func(email, sessionToken string) error
-	ClearSession func() error
-	Login        func(ctx context.Context, email, password string) (sessionToken string, err error)
-	Logout       func(ctx context.Context, sessionToken string) error
+	// LoadSession reports the saved session and whether it is usable, expired,
+	// or absent. ValidateSession asks the service whether a restored token is
+	// still accepted; only an explicit 401/403 rejection drops the session, so
+	// an offline moment never signs the player out.
+	LoadSession     func() (email, sessionToken string, state SessionState)
+	ValidateSession func(ctx context.Context, sessionToken string) error
+	SaveSession     func(email, sessionToken string) error
+	ClearSession    func() error
+	Login           func(ctx context.Context, email, password string) (sessionToken string, err error)
+	Logout          func(ctx context.Context, sessionToken string) error
 
 	// Register creates an account and reports whether the verification email
 	// was delayed. VerifyEmail consumes the emailed code. ResendVerification
@@ -79,6 +110,13 @@ type Ports struct {
 	Register           func(ctx context.Context, email, password, joinCode string) (delayed bool, err error)
 	VerifyEmail        func(ctx context.Context, code string) error
 	ResendVerification func(ctx context.Context, email string) (delayed bool, err error)
+
+	// Remembered-password port. The implementation must use the operating-system
+	// credential store and never a plaintext file. LoadCredential returns
+	// ErrNoCredential when nothing is saved.
+	LoadCredential   func(ctx context.Context) (email, password string, err error)
+	SaveCredential   func(ctx context.Context, email, password string) error
+	DeleteCredential func(ctx context.Context) error
 
 	// RequestPasswordReset asks for a reset email; the answer is generic
 	// whether or not the address is registered. CompletePasswordReset sets the
@@ -155,18 +193,10 @@ func (p *Presenter) SetGameEndpoint(endpoint string) {
 // while Startup runs in the background.
 func (p *Presenter) Start(ctx context.Context) {
 	p.mu.Lock()
-	email, token, ok := "", "", false
-	if p.ports.LoadSession != nil {
-		email, token, ok = p.ports.LoadSession()
-	}
-	if ok {
-		p.token = token
-		p.snapshot.SignedIn = true
-		p.snapshot.AccountEmail = email
-	}
 	p.snapshot.Checking = true
 	p.snapshot.PrimaryLabel = "Checking for updates"
 	p.mu.Unlock()
+	p.restoreAccount(ctx)
 	p.refreshGate()
 	p.checkAndInstall(ctx, true)
 }
@@ -182,7 +212,7 @@ func (p *Presenter) SignIn(ctx context.Context, email, password string) error {
 		message, field := describeAccountError(opSignIn, err)
 		return p.failWith(err, field, message)
 	}
-	return p.completeSignIn(email, token)
+	return p.finishLogin(ctx, email, password, token)
 }
 
 // completeSignIn stores the opaque session and moves to the signed-in screen.
@@ -205,8 +235,9 @@ func (p *Presenter) completeSignIn(email, token string) error {
 	return nil
 }
 
-// Logout revokes the session and clears the saved one. A failed remote logout
-// still clears the local session so a shared machine is safe.
+// Logout revokes the session, clears the saved one, and forgets any remembered
+// password. A failed remote logout still clears everything local so a shared
+// machine is safe.
 func (p *Presenter) Logout(ctx context.Context) {
 	p.mu.Lock()
 	token := p.token
@@ -214,6 +245,7 @@ func (p *Presenter) Logout(ctx context.Context) {
 	p.snapshot.SignedIn = false
 	p.snapshot.AccountEmail = ""
 	p.snapshot.Playing = false
+	p.snapshot.Warning = ""
 	p.screen = ScreenSignIn
 	p.mu.Unlock()
 	if p.ports.Logout != nil && token != "" {
@@ -222,6 +254,7 @@ func (p *Presenter) Logout(ctx context.Context) {
 	if p.ports.ClearSession != nil {
 		_ = p.ports.ClearSession()
 	}
+	p.forgetCredential(ctx)
 	p.refreshGate()
 }
 
@@ -267,6 +300,10 @@ func (p *Presenter) Play(ctx context.Context) error {
 		p.ports.OnGameExited()
 	}
 	p.finishGame()
+	if isSessionRejected(err) {
+		p.recoverRejectedSession(ctx)
+		return ErrSessionRejected
+	}
 	p.RetryUpdate(ctx)
 	return err
 }
